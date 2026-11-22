@@ -746,26 +746,30 @@ class Engine:
                     tests_passed = bool(digest and digest.workspace_rev == revision and digest.scope == 'all'
                                         and digest.passed and not digest.failed and not digest.errors)
                     behavioral_check_passed = repl_session.behavioral_smoke_revision == revision
-                    hook = repl_session.low_coverage.finish_message(
+                    gate = repl_session.low_coverage
+                    previous_interventions = gate.intervention_count
+                    task_prompt = project.get('goal', '')
+                    repo_prod_files = repl_session.phase_repo_prod_file_count()
+                    hook = gate.finish_message(
                         workspace_rev=revision, changed_files=len(production), changed_lines=changed_lines,
                         total_tests_run=total_tests, added_test_functions=added_tests,
                         tests_passed=tests_passed,
                         behavioral_smoke_passed=behavioral_check_passed,
                         changed_file_list=production,
-                        repo_prod_files=repl_session.phase_repo_prod_file_count(),
-                        task_prompt_chars=len(project.get('goal', '')))
+                        repo_prod_files=repo_prod_files, task_prompt_chars=len(task_prompt),
+                        workspace_root=repl_session.workspace, task_prompt=task_prompt)
                     repl_completion_event('contract_smoke_gate_evaluated', revision,
                                           changed_prod_files=len(production), changed_prod_lines=changed_lines,
                                           changed_file_list=production, total_tests_run=total_tests,
                                           new_test_functions_added=added_tests, tests_passed=tests_passed,
                                           behavioral_check_passed=behavioral_check_passed,
-                                          repo_prod_files=repl_session.phase_repo_prod_file_count(),
-                                          task_prompt_chars=len(project.get('goal', '')),
-                                          hook_fired=bool(hook) and not repl_session.low_coverage.intervention_cap_reached,
-                                          intervention_count=repl_session.low_coverage.intervention_count,
-                                          intervention_cap_reached=repl_session.low_coverage.intervention_cap_reached)
+                                          repo_prod_files=repo_prod_files, task_prompt_chars=len(task_prompt),
+                                          hook_fired=gate.intervention_count > previous_interventions,
+                                          unmatched_prompt_symbols=gate.unmatched_prompt_symbols,
+                                          intervention_count=gate.intervention_count,
+                                          intervention_cap_reached=gate.intervention_cap_reached)
                     if hook:
-                        if repl_session.low_coverage.intervention_cap_reached:
+                        if gate.intervention_cap_reached:
                             stop_repl_loop(hook)
                         gate_loop = repl_session.sync_completion(revision)
                         decision = gate_loop.observe('guard', hook)

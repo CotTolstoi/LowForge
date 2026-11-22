@@ -67,6 +67,67 @@ def test_contract_smoke_gate_uses_no_new_tests_clause_and_is_one_shot():
     assert second is not None and "remains pending" in second
 
 
+def test_contract_smoke_gate_reports_missing_prompt_symbols(tmp_path):
+    (tmp_path / "service.py").write_text("class ExistingClass:\n    pass\n")
+    guard = LowCoverageGuard()
+    values = dict(workspace_rev="changed", changed_files=1, changed_lines=24,
+                  total_tests_run=4, added_test_functions=0, tests_passed=True,
+                  behavioral_smoke_passed=False, workspace_root=tmp_path,
+                  task_prompt="Implement `ExistingClass.missing_method` and `missing_func(...)`. "
+                              "Call `ExistingClass.missing_method()` or `service.missing_func`.")
+    message = guard.finish_message(**values)
+    assert message.startswith("[HARNESS HOOK]")
+    assert ("Potentially missing symbols referenced in the prompt (not found in workspace AST "
+            "— verify if required): ExistingClass.missing_method, missing_func.") in message
+    assert "Assert exact symbol names, signatures, and return types or dict keys" in message
+    assert guard.unmatched_prompt_symbols == ["ExistingClass.missing_method", "missing_func"]
+    assert "remains pending" in guard.finish_message(**values)
+    assert guard.unmatched_prompt_symbols == []
+
+
+def test_prompt_symbol_check_uses_uncapped_production_ast(tmp_path):
+    from router.repl.repo_index import unmatched_prompt_symbols
+
+    (tmp_path / "a.py").write_text("\n".join(f"def filler_{i}(): pass" for i in range(400)))
+    (tmp_path / "z.py").write_text(
+        "class Base:\n    async def inherited_method(self): pass\n"
+        "class Middle(Base): pass\nclass ExistingClass(Middle): pass\n"
+        "def present_function(): pass\n")
+    (tmp_path / "test_service.py").write_text("def only_in_tests(): pass\n")
+    prompt = ("`ExistingClass.inherited_method(...)`, `inherited_method()`, `z.present_function`, "
+              "`UnknownClass.missing_method`, `len(...)`, `test_helper(...)`, `pytest(...)`, "
+              "`__private__()`, `for()`, and `only_in_tests()`.")
+    assert unmatched_prompt_symbols(tmp_path, prompt) == ["only_in_tests"]
+    more = " ".join(f"`missing_{i}()`" for i in range(10))
+    assert unmatched_prompt_symbols(tmp_path, more) == [f"missing_{i}" for i in range(8)]
+
+
+def test_advisory_false_positive_clears_after_clean_py_repl_check(tmp_path):
+    from types import SimpleNamespace
+    from router.repl.session import Session
+
+    (tmp_path / "app.py").write_text("def current_value(): return 1\n")
+    session = object.__new__(Session)
+    session.behavioral_smoke_revision = None
+    session.blobs = BlobStore(tmp_path / "blobs.db")
+    session.phase = 0
+    session.progress = Progress(max_turns=20)
+    session.container = SimpleNamespace(request=lambda *args, **kwargs: {
+        "status": "ok", "stdout": "", "blobs_created": [],
+    })
+    guard = LowCoverageGuard()
+    values = dict(workspace_rev="current", changed_files=1, changed_lines=24,
+                  total_tests_run=4, added_test_functions=0, tests_passed=True,
+                  workspace_root=tmp_path, task_prompt="The old `retired_helper()` is no longer relevant.")
+    assert "retired_helper" in guard.finish_message(**values, behavioral_smoke_passed=False)
+    session.action({"_repl_tool": "py_repl", "_repl_args": {
+        "code": "from app import current_value\nassert current_value() == 1",
+    }}, "current")
+    assert session.behavioral_smoke_revision == "current"
+    assert guard.finish_message(**values, behavioral_smoke_passed=True) is None
+    assert guard.intervention_count == 1 and not guard.pending_revisions
+
+
 def test_contract_smoke_gate_skips_when_new_tests_or_behavioral_check_exist():
     guard = LowCoverageGuard()
     values = dict(workspace_rev="large", changed_files=3, changed_lines=40,

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .pytest_digest import TestDigest
+from .repo_index import unmatched_prompt_symbols
 
 VERIFY_WITH_REPL = "Call py_repl with print(lf.test.run()) to record verification."
 CONTRACT_SMOKE_HOOK = ("[HARNESS HOOK] Pre-existing tests passed ({total_tests_run}); {test_addition_summary}, "
@@ -25,12 +27,15 @@ class LowCoverageGuard:
     intervention_count: int = 0
     max_interventions: int = 2
     intervention_cap_reached: bool = False
+    unmatched_prompt_symbols: list[str] = field(default_factory=list, init=False)
 
     def finish_message(self, *, workspace_rev: str, changed_files: int, changed_lines: int,
                        total_tests_run: int, added_test_functions: int,
                        tests_passed: bool, behavioral_smoke_passed: bool,
                        changed_file_list: list[str] | None = None,
-                       repo_prod_files: int = 0, task_prompt_chars: int = 0) -> str | None:
+                       repo_prod_files: int = 0, task_prompt_chars: int = 0,
+                       workspace_root: Path | None = None, task_prompt: str = "") -> str | None:
+        self.unmatched_prompt_symbols = []
         changed_prod_files = int(changed_files)
         changed_prod_lines = int(changed_lines)
         has_production_edits = changed_prod_files >= 1 and changed_prod_lines >= 1
@@ -55,10 +60,18 @@ class LowCoverageGuard:
         paths = ", ".join(sorted(changed_file_list or [])) or "(path list unavailable)"
         test_addition_summary = ("0 new tests were added" if added_test_functions == 0 else
                                  f"{added_test_functions} new test function(s) were added")
-        return CONTRACT_SMOKE_HOOK.format(total_tests_run=total_tests_run,
-                                          test_addition_summary=test_addition_summary,
-                                          changed_files_count=changed_prod_files,
-                                          changed_file_list=paths)
+        message = CONTRACT_SMOKE_HOOK.format(total_tests_run=total_tests_run,
+                                             test_addition_summary=test_addition_summary,
+                                             changed_files_count=changed_prod_files,
+                                             changed_file_list=paths)
+        if workspace_root is not None:
+            self.unmatched_prompt_symbols = unmatched_prompt_symbols(workspace_root, task_prompt)
+        if self.unmatched_prompt_symbols:
+            symbols = ", ".join(self.unmatched_prompt_symbols)
+            message += (" Potentially missing symbols referenced in the prompt (not found in workspace AST "
+                        f"— verify if required): {symbols}. Assert exact symbol names, signatures, and return "
+                        "types or dict keys directly against the task prompt (not only your own helper names).")
+        return message
 
 @dataclass
 class VerificationState:
