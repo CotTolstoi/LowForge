@@ -42,5 +42,6 @@ def response_schema(role):
         schema=object_schema({'summary':string,'actions':{'type':'array','items':{'anyOf':actions},'maxItems':12},
             'finish':{'type':'boolean'},'verify':{'type':'boolean'},
             'check_stage':{'anyOf':[{'type':'string','enum':['all','fast','integration','e2e','acceptance','regression']},{'type':'null'}]},
-            'blocked':nullable_string},['summary','actions','finish','verify','check_stage','blocked'])
+            'blocked':{**nullable_string, 'description': 'Only report unrecoverable external or infrastructure failures, such as missing credentials or an unwritable host workspace. Continue implementing and verifying unfinished task requirements.'}},
+            ['summary','actions','finish','verify','check_stage','blocked'])
     return {'type':'json_schema','json_schema':{'name':'lowforge_'+role,'strict':True,'schema':schema}}

@@ -14,6 +14,9 @@ _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _CODE_SPAN = re.compile(r"(?<!`)`([^`\r\n]+)`(?!`)")
 _METHOD_REFERENCE = re.compile(r"([A-Z][A-Za-z0-9]*)\.([A-Za-z_]\w*)(?:\([^\r\n]*\))?")
 _FUNCTION_REFERENCE = re.compile(r"(?:(?:[a-z_][a-z0-9_]*\.)+([a-z_][a-z0-9_]*)(?:\([^\r\n]*\))?|([a-z_][a-z0-9_]*)\([^\r\n]*\))")
+_PLAIN_REFERENCE = re.compile(
+    r"(?<![\w.])(?:(?:[a-z_][a-z0-9_]*\.)*([A-Z][A-Za-z0-9]*)\.([a-z_][a-z0-9_]*)\b(?!\.\w)"
+    r"|(?:[a-z_][a-z0-9_]*\.)*([a-z_][a-z0-9_]*)(?=\())")
 _IGNORED_FUNCTIONS = set(dir(builtins)) | set(keyword.kwlist) | {"pytest"}
 
 
@@ -85,18 +88,33 @@ def _base_name(base: ast.expr) -> str | None:
     return None
 
 
-def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
-    """Check explicit inline code references against the uncapped production AST."""
+def _prompt_references(task_prompt: str) -> dict[str, tuple[str | None, str]]:
     references: dict[str, tuple[str | None, str]] = {}
+
+    def record(owner: str | None, name: str) -> None:
+        if name not in _IGNORED_FUNCTIONS and not name.startswith(("test_", "__")):
+            references[f"{owner}.{name}" if owner else name] = (owner, name)
+
+    def scan_plain(start: int, end: int) -> None:
+        for owner, method, function in _PLAIN_REFERENCE.findall(task_prompt, start, end):
+            record(owner or None, method or function)
+
+    cursor = 0
     for span in _CODE_SPAN.finditer(task_prompt):
+        scan_plain(cursor, span.start())
+        cursor = span.end()
         code = span[1].strip()
         if method := _METHOD_REFERENCE.fullmatch(code):
-            owner, name = method.groups()
-            references[f"{owner}.{name}"] = (owner, name)
+            record(*method.groups())
         elif function := _FUNCTION_REFERENCE.fullmatch(code):
-            name = function[1] or function[2]
-            if name not in _IGNORED_FUNCTIONS and not name.startswith(("test_", "__")):
-                references[name] = (None, name)
+            record(None, function[1] or function[2])
+    scan_plain(cursor, len(task_prompt))
+    return references
+
+
+def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
+    """Check quoted and plain code references against the uncapped production AST."""
+    references = _prompt_references(task_prompt)
     if not references:
         return []
 

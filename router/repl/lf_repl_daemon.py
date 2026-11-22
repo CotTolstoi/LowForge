@@ -9,12 +9,13 @@ import os
 import queue
 import signal
 import socketserver
+import sys
 import threading
 import time
 import traceback
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType
 from typing import Any
 from uuid import uuid4
 
@@ -47,13 +48,14 @@ class Job:
 
 class Daemon:
     def __init__(self, workspace: Path, skills: Path, run_dir: Path, host_socket: Path):
-        self.workspace = workspace
+        self.workspace = workspace.resolve()
         self.blobs = BlobStore(run_dir / "blobs.db")
         self.ast_tools = AstTools(workspace)
         self.tests = TestTools(workspace, run_dir, self.blobs)
         self.rpc = Rpc(host_socket)
-        self.sdk = SimpleNamespace(ast=self.ast_tools, test=self.tests, blobs=self.blobs, skills=Skills(skills),
-                                   lsp=LspTools(self.rpc), mcp=McpTools(self.rpc))
+        self.sdk = ModuleType("lf", "LowForge REPL SDK")
+        self.sdk.__dict__.update(ast=self.ast_tools, test=self.tests, blobs=self.blobs, skills=Skills(skills),
+                                 lsp=LspTools(self.rpc), mcp=McpTools(self.rpc))
         self.namespace: dict[str, Any] = {"lf": self.sdk, "__name__": "__lf_repl__"}
         self.queue: queue.Queue[Job] = queue.Queue(maxsize=16)
         self.jobs: dict[str, Job] = {}
@@ -152,6 +154,11 @@ class Daemon:
             if job.cancelled:
                 raise ExecutionCancelled("Execution cancelled")
             self.namespace["lf"] = self.sdk
+            sys.modules["lf"] = self.sdk
+            src = self.workspace / "src"
+            for path in (src, self.workspace):
+                if path.is_dir() and str(path) not in sys.path:
+                    sys.path.insert(0, str(path))
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 if request["op"] == "reset":
                     self.namespace = {"lf": self.sdk, "__name__": "__lf_repl__"}

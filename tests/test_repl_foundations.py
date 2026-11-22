@@ -85,6 +85,90 @@ def test_contract_smoke_gate_reports_missing_prompt_symbols(tmp_path):
     assert guard.unmatched_prompt_symbols == []
 
 
+def test_contract_smoke_gate_reports_plain_prompt_symbols(tmp_path):
+    (tmp_path / "service.py").write_text("class CheckoutService:\n    pass\n")
+    guard = LowCoverageGuard()
+    message = guard.finish_message(
+        workspace_rev="rev", changed_files=1, changed_lines=24, total_tests_run=4,
+        added_test_functions=0, tests_passed=True, behavioral_smoke_passed=False,
+        workspace_root=tmp_path,
+        task_prompt="Add CheckoutService.refund(...) and validate_order(...). "
+                    "Repeat `validate_order(...)` and CheckoutService.refund. "
+                    "Ignore len(...), pytest(...), test_example(...), __init__(...), and for(...).",
+    )
+    assert guard.unmatched_prompt_symbols == ["CheckoutService.refund", "validate_order"]
+    assert "verify if required): CheckoutService.refund, validate_order." in message
+
+
+def test_first_repl_blocker_bounces_and_repeat_is_classified(tmp_path, monkeypatch):
+    from router.engine import Engine, MODEL_BLOCKER_HOOK, validate_project
+    from router.providers import Router
+    from router.repl import session
+    from router.repl.verification_state import VerificationState
+    from router.store import Store
+    from tests.test_router import model
+
+    class LocalSession(session.Session):
+        def __init__(self, workspace, run_dir, *args):
+            self.workspace = workspace
+            self.blobs = BlobStore(run_dir / "blobs.db")
+            self.history = ToolHistory()
+            self.repository_ast_index = "app.py:"
+            self.verification = VerificationState(collected=1)
+            self.progress = Progress(max_turns=4)
+            self.active_skills = []
+            self.pending = None
+            self.phase = 0
+            self.patch_notice = self.batch_reads = self.collection_notice = ""
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def enter_phase(self, *args):
+            pass
+
+    monkeypatch.setattr(session, "Session", LocalSession)
+    monkeypatch.setenv("LOWFORGE_REPL_IMAGE", "test-repl")
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "app.py").write_text("value = 0\n")
+    store = Store(tmp_path / "store")
+    store.put("model", model(code_protocol="native"))
+    store.put("project", validate_project({"id": "p", "name": "Blocker test", "root": str(root),
+        "goal": "Update the value.", "max_calls": 4, "max_steps": 4, "review": False,
+        "commands": "{python} -B -c \"import app\"", "model_preflight": False}, store.folder))
+    requests = []
+    blocker = "Зовнішня система недоступна — accès refusé."
+
+    def transport(base, route, key, body, timeout):
+        requests.append(body)
+        return {"choices": [{"message": {"role": "assistant", "tool_calls": [{
+            "id": f"call-{len(requests)}", "type": "function", "function": {
+                "name": "submit_actions", "arguments": json.dumps({"summary": "Blocked", "actions": [],
+                    "finish": True, "verify": False, "blocked": blocker}),
+            },
+        }]}}]}
+
+    engine = Engine(store, lambda models, stop, log, keys: Router(models, stop, log, transport))
+    try:
+        run = engine.start("p")
+        engine.thread.join(10)
+        assert not engine.thread.is_alive()
+        saved = store.get("run", run["id"])
+        assert len(requests) == 2, (saved.get("error"), saved.get("traceback"))
+        assert MODEL_BLOCKER_HOOK in requests[1]["messages"][-1]["content"]
+        assert [event["event"] for event in saved["repl_completion_events"]] == ["model_blocker_bounced"]
+        assert saved["status"] == "failed" and saved["termination_kind"] == "model_blocker"
+        assert saved["error"] == "Model reported a blocker: " + blocker
+        assert saved["error_type"] == "ModelBlocker" and saved["traceback"] is None
+    finally:
+        engine.close()
+        store.close()
+
+
 def test_prompt_symbol_check_uses_uncapped_production_ast(tmp_path):
     from router.repl.repo_index import unmatched_prompt_symbols
 
@@ -475,6 +559,48 @@ def test_py_repl_stdout_offload_redirects_only_file_reads(tmp_path, code, readin
     assert ("Call read_files(paths=[...])" in output) is reading
     assert ("Inspect with lf.blobs.grep" in output) is not reading
     assert session.last_output_metrics["stdout_offloaded"] is True
+
+
+def test_py_repl_bootstraps_imports_and_returns_exception_with_stderr(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from router.repl import lf_repl_daemon
+    from router.repl.session import Session
+
+    for parent, name in ((tmp_path, "workspace_pkg"), (tmp_path / "src", "source_layout_pkg")):
+        package = parent / name
+        package.mkdir(parents=True)
+        (package / "mod.py").write_text("def fn(): return 42\n")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.delitem(sys.modules, "lf", raising=False)
+    # Disable the POSIX timer for this synchronous, cross-platform unit test.
+    monkeypatch.setattr(lf_repl_daemon, "signal", SimpleNamespace(
+        SIGALRM=0, ITIMER_REAL=0, signal=lambda *args: None, setitimer=lambda *args: None))
+    daemon = lf_repl_daemon.Daemon(tmp_path, tmp_path, tmp_path / "run", tmp_path / "host.sock")
+    session = object.__new__(Session)
+    session.blobs = daemon.blobs
+    session.phase = 0
+    session.progress = Progress(max_turns=4)
+    session.container = SimpleNamespace(request=lambda op, **args: daemon.run_job(
+        lf_repl_daemon.Job({"op": op, **args})))
+
+    def execute(code):
+        return json.loads(session.action({"_repl_tool": "py_repl", "_repl_args": {"code": code}}, "rev"))
+
+    try:
+        result = execute("from workspace_pkg.mod import fn\nfrom source_layout_pkg.mod import fn as src_fn\n"
+                         "sdk = lf\nimport lf\nprint(fn(), src_fn(), lf is sdk, callable(lf.test.run))")
+        assert result["stdout"] == "42 42 True True\n"
+        assert sys.path[:2] == [str(tmp_path.resolve()), str(tmp_path.resolve() / "src")]
+        result = execute("import sys\nprint('diagnostic', file=sys.stderr)\nimport absent_workspace_module")
+        assert result["status"] == "error" and result["stderr"] == "diagnostic\n"
+        assert result["error"]["type"] == "ModuleNotFoundError"
+        assert "No module named 'absent_workspace_module'" in result["error"]["tb"]
+        assert session.last_output_metrics["stdout_chars"] == 0
+        assert session.last_output_metrics["repl_error"] == result["error"]
+        assert session.last_output_metrics["repl_stderr"] == result["stderr"]
+    finally:
+        for name in ("lf", "workspace_pkg", "workspace_pkg.mod", "source_layout_pkg", "source_layout_pkg.mod"):
+            sys.modules.pop(name, None)
 
 
 def test_repl_retry_guidance_matches_transport() -> None:

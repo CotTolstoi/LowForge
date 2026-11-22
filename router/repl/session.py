@@ -21,6 +21,7 @@ from .pytest_digest import FailureGroup, TestDigest
 from .repo_index import build_repo_ast_index
 from .skills import SAFE_STEM, Skills
 from .tool_registry import ToolHistory, render_result
+from ..redaction import redact
 from .verification_state import VerificationState, LowCoverageGuard
 
 
@@ -259,25 +260,34 @@ class Session:
                 if digest.scope == "all":
                     self.verification.digest = digest
         redirect = ""
-        if answer["_repl_tool"] == "py_repl":
+        if answer["_repl_tool"] in ("py_repl", "py_poll"):
             ids = result.get("blobs_created", [])
             streams = {row["kind"]: row["char_len"] for row in self.blobs.list()
                        if row["blob_id"] in ids and row["kind"] in ("stdout", "stderr")} if ids else {}
+            error = result.get("error")
             self.last_output_metrics = {
                 "stdout_chars": streams.get("stdout", len(result.get("stdout", ""))),
                 "stdout_offloaded": "stdout" in streams,
                 "stderr_offloaded": "stderr" in streams,
+                "repl_status": result.get("status"),
+                "repl_stderr": redact(result.get("stderr", "")),
+                "repl_error": {key: redact(value) for key, value in error.items()} if error else None,
             }
-            if "stdout" in streams and re.search(r"\b(?:open|Path)\s*\(|\.\s*(?:read_text|read_bytes)\s*\(", code):
+            if (answer["_repl_tool"] == "py_repl" and "stdout" in streams
+                    and re.search(r"\b(?:open|Path)\s*\(|\.\s*(?:read_text|read_bytes)\s*\(", code)):
                 result["stdout"] = re.sub(r"(?m)^\[Output stored as b\d+\. Inspect with lf\.blobs\.[^\n]*\]\n?",
                                           "", result["stdout"], count=1)
                 redirect = (f"\n[HARNESS HOOK] py_repl stdout was truncated ({streams['stdout']} chars -> "
                             "4,000-char limit). Do NOT read or print source files in py_repl. "
                             "Call read_files(paths=[...]) to inspect complete line-numbered files "
                             "(up to 32,000 chars per call) without truncation.")
-        admitted = admit(render_result(result), self.blobs, kind="repl_result",
+        # Keep the exception at the head and stderr at the tail of a bounded observation.
+        observation = {"status": result.get("status"), "error": result.get("error"),
+                       **{key: value for key, value in result.items() if key != "stderr"},
+                       "stderr": result.get("stderr", "")}
+        admitted = admit(render_result(observation), self.blobs, kind="repl_result",
                          turn_id=f"phase-{self.phase}-turn-{self.progress.turns_used}")
-        if answer["_repl_tool"] == "py_repl":
+        if answer["_repl_tool"] in ("py_repl", "py_poll"):
             self.last_output_metrics["result_offloaded"] = admitted.blob_id is not None
         text = admitted.text
         if digests:
