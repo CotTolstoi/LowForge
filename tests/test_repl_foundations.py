@@ -100,6 +100,29 @@ def test_contract_smoke_gate_reports_plain_prompt_symbols(tmp_path):
     assert "verify if required): CheckoutService.refund, validate_order." in message
 
 
+def test_prompt_symbol_check_recognizes_class_and_instance_fields(tmp_path):
+    from router.repl.repo_index import unmatched_prompt_symbols
+
+    (tmp_path / "models.py").write_text(
+        "from dataclasses import dataclass, field\n"
+        "@dataclass\nclass Ledger:\n    entries: list = field(default_factory=list)\n"
+        "    kind = alias = 'ledger'\n"
+        "    def __post_init__(self):\n        self.totals: dict = {}\n"
+        "    @property\n    def size(self): return len(self.entries)\n"
+        "class AuditLog:\n    events: list\n"
+        "    def __init__(self):\n        if True:\n            self.latest = None\n"
+        "        def deferred():\n            self.never_initialized = 1\n"
+        "class ChildLedger(Ledger): pass\n",
+        encoding="utf-8",
+    )
+    prompt = ("Read Ledger.entries, AuditLog.events, AuditLog.latest, `ChildLedger.alias`, "
+              "ChildLedger.kind, ChildLedger.totals, and ChildLedger.size. "
+              "Add AuditLog.never_initialized, ChildLedger.missing_method(), and missing_function().")
+    assert unmatched_prompt_symbols(tmp_path, prompt) == [
+        "AuditLog.never_initialized", "ChildLedger.missing_method", "missing_function",
+    ]
+
+
 def test_first_repl_blocker_bounces_and_repeat_is_classified(tmp_path, monkeypatch):
     from router.engine import Engine, MODEL_BLOCKER_HOOK, validate_project
     from router.providers import Router
@@ -600,6 +623,48 @@ def test_py_repl_bootstraps_imports_and_returns_exception_with_stderr(tmp_path, 
         assert session.last_output_metrics["repl_stderr"] == result["stderr"]
     finally:
         for name in ("lf", "workspace_pkg", "workspace_pkg.mod", "source_layout_pkg", "source_layout_pkg.mod"):
+            sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize("src_layout", [False, True], ids=["regular-package", "src-namespace-package"])
+def test_py_repl_refreshes_workspace_imports_and_globals_only_after_revision_change(tmp_path, monkeypatch, src_layout):
+    from types import SimpleNamespace
+    from router.repl import lf_repl_daemon
+
+    workspace = tmp_path / "workspace"
+    package = (workspace / "src" if src_layout else workspace) / "revision_fixture_pkg"
+    package.mkdir(parents=True)
+    if not src_layout:
+        (package / "__init__.py").write_text("")
+    module = package / "mod.py"
+    module.write_text("def a(): return 1\n")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.delitem(sys.modules, "lf", raising=False)
+    monkeypatch.setattr(lf_repl_daemon, "signal", SimpleNamespace(
+        SIGALRM=0, ITIMER_REAL=0, signal=lambda *args: None, setitimer=lambda *args: None))
+    daemon = lf_repl_daemon.Daemon(workspace, tmp_path, tmp_path / "run", tmp_path / "host.sock")
+
+    def execute(revision, code):
+        result = daemon.run_job(lf_repl_daemon.Job({"op": "exec", "workspace_rev": revision, "code": code}))
+        assert result["status"] == "ok", result["error"]
+
+    try:
+        execute("first", "from revision_fixture_pkg.mod import a\nsaved = a()")
+        old_package = sys.modules["revision_fixture_pkg"]
+        old_module = sys.modules["revision_fixture_pkg.mod"]
+        execute("first", "assert saved == 1 and a() == 1")
+        assert sys.modules["revision_fixture_pkg.mod"] is old_module
+
+        module.write_text("def a(): return 10\ndef b(): return 42\n")
+        execute("patched", "from revision_fixture_pkg.mod import b\nassert b() == 42\n"
+                           "assert 'saved' not in globals() and 'a' not in globals()\n"
+                           "import lf\nassert callable(lf.test.run)\nsaved_after_patch = b()")
+        assert sys.modules["lf"] is daemon.sdk
+        assert sys.modules["revision_fixture_pkg"] is not old_package
+        assert sys.modules["revision_fixture_pkg.mod"] is not old_module
+        execute("patched", "assert saved_after_patch == 42")
+    finally:
+        for name in ("lf", "revision_fixture_pkg", "revision_fixture_pkg.mod"):
             sys.modules.pop(name, None)
 
 

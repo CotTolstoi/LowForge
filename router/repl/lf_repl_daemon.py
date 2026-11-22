@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import importlib
 import io
 import os
 import queue
@@ -57,6 +58,7 @@ class Daemon:
         self.sdk.__dict__.update(ast=self.ast_tools, test=self.tests, blobs=self.blobs, skills=Skills(skills),
                                  lsp=LspTools(self.rpc), mcp=McpTools(self.rpc))
         self.namespace: dict[str, Any] = {"lf": self.sdk, "__name__": "__lf_repl__"}
+        self.workspace_revision: str | None = None
         self.queue: queue.Queue[Job] = queue.Queue(maxsize=16)
         self.jobs: dict[str, Job] = {}
         self.lock = threading.Lock()
@@ -66,6 +68,30 @@ class Daemon:
     def response(status: str, **values: Any) -> dict[str, Any]:
         return {"status": status, "job_id": None, "stdout": "", "stderr": "", "error": None,
                 "blobs_created": [], "duration_ms": 0, "repl_restarted": False, **values}
+
+    def _in_workspace(self, path: Any) -> bool:
+        if not isinstance(path, (str, os.PathLike)) or not path:
+            return False
+        try:
+            return Path(path).resolve().is_relative_to(self.workspace)
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def _reset_workspace_imports(self, revision: str) -> None:
+        importlib.invalidate_caches()
+        stale = []
+        for name, module in tuple(sys.modules.items()):
+            if not isinstance(module, ModuleType) or module is self.sdk:
+                continue
+            attributes = vars(module)
+            if (self._in_workspace(attributes.get("__file__"))
+                    or any(self._in_workspace(path) for path in attributes.get("__path__") or ())):
+                stale.append(name)
+        # Resolve namespace package paths while their parent modules are still registered.
+        for name in stale:
+            sys.modules.pop(name, None)
+        self.namespace = {"lf": self.sdk, "__name__": "__lf_repl__"}
+        self.workspace_revision = revision
 
     def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         op = request.get("op")
@@ -153,12 +179,14 @@ class Daemon:
             signal.setitimer(signal.ITIMER_REAL, interval, interval)
             if job.cancelled:
                 raise ExecutionCancelled("Execution cancelled")
-            self.namespace["lf"] = self.sdk
             sys.modules["lf"] = self.sdk
             src = self.workspace / "src"
             for path in (src, self.workspace):
                 if path.is_dir() and str(path) not in sys.path:
                     sys.path.insert(0, str(path))
+            if self.workspace_revision != revision:
+                self._reset_workspace_imports(revision)
+            self.namespace["lf"] = self.sdk
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 if request["op"] == "reset":
                     self.namespace = {"lf": self.sdk, "__name__": "__lf_repl__"}

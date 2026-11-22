@@ -88,6 +88,46 @@ def _base_name(base: ast.expr) -> str | None:
     return None
 
 
+def _assignment_targets(node: ast.AST):
+    if isinstance(node, ast.Assign):
+        return node.targets
+    if isinstance(node, ast.AnnAssign):
+        return [node.target]
+    return []
+
+
+def _target_leaves(target: ast.expr):
+    if isinstance(target, (ast.Tuple, ast.List)):
+        for element in target.elts:
+            yield from _target_leaves(element)
+    elif isinstance(target, ast.Starred):
+        yield from _target_leaves(target.value)
+    else:
+        yield target
+
+
+def _class_attributes(node: ast.ClassDef) -> set[str]:
+    names = {target.id for statement in node.body for assignment in _assignment_targets(statement)
+             for target in _target_leaves(assignment) if isinstance(target, ast.Name)}
+    for method in node.body:
+        if not isinstance(method, _FUNCTIONS):
+            continue
+        names.add(method.name)
+        if method.name not in {"__init__", "__post_init__"}:
+            continue
+        pending: list[ast.AST] = list(method.body)
+        while pending:
+            statement = pending.pop()
+            if isinstance(statement, (*_FUNCTIONS, ast.ClassDef, ast.Lambda)):
+                continue
+            for assignment in _assignment_targets(statement):
+                for target in _target_leaves(assignment):
+                    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
+                        names.add(target.attr)
+            pending.extend(ast.iter_child_nodes(statement))
+    return names
+
+
 def _prompt_references(task_prompt: str) -> dict[str, tuple[str | None, str]]:
     references: dict[str, tuple[str | None, str]] = {}
 
@@ -119,7 +159,7 @@ def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
         return []
 
     functions: set[str] = set()
-    methods: dict[str, set[str]] = {}
+    attributes: dict[str, set[str]] = {}
     bases: dict[str, set[str]] = {}
     for _, tree in _production_trees(root):
         if tree is None:
@@ -128,12 +168,11 @@ def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
             if isinstance(node, _FUNCTIONS):
                 functions.add(node.name)
             elif isinstance(node, ast.ClassDef):
-                methods.setdefault(node.name, set()).update(
-                    child.name for child in node.body if isinstance(child, _FUNCTIONS))
+                attributes.setdefault(node.name, set()).update(_class_attributes(node))
                 bases.setdefault(node.name, set()).update(
                     name for base in node.bases if (name := _base_name(base)) is not None)
 
-    def has_method(owner: str, name: str) -> bool:
+    def has_attribute(owner: str, name: str) -> bool:
         pending = [owner]
         visited: set[str] = set()
         while pending:
@@ -141,7 +180,7 @@ def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
             if cls in visited:
                 continue
             visited.add(cls)
-            if name in methods.get(cls, ()):
+            if name in attributes.get(cls, ()):
                 return True
             pending.extend(bases.get(cls, ()))
         return False
@@ -149,7 +188,7 @@ def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
     missing = []
     for symbol, (owner, name) in references.items():
         if (owner is None and name not in functions
-                or owner in methods and not has_method(owner, name)):
+                or owner in attributes and not has_attribute(owner, name)):
             missing.append(symbol)
             if len(missing) == 8:
                 break
