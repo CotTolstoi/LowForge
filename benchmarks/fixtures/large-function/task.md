@@ -1,0 +1,1 @@
+Fix shipping_cost in shipping/rates.py: orders of at least 100 have free shipping; smaller nonnegative orders cost 7.5. Negative totals must raise ValueError. Preserve all other modules and public signatures. Run the tests.

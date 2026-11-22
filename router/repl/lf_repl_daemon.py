@@ -1,0 +1,235 @@
+"""Serve one persistent Python namespace over a local Unix socket."""
+from __future__ import annotations
+
+import argparse
+import ast
+import contextlib
+import io
+import os
+import queue
+import signal
+import socketserver
+import threading
+import time
+import traceback
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+from .ast_tools import AstTools
+from .blob_store import BlobStore
+from .ingress import admit
+from .lsp_tools import LspTools, Rpc
+from .mcp_tools import McpTools
+from .skills import Skills
+from .test_tools import TestTools
+from .wire import encode, read_frame
+
+
+class ExecutionTimeout(BaseException):
+    """The active REPL job exceeded its execution deadline."""
+
+
+class ExecutionCancelled(BaseException):
+    """The active REPL job was cancelled."""
+
+
+@dataclass
+class Job:
+    request: dict[str, Any]
+    id: str = field(default_factory=lambda: uuid4().hex)
+    done: threading.Event = field(default_factory=threading.Event)
+    cancelled: bool = False
+    result: dict[str, Any] = field(default_factory=dict)
+
+
+class Daemon:
+    def __init__(self, workspace: Path, skills: Path, run_dir: Path, host_socket: Path):
+        self.workspace = workspace
+        self.blobs = BlobStore(run_dir / "blobs.db")
+        self.ast_tools = AstTools(workspace)
+        self.tests = TestTools(workspace, run_dir, self.blobs)
+        self.rpc = Rpc(host_socket)
+        self.sdk = SimpleNamespace(ast=self.ast_tools, test=self.tests, blobs=self.blobs, skills=Skills(skills),
+                                   lsp=LspTools(self.rpc), mcp=McpTools(self.rpc))
+        self.namespace: dict[str, Any] = {"lf": self.sdk, "__name__": "__lf_repl__"}
+        self.queue: queue.Queue[Job] = queue.Queue(maxsize=16)
+        self.jobs: dict[str, Job] = {}
+        self.lock = threading.Lock()
+        self.active: Job | None = None
+
+    @staticmethod
+    def response(status: str, **values: Any) -> dict[str, Any]:
+        return {"status": status, "job_id": None, "stdout": "", "stderr": "", "error": None,
+                "blobs_created": [], "duration_ms": 0, "repl_restarted": False, **values}
+
+    def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
+        op = request.get("op")
+        if op == "ping":
+            return self.response("ok")
+        if op in {"poll", "cancel"}:
+            wait = request.get("wait_sec", 15)
+            if type(wait) is not int or not 0 <= wait <= 60:
+                raise ValueError("Invalid poll wait")
+            job_id = request.get("job_id", "")
+            if isinstance(job_id, str) and self.tests.has_job(job_id):
+                digest = self.tests.poll(job_id, wait, cancel=op == "cancel")
+                if digest is None:
+                    return self.response("running", job_id=job_id)
+                return self.response("ok", job_id=job_id, test_digests=[asdict(digest)],
+                                     blobs_created=[digest.full_log_blob_id])
+            with self.lock:
+                job = self.jobs.get(request.get("job_id", ""))
+                if job is None:
+                    raise ValueError("Unknown background job")
+                if op == "cancel":
+                    job.cancelled = True
+            if op == "poll":
+                job.done.wait(wait)
+            if job.done.is_set():
+                return job.result
+            return self.response("running", job_id=job.id)
+        if op not in {"exec", "reset"}:
+            raise ValueError("Unsupported REPL operation")
+        timeout = request.get("timeout_sec", 30)
+        code = request.get("code", "")
+        background = request.get("background", False)
+        if type(timeout) is not int or not 1 <= timeout <= 120 or type(background) is not bool:
+            raise ValueError("Invalid execution parameters")
+        if not isinstance(code, str) or len(code) > 100_000:
+            raise ValueError("Invalid REPL code")
+        job = Job(request)
+        with self.lock:
+            if background:
+                for key, item in list(self.jobs.items()):
+                    if len(self.jobs) < 64:
+                        break
+                    if item.done.is_set():
+                        del self.jobs[key]
+                if len(self.jobs) >= 64:
+                    raise ValueError("Too many outstanding jobs")
+                self.jobs[job.id] = job
+            try:
+                self.queue.put_nowait(job)
+            except queue.Full:
+                self.jobs.pop(job.id, None)
+                raise ValueError("REPL queue is full") from None
+        if background:
+            return self.response("running", job_id=job.id)
+        if not job.done.wait(timeout + 3):
+            with self.lock:
+                job.cancelled = True
+            return self.response("timeout", job_id=job.id,
+                                 error={"type": "ExecutionTimeout", "message": "REPL queue deadline exceeded", "tb": ""})
+        return job.result
+
+    def run_job(self, job: Job) -> dict[str, Any]:
+        request = job.request
+        started = time.monotonic()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        turn = str(request.get("req_id") or job.id)
+        self.rpc.turn_id = turn
+        revision = str(request.get("workspace_rev", ""))
+        self.tests.turn_id = turn
+        self.tests.revision = revision
+        self.ast_tools.set_revision(revision)
+        result = self.response("ok", job_id=job.id)
+        self.tests.completed.clear()
+        interval = min(0.1, request.get("timeout_sec", 30))
+        deadline = started + request.get("timeout_sec", 30)
+
+        def alarm(signum: int, frame: Any) -> None:
+            if job.cancelled:
+                raise ExecutionCancelled("Execution cancelled")
+            if time.monotonic() >= deadline:
+                raise ExecutionTimeout("Execution timed out")
+
+        previous = signal.signal(signal.SIGALRM, alarm)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, interval, interval)
+            if job.cancelled:
+                raise ExecutionCancelled("Execution cancelled")
+            self.namespace["lf"] = self.sdk
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                if request["op"] == "reset":
+                    self.namespace = {"lf": self.sdk, "__name__": "__lf_repl__"}
+                else:
+                    tree = ast.parse(request["code"], filename="<py_repl>")
+                    expression = tree.body[-1] if tree.body else None
+                    if isinstance(expression, ast.Expr):
+                        tree.body.pop()
+                        exec(compile(tree, "<py_repl>", "exec"), self.namespace)
+                        value = eval(compile(ast.Expression(expression.value), "<py_repl>", "eval"), self.namespace)
+                        if value is not None and not any(value is item for item in self.tests.completed):
+                            print(repr(value))
+                    else:
+                        exec(compile(tree, "<py_repl>", "exec"), self.namespace)
+        except BaseException as error:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            result["status"] = "timeout" if isinstance(error, ExecutionTimeout) else "error"
+            trace = admit(traceback.format_exc(), self.blobs, kind="traceback", turn_id=turn)
+            result["error"] = {"type": type(error).__name__, "message": str(error)[:400], "tb": trace.text}
+            if trace.blob_id:
+                result["blobs_created"].append(trace.blob_id)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        for name, stream in (("stdout", stdout), ("stderr", stderr)):
+            admitted = admit(stream.getvalue(), self.blobs, kind=name, turn_id=turn)
+            result[name] = admitted.text
+            if admitted.blob_id:
+                result["blobs_created"].append(admitted.blob_id)
+        if self.tests.completed:
+            result["test_digests"] = [asdict(digest) for digest in self.tests.completed]
+            result["blobs_created"].extend(digest.full_log_blob_id for digest in self.tests.completed)
+        result["blobs_created"] = list(dict.fromkeys([*self.blobs.ids_for_turn(turn), *result["blobs_created"]]))
+        result["duration_ms"] = round((time.monotonic() - started) * 1000)
+        return result
+
+    def serve(self, path: Path) -> None:
+        path.unlink(missing_ok=True)
+        daemon = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                self.request.settimeout(5)
+                request: dict[str, Any] = {}
+                try:
+                    request = read_frame(self.rfile)
+                    response = daemon.dispatch(request)
+                except (ValueError, OSError, TypeError, KeyError) as error:
+                    response = daemon.response("error", error={"type": type(error).__name__,
+                                                               "message": str(error), "tb": ""})
+                try:
+                    self.wfile.write(encode({"req_id": request.get("req_id"), **response}))
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+
+        with socketserver.ThreadingUnixStreamServer(str(path), Handler) as server:
+            path.chmod(0o600)
+            threading.Thread(target=server.serve_forever, daemon=True, name="lf-repl-ipc").start()
+            while True:
+                job = self.queue.get()
+                self.active = job
+                try:
+                    job.result = self.run_job(job)
+                finally:
+                    self.active = None
+                    job.done.set()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", type=Path, default=Path("/workspace"))
+    parser.add_argument("--skills", type=Path, default=Path("/skills"))
+    parser.add_argument("--run-dir", type=Path, default=Path("/tmp/lf_run"))
+    parser.add_argument("--socket", type=Path, default=Path("/run/lf/repl.sock"))
+    args = parser.parse_args()
+    os.chdir(args.workspace)
+    Daemon(args.workspace, args.skills, args.run_dir, args.socket.with_name("host_rpc.sock")).serve(args.socket)
+
+
+if __name__ == "__main__":
+    main()

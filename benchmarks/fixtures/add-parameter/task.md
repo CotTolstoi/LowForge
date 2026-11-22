@@ -1,0 +1,1 @@
+Add keyword-only separator to join_names in names.py, defaulting to ", ". Preserve existing callers. Update the unit tests in test_names.py to cover the default, a custom separator, and empty input. Run the tests.

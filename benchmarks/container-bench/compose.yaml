@@ -1,0 +1,105 @@
+name: lowforge-bench
+services:
+  proxy:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    environment:
+      BENCH_KEY: ${BENCH_KEY:?set by run-series.ps1}
+      REAL_KEY: ${REAL_KEY:?set by run-series.ps1}
+      LUNA_BENCH_KEY: ${LUNA_BENCH_KEY:?set by run-series.ps1}
+      CLIPROXY_KEY: ${CLIPROXY_KEY:?set by run-series.ps1}
+      CLIPROXY_PORT: ${CLIPROXY_PORT:-8317}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /data:rw,noexec,nosuid,size=16m
+      - /config:rw,noexec,nosuid,size=16m
+    expose: ["8080"]
+    networks: [bench_internal, proxy_egress]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 128m
+    cpus: 0.50
+    pids_limit: 64
+    restart: "no"
+
+  agent:
+    build:
+      context: ./build-context
+      dockerfile: Dockerfile
+    image: lowforge-bench-agent:2026-10-22
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      HOME: /tmp/home
+      BENCH_KEY: ${BENCH_KEY:?set by run-series.ps1}
+      LUNA_BENCH_KEY: ${LUNA_BENCH_KEY:?set by run-series.ps1}
+      OPENAI_BASE_URL: http://proxy:8080/v1
+      LUNA_BASE_URL: http://proxy:8080/luna/v1
+      MODEL: swift-iq2_xs
+      LOWFORGE_MATRIX_KEY: ${BENCH_KEY:?set by run-series.ps1}
+      CODEX_HOME: /tmp/home/codex
+      XDG_CONFIG_HOME: /tmp/home/config
+      XDG_DATA_HOME: /tmp/home/data
+      XDG_CACHE_HOME: /tmp/home/cache
+      XDG_STATE_HOME: /tmp/home/state
+      TMPDIR: /tmp
+      DOTNET_CLI_HOME: /tmp/home/dotnet
+      PYTHONPATH: /opt/lowforge
+      CLIPROXY_PORT: ${CLIPROXY_PORT:-8317}
+      NO_UPDATE_NOTIFIER: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      PLAYWRIGHT_BROWSERS_PATH: /opt/pw-browsers
+    volumes:
+      - ${WORK_DIR:?set by run-series.ps1}:/work:rw
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=1g
+    working_dir: /work
+    entrypoint: ["/usr/local/bin/bench-entrypoint"]
+    networks: [bench_internal]
+    depends_on:
+      proxy:
+        condition: service_started
+    mem_limit: 4g
+    cpus: 2.0
+    pids_limit: 256
+    restart: "no"
+
+  sse-probe:
+    image: lowforge-bench-agent:2026-10-22
+    profiles: [diagnostics]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      HOME: /tmp/home
+      REAL_KEY: ${REAL_KEY:?set by diagnostic script}
+      BENCH_KEY: ${BENCH_KEY:?set by diagnostic script}
+      MODEL: swift-iq2_xs
+      SSE_REPEATS: ${SSE_REPEATS:-3}
+      SSE_TARGET_WORDS: ${SSE_TARGET_WORDS:-1200}
+      SSE_MIN_COMPLETION_TOKENS: ${SSE_MIN_COMPLETION_TOKENS:-1000}
+      PYTHONDONTWRITEBYTECODE: "1"
+    entrypoint: ["/opt/agent-python/bin/python", "/opt/lowforge/benchmarks/sse_probe.py"]
+    networks: [proxy_egress]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    mem_limit: 256m
+    cpus: 0.50
+    pids_limit: 64
+    restart: "no"
+
+networks:
+  bench_internal:
+    internal: true
+  proxy_egress:
+    driver: bridge

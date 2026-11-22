@@ -1,0 +1,1 @@
+Rename normalize_name in names.py to canonical_name and update all production callers. Preserve its trim-and-lowercase behavior. Remove the old production symbol. Keep the application working and run the tests.

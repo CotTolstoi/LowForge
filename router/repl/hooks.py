@@ -1,0 +1,95 @@
+"""Phase-local progress notices and repeated failure detection."""
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass, field
+
+
+@dataclass
+class CompletionLoop:
+    """Bound repeated replies and allow one host verification per revision."""
+
+    revision: str | None = None
+    evidence: tuple[str, str, int, int, int] | None = None
+    seen: set[tuple[str, str]] = field(default_factory=set)
+    stalled: int = 0
+    guard: str | None = None
+    guard_count: int = 0
+    host_attempted: bool = False
+
+    def sync(self, revision: str, evidence: tuple[str, str, int, int, int] | None) -> None:
+        if (revision, evidence) != (self.revision, self.evidence):
+            if revision != self.revision:
+                self.host_attempted = False
+            self.revision, self.evidence = revision, evidence
+            self.seen.clear()
+            self.stalled = self.guard_count = 0
+            self.guard = None
+
+    def observe(self, kind: str, signature: str = "", *, missing_verification: bool = False) -> str:
+        key = (kind, signature)
+        repeated = key in self.seen
+        self.seen.add(key)
+        self.stalled = self.stalled + 1 if kind in ("guard", "empty") or repeated else 0
+        if kind == "guard":
+            self.guard_count = self.guard_count + 1 if self.guard == signature else 1
+            self.guard = signature
+        else:
+            self.guard_count = 0
+            self.guard = None
+        if self.stalled >= 5:
+            return "loop_detected"
+        if self.guard_count >= 3 and missing_verification and not self.host_attempted:
+            return "verify"
+        return "continue"
+
+
+@dataclass
+class Progress:
+    max_turns: int
+    exploration_limit: int = 5
+    turns_used: int = 0
+    repl_turns_since_patch: int = 0
+    patches_applied: int = 0
+    tests_run_since_patch: int = 0
+    _failures: deque[tuple[int, int, frozenset[str]]] = field(default_factory=lambda: deque(maxlen=3))
+
+    def turn(self, *, repl: bool = False) -> None:
+        self.turns_used += 1
+        self.repl_turns_since_patch += int(repl)
+
+    def patch_applied(self) -> None:
+        self.patches_applied += 1
+        self.repl_turns_since_patch = 0
+        self.tests_run_since_patch = 0
+
+    def test_completed(self, failed: int, error_hashes: frozenset[str]) -> None:
+        self.tests_run_since_patch += 1
+        if not failed and not error_hashes:
+            self._failures.clear()
+        elif self._failures and self._failures[-1][0] == self.patches_applied:
+            self._failures[-1] = (self.patches_applied, failed, error_hashes)
+        else:
+            self._failures.append((self.patches_applied, failed, error_hashes))
+
+    def notices(self) -> list[str]:
+        notices: list[str] = []
+        if self.repl_turns_since_patch >= self.exploration_limit:
+            notices.append(f"{self.repl_turns_since_patch} exploration turns without a patch. "
+                           "Synthesize findings and submit your next patch batch or report the blocker.")
+        if self.turns_used >= math.ceil(0.6 * self.max_turns) and self.patches_applied == 0:
+            notices.append(">60% turn budget spent with no code changes. Stop broad exploration "
+                           "and apply a minimal working patch now.")
+        if (self.turns_used >= math.ceil(0.75 * self.max_turns)
+                and self.patches_applied > 0 and self.tests_run_since_patch == 0):
+            notices.append(">75% turn budget spent with unverified edits. Run lf.test.run() immediately.")
+        if len(self._failures) == 3:
+            first, second, last = self._failures
+            if (first[2] and first[2] == second[2] == last[2]) or first[1] <= second[1] <= last[1]:
+                notices.append("Failures have persisted across three patch cycles. Stop micro-patching "
+                               "and inspect the call graph via lf.ast before the next patch.")
+        return ["[HARNESS HOOK] " + notice for notice in notices]
+
+    def append_to(self, tool_result: str) -> str:
+        return "\n".join([tool_result, *self.notices()])

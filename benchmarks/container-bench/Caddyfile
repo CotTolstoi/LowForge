@@ -1,0 +1,49 @@
+{
+	auto_https off
+	admin off
+	log {
+		output discard
+	}
+}
+
+:8080 {
+	@strataPath path /v1/*
+	@lunaPath path /luna/v1/*
+
+	handle @strataPath {
+		@strataAuth header Authorization "Bearer {$BENCH_KEY}"
+		handle @strataAuth {
+			reverse_proxy host.docker.internal:47831 {
+				header_up Authorization "Bearer {$REAL_KEY}"
+				flush_interval -1
+				transport http {
+					dial_timeout 5s
+					response_header_timeout 10m
+					keepalive 30s
+				}
+			}
+		}
+		respond 401
+	}
+
+	handle @lunaPath {
+		@lunaAuth header Authorization "Bearer {$LUNA_BENCH_KEY}"
+		handle @lunaAuth {
+			uri strip_prefix /luna
+			reverse_proxy host.docker.internal:{$CLIPROXY_PORT} {
+				header_up Authorization "Bearer {$CLIPROXY_KEY}"
+				flush_interval -1
+				transport http {
+					dial_timeout 5s
+					response_header_timeout 10m
+					keepalive 30s
+				}
+			}
+		}
+		respond 401
+	}
+
+	handle {
+		respond 401
+	}
+}

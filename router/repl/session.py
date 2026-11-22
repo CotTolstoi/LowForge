@@ -1,0 +1,358 @@
+"""Connect the host harness to one isolated REPL execution session."""
+from __future__ import annotations
+
+import ast
+import difflib
+import re
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from .blob_store import BlobStore
+from .container import ReplContainer
+from .fast_gate import check_syntax
+from .hooks import CompletionLoop, Progress
+from .host_rpc import HostRpcServer
+from .ingress import admit
+from .pytest_digest import FailureGroup, TestDigest
+from .repo_index import build_repo_ast_index
+from .skills import SAFE_STEM, Skills
+from .tool_registry import ToolHistory, render_result
+from .verification_state import VerificationState, LowCoverageGuard
+
+
+_NON_BEHAVIORAL_CALL_ROOTS = {
+    "print", "len", "repr", "str", "int", "float", "bool", "list", "tuple", "dict", "set",
+    "sorted", "enumerate", "range", "zip", "sum", "min", "max", "any", "all", "isinstance",
+    "open", "Path", "PurePath", "Decimal", "date", "datetime", "time", "UUID", "Exception",
+    "pytest", "unittest", "subprocess", "os", "sys", "pathlib", "glob", "json", "ast",
+    "hasattr", "getattr", "callable", "type", "vars", "dir",
+}
+_NON_BEHAVIORAL_CALLS = {
+    "read", "readline", "readlines", "read_text", "read_bytes", "open", "exists", "is_file",
+    "is_dir", "stat", "glob", "rglob", "iterdir", "listdir", "walk",
+}
+_SNAPSHOT_EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache",
+                           ".mypy_cache", ".ruff_cache", ".tox", "node_modules"}
+
+
+def _is_test_source(name: str) -> bool:
+    path = Path(name)
+    parts = {part.lower() for part in path.parts}
+    lowered = path.name.lower()
+    return bool(parts & {"test", "tests", "testing", "__tests__"}
+                or lowered.startswith("test_") or lowered.endswith("_test.py"))
+
+
+def _snapshot_python_sources(root: Path) -> dict[str, str]:
+    snapshot = {}
+    for path in sorted(root.rglob("*.py"), key=lambda item: item.relative_to(root).as_posix()):
+        relative = path.relative_to(root)
+        if (path.is_symlink() or any(part.lower() in _SNAPSHOT_EXCLUDED_DIRS for part in relative.parts)
+                or any(part.startswith(".") for part in relative.parts)):
+            continue
+        try:
+            snapshot[relative.as_posix()] = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+    return snapshot
+
+
+def _python_diff_metrics(before: dict[str, str], after: dict[str, str]) -> tuple[list[str], int, int]:
+    """Cumulative phase diff counts, with universal-newline normalization."""
+    production_files = []
+    production_lines = 0
+    added_tests = 0
+    for name in sorted(set(before) | set(after)):
+        old, new = before.get(name, ""), after.get(name, "")
+        if old == new:
+            continue
+        if _is_test_source(name):
+            try:
+                old_tree = ast.parse(old) if old else ast.parse("")
+                new_tree = ast.parse(new) if new else ast.parse("")
+                old_tests = {node.name for node in ast.walk(old_tree)
+                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                             and node.name.startswith("test_")}
+                new_tests = {node.name for node in ast.walk(new_tree)
+                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                             and node.name.startswith("test_")}
+                added_tests += len(new_tests - old_tests)
+            except (SyntaxError, ValueError, RecursionError):
+                pass
+            continue
+        production_files.append(name)
+        delta = difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="")
+        production_lines += sum(line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+                                for line in delta)
+    return production_files, production_lines, added_tests
+
+
+def _call_name(node: ast.AST) -> str:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _behavioral_contract_check(code: str) -> bool:
+    """Require assertions over a project call; pytest and inspection alone do not qualify."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    def is_project_call(node: ast.Call) -> bool:
+        name = _call_name(node.func)
+        root = name.split(".", 1)[0]
+        tail = name.rsplit(".", 1)[-1]
+        return (root not in _NON_BEHAVIORAL_CALL_ROOTS
+                and tail not in _NON_BEHAVIORAL_CALLS
+                and not name.startswith("lf."))
+
+    assertions = [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
+    if not assertions:
+        return False
+    if any(is_project_call(call) for assertion in assertions
+           for call in ast.walk(assertion.test) if isinstance(call, ast.Call)):
+        return True
+
+    # Support the common `result = api.call(...); assert result[...]` smoke pattern,
+    # while requiring the asserted value to depend directly on the project call.
+    asserted_names = {node.id for assertion in assertions for node in ast.walk(assertion.test)
+                      if isinstance(node, ast.Name)}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        assigned_names = {child.id for target in targets for child in ast.walk(target)
+                          if isinstance(child, ast.Name)}
+        value = node.value
+        if (assigned_names & asserted_names and isinstance(value, ast.Call)
+                and is_project_call(value)):
+            return True
+    return False
+
+
+class Session:
+    def __init__(self, workspace: Path, run_dir: Path, image: str, skills: Path | None,
+                 mcp_servers: list[dict[str, Any]], lsp_servers: dict[str, Any],
+                 max_turns: int, exploration_limit: int = 5,
+                 active_skills: list[str] | None = None):
+        if os.name != "posix":
+            raise RuntimeError("LowForge REPL requires a Linux host process and a shared Unix socket filesystem")
+        if not 1 <= exploration_limit <= 200:
+            raise ValueError("Invalid REPL exploration threshold")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self._skills_dir = tempfile.TemporaryDirectory(dir=run_dir, prefix="skills-")
+        staged_skills = Path(self._skills_dir.name)
+        staged_skills.chmod(0o755)
+        if skills is not None:
+            catalog = skills.resolve(strict=True)
+            if not catalog.is_dir():
+                raise ValueError("Skills catalog must be a directory")
+            for path in sorted(catalog.glob("*.md")):
+                if SAFE_STEM.fullmatch(path.stem) and path.is_file() and not path.is_symlink():
+                    shutil.copyfile(path, staged_skills / path.name)
+        self.available_skills = Skills(staged_skills).list()
+        active_names = list(active_skills or [])
+        known_names = {item["name"] for item in self.available_skills}
+        unknown_names = sorted(set(active_names) - known_names)
+        if unknown_names:
+            raise ValueError("Configured active skill is not available: " + ", ".join(unknown_names))
+        active_set = set(active_names)
+        self.active_skills = [item for item in self.available_skills if item["name"] in active_set]
+        self.repository_ast_index = build_repo_ast_index(workspace)
+        self.container = ReplContainer(workspace, staged_skills, run_dir, image)
+        self.blobs = BlobStore(self.container.artifacts / "blobs.db")
+        if os.getuid() == 0:
+            os.chown(self.blobs.path, *self.container.sandbox_ids)
+            self.blobs.path.chmod(0o600)
+        self.rpc = HostRpcServer(self.container.sockets / "host_rpc.sock", workspace,
+                                 mcp_servers, lsp_servers, self.blobs)
+        self.workspace = workspace
+        self.max_turns = max_turns
+        self.exploration_limit = exploration_limit
+        self.history = ToolHistory()
+        self.progress = Progress(max_turns, exploration_limit)
+        self.verification = VerificationState()
+        self.low_coverage = LowCoverageGuard()
+        self.behavioral_smoke_revision: str | None = None
+        self.phase_start_python = _snapshot_python_sources(self.workspace)
+        self.completion_loop = CompletionLoop()
+        self.phase: int | None = None
+        self.pending: tuple[Any, ...] | None = None
+        self.patch_notice = ""
+        self.batch_reads = ""
+        self.collection_notice = ""
+
+    def start(self) -> None:
+        self.rpc.start()
+        if os.getuid() == 0:
+            os.chown(self.rpc.path, *self.container.sandbox_ids)
+        self.container.start()
+
+    def close(self) -> None:
+        try:
+            self.container.close()
+        finally:
+            try:
+                self.rpc.close()
+            finally:
+                self.container.release_sockets()
+                self._skills_dir.cleanup()
+
+    def enter_phase(self, phase: int, revision: str, remaining_calls: int | None = None) -> None:
+        if phase == self.phase:
+            return
+        response = self.container.request("exec", code="lf.test.collect()",
+                                          workspace_rev=revision, timeout_sec=50)
+        count_text = response.get("stdout", "").strip()
+        if response["status"] != "ok" or not count_text.isdecimal():
+            raise RuntimeError(f"REPL pytest collection failed: {response.get('error')}")
+        count = int(count_text)
+        self.phase = phase
+        self.phase_start_python = _snapshot_python_sources(self.workspace)
+        self.behavioral_smoke_revision = None
+        phase_budget = self.max_turns if remaining_calls is None else max(1, remaining_calls)
+        self.progress = Progress(phase_budget, self.exploration_limit)
+        self.verification = VerificationState(collected=count)
+        self.completion_loop = CompletionLoop()
+        self.collection_notice = f"Phase {phase + 1}: pytest collected {count} tests."
+
+    def turn(self, answer: dict[str, Any], used: int) -> None:
+        self.pending = answer.pop("_tool_exchange")
+        self.progress.turn(repl=answer.get("_repl_tool") == "py_repl")
+        self.progress.turns_used += max(0, used - 1)
+
+    def action(self, answer: dict[str, Any], revision: str) -> str:
+        args = dict(answer["_repl_args"])
+        if answer["_repl_tool"] == "read_files":
+            from .source_reader import read_files
+
+            try:
+                return read_files(self.workspace, **args)
+            except ValueError as error:
+                return "read_files rejected: " + str(error)
+        if answer["_repl_tool"] == "py_repl":
+            code = str(args.get("code", ""))
+            op = "exec"
+        else:
+            op = "cancel" if args.pop("cancel") else "poll"
+        result = self.container.request(op, workspace_rev=revision, **args)
+        if (answer["_repl_tool"] == "py_repl" and result.get("status") == "ok"
+                and _behavioral_contract_check(code)):
+            self.behavioral_smoke_revision = revision
+        digests = result.pop("test_digests", [])
+        for row in digests:
+            data = dict(row)
+            groups = [FailureGroup(**group) for group in data.pop("failure_groups")]
+            digest = TestDigest(**data, failure_groups=groups)
+            if digest.workspace_rev == revision:
+                self.progress.test_completed(digest.failed + digest.errors,
+                                             frozenset(group.fingerprint for group in groups))
+                if digest.scope == "all":
+                    self.verification.digest = digest
+        redirect = ""
+        if answer["_repl_tool"] == "py_repl":
+            ids = result.get("blobs_created", [])
+            streams = {row["kind"]: row["char_len"] for row in self.blobs.list()
+                       if row["blob_id"] in ids and row["kind"] in ("stdout", "stderr")} if ids else {}
+            self.last_output_metrics = {
+                "stdout_chars": streams.get("stdout", len(result.get("stdout", ""))),
+                "stdout_offloaded": "stdout" in streams,
+                "stderr_offloaded": "stderr" in streams,
+            }
+            if "stdout" in streams and re.search(r"\b(?:open|Path)\s*\(|\.\s*(?:read_text|read_bytes)\s*\(", code):
+                result["stdout"] = re.sub(r"(?m)^\[Output stored as b\d+\. Inspect with lf\.blobs\.[^\n]*\]\n?",
+                                          "", result["stdout"], count=1)
+                redirect = (f"\n[HARNESS HOOK] py_repl stdout was truncated ({streams['stdout']} chars -> "
+                            "4,000-char limit). Do NOT read or print source files in py_repl. "
+                            "Call read_files(paths=[...]) to inspect complete line-numbered files "
+                            "(up to 32,000 chars per call) without truncation.")
+        admitted = admit(render_result(result), self.blobs, kind="repl_result",
+                         turn_id=f"phase-{self.phase}-turn-{self.progress.turns_used}")
+        if answer["_repl_tool"] == "py_repl":
+            self.last_output_metrics["result_offloaded"] = admitted.blob_id is not None
+        text = admitted.text
+        if digests:
+            text += "\n" + render_result({"test_digests": digests})
+        return text + redirect
+
+    def after_patch(self, changed: list[str], revision: str) -> None:
+        # A smoke check is evidence only for the exact workspace state it inspected.
+        self._reset_behavioral_smoke()
+        self.progress.patch_applied()
+        report = check_syntax(self.workspace, changed)
+        try:
+            report["lsp"] = self.rpc.dispatch("lsp.diagnostics", {"paths": changed}, revision)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            report["lsp_unavailable"] = type(error).__name__
+        details = admit(render_result(report), self.blobs, kind="fast_gate", turn_id=revision).text
+        self.patch_notice = "Auto Fast Gate: " + details
+        self.verification.fast_revision = revision if report["ok"] else None
+        self.verification.smoke_revision = None
+
+    def phase_edit_metrics(self) -> tuple[list[str], int, int]:
+        return _python_diff_metrics(self.phase_start_python, _snapshot_python_sources(self.workspace))
+
+    def phase_repo_prod_file_count(self) -> int:
+        return sum(not _is_test_source(name) for name in self.phase_start_python)
+
+    def _reset_behavioral_smoke(self) -> None:
+        self.behavioral_smoke_revision = None
+
+    def sync_completion(self, revision: str) -> CompletionLoop:
+        digest = self.verification.digest
+        evidence = ((digest.workspace_rev, digest.scope, digest.passed, digest.failed, digest.errors)
+                    if digest is not None else None)
+        self.completion_loop.sync(revision, evidence)
+        return self.completion_loop
+
+    def host_verify(self, revision: str) -> str:
+        loop = self.sync_completion(revision)
+        if loop.host_attempted:
+            raise ValueError("Host already attempted verification for this revision")
+        loop.host_attempted = True
+        return self.action({"_repl_tool":"py_repl", "_repl_args":{"code":"print(lf.test.run())",
+                           "timeout_sec":60, "background":False}}, revision)
+
+    def finish_blocker(self, revision: str, smoke_paths: list[str]) -> str | None:
+        if self.verification.collected == 0 and self.verification.smoke_revision != revision:
+            paths = smoke_paths or [path.relative_to(self.workspace).as_posix()
+                                    for path in sorted(self.workspace.glob("*.py"))]
+            report = check_syntax(self.workspace, paths)
+            if report["ok"]:
+                self.verification.fast_revision = revision
+                code = f"lf.test.smoke_imports({paths!r})"
+                response = self.container.request("exec", code=code, workspace_rev=revision)
+                if response.get("status") == "ok":
+                    self.verification.smoke_revision = revision
+                else:
+                    return "Smoke imports failed: " + render_result(response)
+        return self.verification.finish_blocker(revision)
+
+    def commit(self, result: str, *, repl: bool = False) -> None:
+        if self.pending is None:
+            return
+        messages, assistant, native, responses = self.pending
+        turn_id = f"phase-{self.phase}-turn-{self.progress.turns_used}"
+        # Each REPL output stream is already admitted inside the daemon. Keep
+        # structured pytest digests intact and admit host action reports here.
+        text = result if repl else admit("\n".join(filter(None, (result, self.batch_reads))),
+                                         self.blobs, kind="batch", turn_id=turn_id).text
+        if self.patch_notice:
+            text += "\n" + self.patch_notice
+        if self.collection_notice:
+            text += "\n" + self.collection_notice
+        self.history.commit(messages, assistant, self.progress.append_to(text),
+                            native=native, responses=responses)
+        self.pending = None
+        self.patch_notice = ""
+        self.batch_reads = ""
+        self.collection_notice = ""

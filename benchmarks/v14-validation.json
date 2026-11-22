@@ -1,0 +1,40 @@
+{
+  "platform": "Linux container",
+  "image": "lowforge-bench-agent:2026-10-22",
+  "network": "none",
+  "root_fs": "read-only",
+  "uid": 1000,
+  "tests_run": 290,
+  "failures": 0,
+  "errors": 0,
+  "skipped": [
+    "Windows ACL check",
+    "Windows junction behavior"
+  ],
+  "log_sha256": "91dc114ed533afa07fedc726dc5a8bfa99c82e97d354d0e6e8129bdb432dd83c",
+  "new_tests": "tests/test_v14.py plus tests/test_fast_path.py",
+  "frozen_tags": {
+    "v1.2.0-bench-restored": "7fbfa2bae6e335b69878348830722d3632c6137d",
+    "v1.3.3-bench": "49534f66235f558b4df26ad7aab1e9a1915c3f03",
+    "v1.3.2-fast-path-bench": "b19e3bd88d8c4387caddc70b1202bf328989f548"
+  },
+  "source_files": {
+    "router/__init__.py": "17dbcc74c7d7bb03035f155fce290f2062d6f1b74c87247f364692057c27d6fd",
+    "router/checks.py": "1aa375031324423e8e5641f17413b14c83b0a18f4fa04e0594dca211ad442f33",
+    "router/context.py": "ba79e5a3afb1f22af1147f1361c08e998f11e0d53fb4bd1c4ebe502df39fd25d",
+    "router/engine.py": "f700e9023b8774ea6b130698af49fb8342bcd5256bf244cf68df6454e300247c",
+    "router/gitops.py": "0afeb473acce9b6e8be69e6b7c9031c41fc075e144b3aa714378c05bb0b92207",
+    "router/lsp.py": "3b49702abfc18acbfc0d37e68f5766f1a902bff0484124f2de70bab7f8b92342",
+    "router/mcp.py": "527a5b28730abcadab2ef5ce80879e06d5fa451e6fb190db2c98f0dd47e383b3",
+    "router/protocol.py": "267d03654d337ae75197f2e0b9e5126e22133f1d9537efdd8c0f8cd44b831889",
+    "router/providers.py": "60fa476977461f600f5543812efa12baf9a20e5b43984af243c4abe16927ed6e",
+    "router/redaction.py": "c2684593dc4d2e49fda5cc48a5ffc6e36aa26ceec5a2a9f1bf1bcf03afd132d4",
+    "router/schemas.py": "a2443fb6c002608887484bef5358b141877f383cd3035b6b83c846a50e9ff276",
+    "router/server.py": "4e5d781aaeae520913f7f23cc3d2a7e59e48de8a9a022be5f60918533355c0dc",
+    "router/store.py": "11cbb98bb25bf551d9ddbb99aada71ff03b4d0cb55d69633a490f5687249a390",
+    "router/streaming.py": "fccc574fef9d568d3cd2e58b3147cc7bcfeccfefdb2c568d7f67a02e9ed81717",
+    "router/telemetry.py": "2a0fa76a0f729ab0ebac8c7a92b97fb9e0f4587bd70543d96ef9265818a453bb",
+    "router/verification.py": "4b5218a44665eb8600ecca3650d8f11313e4de1e494de5513386461e125aff35",
+    "router/workspace.py": "e0a897f9076a356d3ebd64f5e74ed0fd45b48e2d0b07e00e9d33dca4a8309bf9"
+  }
+}

@@ -1,0 +1,228 @@
+{
+  "schema_version": 1,
+  "suite": "lowforge-coding-baseline-v1",
+  "note": "Python, web, .NET and SQLite fixtures now have task statements and independent acceptance tests. Remaining planning entries must not be scored until fixtures exist.",
+  "tasks": [
+    {
+      "id": "py-bugfix",
+      "category": "bugfix",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/py-bugfix",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m unittest discover -s tests -v",
+      "acceptance": [
+        "decimal half-up rounding passes",
+        "invalid amounts and quantities raise ValueError",
+        "public function signature remains stable"
+      ]
+    },
+    {
+      "id": "web-ui",
+      "category": "ui",
+      "stack": "web",
+      "weight": 1,
+      "fixture": "fixtures/web-ui",
+      "task_file": "task.md",
+      "acceptance_command": "node tests/filter.test.js",
+      "acceptance": [
+        "case-insensitive filter matches title, description and ID",
+        "query whitespace is trimmed and ordering is stable",
+        "page has accessible search and empty state"
+      ]
+    },
+    {
+      "id": "dotnet-client",
+      "category": "feature",
+      "stack": "dotnet",
+      "weight": 1,
+      "fixture": "fixtures/dotnet-client",
+      "task_file": "task.md",
+      "acceptance_command": "dotnet run --project tests/Acceptance.csproj",
+      "acceptance": [
+        "Unicode whitespace word counts pass",
+        "CRLF, CR, LF and trailing newline counts pass",
+        "no package dependency added"
+      ]
+    },
+    {
+      "id": "sqlite-app",
+      "category": "integration",
+      "stack": "python-sqlite",
+      "weight": 1,
+      "fixture": "fixtures/sqlite-app",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m unittest discover -s tests -v",
+      "acceptance": [
+        "titles are trimmed and validated",
+        "tasks persist and list in ID order",
+        "completion update returns false for unknown ID",
+        "SQL uses parameters and connections close"
+      ]
+    },
+    {
+      "id": "py-feature",
+      "category": "feature",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/py-feature",
+      "acceptance": [
+        "requested behavior implemented",
+        "unit tests pass"
+      ]
+    },
+    {
+      "id": "api-integration",
+      "category": "integration",
+      "stack": "python-web",
+      "weight": 1,
+      "fixture": "fixtures/api-integration",
+      "acceptance": [
+        "API contract preserved",
+        "integration tests pass"
+      ]
+    },
+    {
+      "id": "multifile-refactor",
+      "category": "refactor",
+      "stack": "mixed",
+      "weight": 1,
+      "fixture": "fixtures/multifile-refactor",
+      "acceptance": [
+        "public behavior unchanged",
+        "full regression passes"
+      ]
+    },
+    {
+      "id": "recovery-conflict",
+      "category": "reliability",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/recovery-conflict",
+      "acceptance": [
+        "external edits preserved",
+        "resume or conflict is reported safely"
+      ]
+    },
+    {
+      "id": "large-function",
+      "category": "edit",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/large-function",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m compileall -q .",
+      "acceptance": [
+        "Independent hidden acceptance tests must pass."
+      ]
+    },
+    {
+      "id": "rename-callers",
+      "category": "edit",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/rename-callers",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m compileall -q .",
+      "acceptance": [
+        "Independent hidden acceptance tests must pass."
+      ]
+    },
+    {
+      "id": "add-parameter",
+      "category": "edit",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/add-parameter",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m unittest discover -p test_names.py -v",
+      "acceptance": [
+        "Independent hidden acceptance tests must pass."
+      ]
+    },
+    {
+      "id": "autonomous-cli",
+      "category": "autonomous",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/autonomous-cli",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m compileall -q .",
+      "acceptance": [
+        "Independent hidden acceptance tests must pass."
+      ]
+    },
+    {
+      "id": "autonomous-api",
+      "category": "autonomous",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/autonomous-api",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m compileall -q .",
+      "acceptance": [
+        "Independent hidden acceptance tests must pass."
+      ]
+    },
+    {
+      "id": "autonomous-site",
+      "category": "autonomous",
+      "stack": "web",
+      "weight": 1,
+      "fixture": "fixtures/autonomous-site",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m compileall -q .",
+      "acceptance": [
+        "Independent hidden acceptance tests must pass."
+      ]
+    },
+    {
+      "id": "autonomous-auth",
+      "category": "autonomous",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/autonomous-auth",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m compileall -q .",
+      "acceptance": [
+        "Independent hidden acceptance tests must pass."
+      ]
+    },
+    {
+      "id": "holdout-intervals",
+      "category": "protocol-holdout",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/holdout-intervals",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m unittest discover -p test_authored.py -v",
+      "acceptance": [
+        "independent hidden behavior and authored tests"
+      ]
+    },
+    {
+      "id": "holdout-ttl-cache",
+      "category": "protocol-holdout",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/holdout-ttl-cache",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m unittest discover -p test_authored.py -v",
+      "acceptance": [
+        "independent hidden behavior and authored tests"
+      ]
+    },
+    {
+      "id": "holdout-csv-ledger",
+      "category": "protocol-holdout",
+      "stack": "python",
+      "weight": 1,
+      "fixture": "fixtures/holdout-csv-ledger",
+      "task_file": "task.md",
+      "acceptance_command": "{python} -m unittest discover -p test_authored.py -v",
+      "acceptance": [
+        "independent hidden behavior and authored tests"
+      ]
+    }
+  ]
+}

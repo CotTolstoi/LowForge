@@ -1,0 +1,792 @@
+[
+  {
+    "path": "main.py",
+    "sha256": "38550b112e668ab6f6de4742743f5239083d506289cf38c1e33843c5349210ab",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "web/app.css",
+    "sha256": "268ddb5b697036a3e3191a8c0a466a7f7a54108b3e18ef8465680c52aae24485",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "web/app.js",
+    "sha256": "d04e6b70bd04c1a0ed90157f288c9dfb3a92ef9d7528f6e83dc9ed95927d0b7e",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "web/index.html",
+    "sha256": "3215a3763295aceec82964841683964a6979de75f92534e392aeb466b4ef10b9",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/add-parameter/app.py",
+    "sha256": "80a349b37a18009ff9957818edecdad7ccd0f1231bd39eb46f57367f848173ba",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/add-parameter/names.py",
+    "sha256": "b56e2b75214b5e707115d3ad5ee90f278fd9a471c548998a5af301c38c3a2d7d",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/add-parameter/task.md",
+    "sha256": "d11202505c776799dc35e2286215b7f8833084ca3b8ca13b58c056ffd6c7cac7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/add-parameter/test_names.py",
+    "sha256": "c2534955b00c016ed3b753bd2be1d23ab7579e31f7c4c004c574cb1070df6eb1",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/autonomous-api/README.md",
+    "sha256": "82bf6b18c78018dc659bc1deb0bca62d5353ad2e8f50bff6ef3da4806534f200",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/autonomous-api/task.md",
+    "sha256": "0a8b37b6a8364c27f03f7415c6cb57f6592ff716099070eb66c30ea1b09840b5",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/autonomous-auth/README.md",
+    "sha256": "82bf6b18c78018dc659bc1deb0bca62d5353ad2e8f50bff6ef3da4806534f200",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/autonomous-auth/task.md",
+    "sha256": "3b46bdd336cd0497b43d7d327cbbe3bf4d6095e97768863422468db688520bde",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/autonomous-cli/README.md",
+    "sha256": "82bf6b18c78018dc659bc1deb0bca62d5353ad2e8f50bff6ef3da4806534f200",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/autonomous-cli/task.md",
+    "sha256": "9a3da4bf142480241f9ad8f9d24dee19db7f1dc2c3245d8639d3c9c0432a875a",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/autonomous-site/README.md",
+    "sha256": "82bf6b18c78018dc659bc1deb0bca62d5353ad2e8f50bff6ef3da4806534f200",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/autonomous-site/task.md",
+    "sha256": "e36c9be07bcef053b95e076bf20723b3a4976d7129820cd08fabf5782ad93159",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/dotnet-client/task.md",
+    "sha256": "5d8a69125d2e5850c15e6f33376d05c1d2a827e4413fb0f2b9b0954fd688df8c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/dotnet-client/tests/Acceptance.csproj",
+    "sha256": "1a3d1545aa83e9128af1624b9c16067b681539154d6df48f7349fa16ad9d30ea",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/dotnet-client/tests/Program.cs",
+    "sha256": "d16e5f9fe3b3041a71c3b44abacd0715b9bde5aeabc6a334bf8ced23492badf8",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/dotnet-client/TextTools.cs",
+    "sha256": "37d99c35da1a85e7787c4f7fd4849f6a23e29a167b980081c5d1b778066b4704",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/dotnet-client/TextTools.csproj",
+    "sha256": "c8e5f8aa835ba9cbe40881b4c96b6493fea024d08a8eb0667ca59362eb370d31",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-csv-ledger/ledger.py",
+    "sha256": "d3aba097f6cdd942178e15b2b02b03062289c497102e7afc350fc1627d9af2c1",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-csv-ledger/task.md",
+    "sha256": "a4bfe0115184193226886fc89f98f866d23995c7bfe12f9105d0ed78f2a9dda2",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-csv-ledger/test_authored.py",
+    "sha256": "416ac80b38b03f32afd5f4c156fd9dd2bf495ed9d498d9a79fdc660ba16c16d3",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-intervals/intervals.py",
+    "sha256": "4ab3651ec741d2a9dc7de9398f65c4c332e769f5f383de53f853a4aca89676cd",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-intervals/task.md",
+    "sha256": "958f4581f6960a3b65ddb2168425fb8ee4dfae5a641016de1407105a03c027c6",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-intervals/test_authored.py",
+    "sha256": "416ac80b38b03f32afd5f4c156fd9dd2bf495ed9d498d9a79fdc660ba16c16d3",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-ttl-cache/cache.py",
+    "sha256": "81cf15cdcd1ee33bd8a472cf13640f66d01d7e6b7ffd94a213c06a35bef56de7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-ttl-cache/task.md",
+    "sha256": "d4b5e5cbabf1b7b8a70684de34f677fc5a694e93a3bf9d11f5abfd5621c03b8f",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/holdout-ttl-cache/test_authored.py",
+    "sha256": "416ac80b38b03f32afd5f4c156fd9dd2bf495ed9d498d9a79fdc660ba16c16d3",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_000.py",
+    "sha256": "996b5e2ba7a6cd28082cc34c6948c62240d6f42c12d384857dd770ed8890a877",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_001.py",
+    "sha256": "b3a1e8041d679b19e28c6c26dfa7dfdf5f7bae265f9817bb15e0fd525d7719ff",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_002.py",
+    "sha256": "f5b683a39b67c7c81af894f6bdc60f4570aceb44471d37f2df6ca8d90fb71419",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_003.py",
+    "sha256": "0a77f118bdb9b8ca9b5b80194793205ee81fce790ae1acce1adfa90cf2a89343",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_004.py",
+    "sha256": "c286628ff06b18a219f459c1650a3293ec197305b839e141bf7c186360758358",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_005.py",
+    "sha256": "d734d6af3d883094469b11d5b1ac3df4e0dfc7893d8a9e8a140e9d44425b6f1d",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_006.py",
+    "sha256": "388c5fe9d3518c3afea9a2fef7add8b632788699e8dab95110525918bc87571d",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_007.py",
+    "sha256": "a348fdc3127f086eacfea1f2541f9573230040d139607c5dcc1c535770650f72",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_008.py",
+    "sha256": "a2bcb14f3c032549c132398b4e715f49557ea7f837883c7e97fb916aa43a0ce8",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_009.py",
+    "sha256": "b614eb4bca609f710f003156cbcae1ebeee9d658fbaf8851ff8414810e726333",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_010.py",
+    "sha256": "fe888bf616bb32cd4f96f327c15ed01c7b2a225c231c673be0282ae759b62de2",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_011.py",
+    "sha256": "65daf042dd77a507eaa35c94bdeffaaca921d83773f9416010cd18af8c019f48",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_012.py",
+    "sha256": "83144554523226f4fd18e913c76331d3a485735a17de8ce8d371d5807b0cf28d",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_013.py",
+    "sha256": "f29242b38aa3bc3d2d6fd9c330a98a2d892a6f4aa3dbf9ff63855e0f732c4e45",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_014.py",
+    "sha256": "d37f965f8821502a4e6ccbde97034414a72cf3d2cb74e164664fc9508665d368",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_015.py",
+    "sha256": "2e743b0886f3b9b72e8ae48a35d7cb84932fc0780e2207f58204110be71a7cd9",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_016.py",
+    "sha256": "3d6edcd25de64b4caef48ec5487c2760e6f43386d3dd00c623d312de94b6a409",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_017.py",
+    "sha256": "e582360b14a4c89ad525e3cd56882f03249d6471578b4b3a1d88e7dfc67d29b3",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_018.py",
+    "sha256": "4d52f2e71c45b9618832e9089cca582efc7e432e499c56b997c985f0f9dceb31",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_019.py",
+    "sha256": "6f60514bbd5c0b29a626b1572aa6aa79a53a5a453146ef3b8f971e8297f6b723",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_020.py",
+    "sha256": "30526589f6ee75a35183293c86bc64ebfade24d8889b0f2562348edbe0d6623a",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_021.py",
+    "sha256": "38d91a723bd2f5368c3634ccaa310a35cfe844f4de879f1777c0ac1756c7e9ac",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_022.py",
+    "sha256": "c3d0a84b3cfad7d4f7b3538e189f5c0da6b35cd56abc8bb99bf4468914c25bb0",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_023.py",
+    "sha256": "79cd5c49a45841c92591a3c78e4a3b8ca64bcea16af0965f16b9329ceb5c65e3",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_024.py",
+    "sha256": "d6418d44394fb7e388e30f815fbbb42be3da1f91f5f08292b58729e59c833591",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_025.py",
+    "sha256": "cde22f80a0e5c4705f67cd04774b443ddb40534c523ccd3877c0becee7e65a1a",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_026.py",
+    "sha256": "435fa4c8f2a2bb4d302aeca1eeb92e0ae128b0665d81321bfe00da22bdd1f59e",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_027.py",
+    "sha256": "fecc0ff1fdbe25853d1bc7500b96508a7d5cda40ddbc9c05951b2b0b9348808c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_028.py",
+    "sha256": "d7823cb7940d929f2306f3455d5c6f52cfea4d741498bf22879ce8c82b884e23",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_029.py",
+    "sha256": "0b92dbf3d190c8a14f290d71acc0465baabe35831eeb15c7126f86e2f6117a3e",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_030.py",
+    "sha256": "37835dac977fa002b79f951335bd4f3079028527ca71f2e72e0ede44d7850dba",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_031.py",
+    "sha256": "144e3bdaf74fb7da937eab9a1aa905c3d2d1422be1e4ea3683c2eefe665292b6",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_032.py",
+    "sha256": "a088c0e7a615ef2758b571eb4a48154f7eb28189e14282fa8cffac83fafd4abf",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_033.py",
+    "sha256": "cb376a14769942a398dcf43c59f69bd2000f3b1f32c58e3de3c6271ac86c71f4",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_034.py",
+    "sha256": "0bc56209c0a5ef240961a7103a74c54ade9c88125aedc838a89538c4af25304f",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_035.py",
+    "sha256": "994bb6516cd1345c6b26da9b8bbdaaf4cfe5e04056b91692a76fef9000e7088c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_036.py",
+    "sha256": "c415d74d26b17a435700bfcabfe3b9f2c52c3c2aa0a265179b8ab6aa3a2e42b2",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_037.py",
+    "sha256": "fe3111aa8f019df5ce6951e54ce9cc08dc96d17e2574e0273988099de4068ebe",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_038.py",
+    "sha256": "966a8bd2664a0e9b5e92d3c40df3c7c668d48c5bd0a549eaa2da437ff5bb491b",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_039.py",
+    "sha256": "bfc2d609f9e2fce945860e6f1ab9cf551a0ab0f9032f6ca4bda2799b7cae0bfe",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_040.py",
+    "sha256": "61dde256bacc3a13054108d2113a430e9f5c989d0df4ddbef4d60189be65c1c3",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_041.py",
+    "sha256": "9f9acd2990b3c9cfad143aa572ba3894fb4f2d60fb2f2c3c834708d9806dd8c4",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_042.py",
+    "sha256": "0b927258daea52eeb3f1cfcc181e72d4910c8a099a2d7617761a154670d51c69",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_043.py",
+    "sha256": "5370094985962787871b6d38bd96ad4629e892736b4bf5dde8176dd91f06fe62",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_044.py",
+    "sha256": "4ecbbe4ecd0911f47816fe3cf068d4c328f5043e069082091ee139d79c19b2aa",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_045.py",
+    "sha256": "35bbd624a6311f5048b88e4e405c15fe8f0a9b357d717e6f1626356ed68b4f12",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_046.py",
+    "sha256": "66b59b46e95e2f0b3b06f82a4b8bf952894f0718fbb15fde9104e51ccb19dd21",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_047.py",
+    "sha256": "f5bc6a31ab22194866a881629a918bdb4746af0a9ba452f1b10d5ed93783e315",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_048.py",
+    "sha256": "382ef0a3c56091f45cdc4046bba63b5e6b92814247b1bd537c49045fba269461",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_049.py",
+    "sha256": "6a5f9fd9ccd1848093fc42643a05607cfe41023e9a907bf6265cf36c96b968cb",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_050.py",
+    "sha256": "de8ab6d4719be7b46cffdbd1d74e0130a5b7e33946b32e2992437ba52835b8b7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_051.py",
+    "sha256": "ddfe6902114b3ce7cc518e1cba73e6e5308781ed30da0c243b1165d0fbd5b9b4",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_052.py",
+    "sha256": "e04c11bcd321f8c2c58df0a05f34ffd484b7ff5acd2810990ca493bb51a4e1ae",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_053.py",
+    "sha256": "142654669ba8794b061c9e325db9014740094b89b4ce407ecf283861f4f95e29",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_054.py",
+    "sha256": "f98aac75c50fdb141d4a9e4c27e83ee3ba4a209c93fd3d63a08be279f8360b3e",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_055.py",
+    "sha256": "96458fb9d8d1d30d7a71e694d088c31211afe65bfbfd1a14b1cd32d78c492a7c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_056.py",
+    "sha256": "22c9f5fbff7c7318a430987023509f8bfe03536813b85f925447723d99effe69",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_057.py",
+    "sha256": "c1dc2e5f653efcc519fa6f9193bb6d3e695a99cad5164a3734f8484144689933",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_058.py",
+    "sha256": "bd5ff6629b69fb00da49cf01f80db24a2cd489f5d5f2637c9a26f8abfb91ed22",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_059.py",
+    "sha256": "a632e5d89a28dbb7eedefd45c081c4ad92efc0c36b54312fe0c5152f69a233be",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_060.py",
+    "sha256": "bb0d349515f8ab68f13f105ebc610f4191a657c6e0a5f2efb2071ba067bdd36d",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_061.py",
+    "sha256": "11cdf8b549246d50ef0e54419fed0feacfe464fd166dd61b31f690496a815ce7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_062.py",
+    "sha256": "34e39bb23536188f0d48b6f8000de84390131050d26edcb920a20e02dc9b63c9",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_063.py",
+    "sha256": "6c61c245cf929a9a636ca8410587b34bdf0ffc7ef73a6f9d2ea5ef898d7cdb6c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_064.py",
+    "sha256": "70e1c1c96a47ccaf99e6e9adae1ebab3bf46256d5466b0382c06041889f8d342",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_065.py",
+    "sha256": "f09391491fffeae63a2552220d4e90800c47def1303a860cad9dd15d662926ef",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_066.py",
+    "sha256": "3a145b42728c23af5956768bba32dc494a594560350f8977c7fb9946b5187c07",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_067.py",
+    "sha256": "34f9a22b26edebff88ab01cb4dec3f85565c9b7112f221d2f160fb5abcd0799c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_068.py",
+    "sha256": "93cac79fae8b29c93d285d9073af636e4af469d57ec64a40e5adbea191c03601",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_069.py",
+    "sha256": "96c55f8a400cbd600f9ce780bd7552047c43a2ff1281c7910d310ecd85673737",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_070.py",
+    "sha256": "797f0d149dc58bc529774a50bdad1348ea8d3a4c96db389110972933dd6c7121",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_071.py",
+    "sha256": "f15f05f3f89ec9bb13897a9c56b04d7c544851bf9a94afd4316fb65b11d88b2c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_072.py",
+    "sha256": "93f903483a98d7088cf3d3b27147c3115cc569ce06ede2f2d84daa54e8b07661",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_073.py",
+    "sha256": "5c3a41760b9d82581b406cb74b7c8bcaec4fcdbf75fefead49de905fbff4daa7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_074.py",
+    "sha256": "77c3cbc22b5650048c87cc8b8ad0a5790f4e2edc33b67da3b8d2f511198fa3bf",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_075.py",
+    "sha256": "a5f0ea2ddc8e494157f68851abe46bebf6745e00133df6f344583126b3130f50",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_076.py",
+    "sha256": "b796193b32d3b45133947434632f4cad0c3051d1c322642fa5646fa9965a1217",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_077.py",
+    "sha256": "087202bddaf5bbd05a88f4bba04dc1df7f09833d43bff2e76e012c93575c0dcc",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_078.py",
+    "sha256": "c95a3d20a0cbe5dd30b447a46483630c15a0d080fa0064ba6def8e0aedbfb24b",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_079.py",
+    "sha256": "c8158370d65dbb5031ba0fb12cd91720eabcb83e4726bb98702ef19ab60746a4",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_080.py",
+    "sha256": "4b5608268c6895ac44c37e15f0d9dc5b517ddfd12e8dced8ce1b6eec7e1525f6",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_081.py",
+    "sha256": "fe06bf3c4a102c308da5837a2f9db12837148a7fc8569fb737413a448436bb84",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_082.py",
+    "sha256": "5c2904b5f8d91d893ac79a342c0c3d9b3c142ae8fa1a763d2ae8f2b99068dab8",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_083.py",
+    "sha256": "5b70aa4e4dbc9d0d591818b70249b414327b166fc093ca9cb608e9325935f4bc",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_084.py",
+    "sha256": "3e2e3c851e70647d3226674e34cc4e1c41f2e84a8bea998423ac54443b28bad3",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_085.py",
+    "sha256": "87c2d006e44bf676c81e52a544fcb06a67ab4e617c4bc122cd0dc886a18d4839",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_086.py",
+    "sha256": "bbebec6ea533490bab05b87704012c2b53e1c82d539efcdfd195660a7b86aef6",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_087.py",
+    "sha256": "7b3ef197eed170013c5481468b06bc37e85bd3946a4d7fa501275fbf9e38ade0",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_088.py",
+    "sha256": "dbbe88bd4bd99dde2234414758af65bf01911a6a07b37bee1f395258436dc61c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_089.py",
+    "sha256": "5262446192d10cfae832ac414aacdbf67cc554c03abbce13173449aa53a4ae01",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_090.py",
+    "sha256": "dc77ba22f95916c6b10747a40bffb475091132c356c123a332295b75694a1454",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_091.py",
+    "sha256": "48ec7339c51fdcb9e359b5ff21227f93efdd786b19f69ed6bbc64cd0f7a4c236",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_092.py",
+    "sha256": "e34f0ac4cf1dc881a7028e008e942f7964e10648ff8e69472d212a9b0c92e1e6",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_093.py",
+    "sha256": "4df9788bb345477aca085a43df9a21052d963f677e4ada50f7c0c29d43642ad1",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_094.py",
+    "sha256": "803c5ee6f692034e3c47b005a7c4c8d75f7d69e6811de8bdc2409b366960d5e5",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_095.py",
+    "sha256": "52034a86de77f4347f103076159a160bca560e2af47a92783c0ec943f040f9bd",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_096.py",
+    "sha256": "eec3f6a4cbf90844760afd59de21b7b2b4d66418f136cb1de815ce89bc38f502",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_097.py",
+    "sha256": "9456c8fe78402332fbf0fcbbc6dcef0fbf22255aaaf73a85ab10394ff0eba9b8",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_098.py",
+    "sha256": "3161cee35174a77bfa831933114c8eb6b54735186d13132a54f9a9fb3b86bb4e",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_099.py",
+    "sha256": "ed76b219e8a27bb0b01028a64471499ba10de6dfc87e8b33d970623c2f2203c9",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_100.py",
+    "sha256": "9910ec616f725985a02c48526e7475384ac7d1298de4468759e260fffa8e36e6",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_101.py",
+    "sha256": "a95a612f92768e53742d8c3b3600d2958b49056f9752318a411aa5ed8c1407ca",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_102.py",
+    "sha256": "09f0a4a024082ac563d30c1cf7c2152cac29163e61ec96c829db35c04b7e015a",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_103.py",
+    "sha256": "f0a4c15282bed96dd78b613256b6b5212ebaff146ae1837d2f1471ff5b2035bf",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_104.py",
+    "sha256": "6feb575484f20f4d84ee149b4e51d10270216563fedbb204ad7dd40def76e96e",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_105.py",
+    "sha256": "680fca9d741a1d4b8a14c668f99f9cd8660a5dac1bebec66deb162dff5b38eeb",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_106.py",
+    "sha256": "e2ce7310757e0005c6932eecfa53a56cf3eb06f9183e38063542d0f15047a2b0",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_107.py",
+    "sha256": "4dba6b525f586b1f6a9b64e0e54fc9db14901858fb2112ad2270b89a003d41d8",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_108.py",
+    "sha256": "c3d8aaa105cdb23fee406ede9e446cf17da86f099b1a061686f664ed1cb75141",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/catalog/item_109.py",
+    "sha256": "2986a315cd68db9e04b1c7f0010ccbb2c556e5bc3ed13b9e440fe5e1f5fdcdd1",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/shipping/__init__.py",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/shipping/rates.py",
+    "sha256": "72876708744ddb74af838aa50a451222d23fdb62b8715825f776da8f996cd09c",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/large-function/task.md",
+    "sha256": "04c4f4374cc61d9a122ab22827a52f9c408cbdd9b516eca81bb539c3c603c4b0",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/py-bugfix/src/cart.py",
+    "sha256": "dc81d4b73658dc6d60f70fdca73cb96b26b66cbb16001c8bd48895e4478dd5f2",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/py-bugfix/task.md",
+    "sha256": "c67a92e78da6849ac6e42400c9f8d491df33eeca3545b6d9c324b09ddc3dd627",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/py-bugfix/tests/test_cart.py",
+    "sha256": "835d699b21876166ff2806ae20bfaf614db7978ce44db0ba6e1cfce031e90c32",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/rename-callers/account.py",
+    "sha256": "9fbfd6e482567b87db348c824c653c1ce1de5b716020f2a478f1a564170b18e7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/rename-callers/exporter.py",
+    "sha256": "9fbfd6e482567b87db348c824c653c1ce1de5b716020f2a478f1a564170b18e7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/rename-callers/greeting.py",
+    "sha256": "9fbfd6e482567b87db348c824c653c1ce1de5b716020f2a478f1a564170b18e7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/rename-callers/names.py",
+    "sha256": "04a243fd7233c65478c92d3808aa3442194621e043c5e1887ecd23fbc26f4795",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/rename-callers/task.md",
+    "sha256": "dc60f13135cb756f322ac8d0352d183b2263b64c30edea2777bf4543edc5e4f5",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/sqlite-app/task.md",
+    "sha256": "0dad4868d2ba6e9ce779ba820f06094f3a26faef88e94baab25407ea7dfa7ffd",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/sqlite-app/tests/test_todo_store.py",
+    "sha256": "f1e8fca5ae43e317801a2ceb919f07421d1b1bdc85e5248613b2728deed69ae7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/sqlite-app/todo_store.py",
+    "sha256": "7248fd99aab8a7860f99f72194d7cc1ac35f34ee889cfe8522d062d8e901636f",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/web-ui/app.js",
+    "sha256": "432bf559f7255fae79e2d5abfe6942c6df19dd1530b35dae30c8dde12d1d5821",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/web-ui/index.html",
+    "sha256": "63b7ba9fbc222dddb2a32b516813d144d9375afbcc295b80c198c0c1be9812b7",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/web-ui/task.md",
+    "sha256": "4faf8d8ee1163cac795e92841c62c69bf8aceb96b213abb5790cca6d60170e81",
+    "source": "existing workspace public support"
+  },
+  {
+    "path": "benchmarks/fixtures/web-ui/tests/filter.test.js",
+    "sha256": "127b63fb3aaaeaa2b4b7f55d156d5d9621b31c7ca61065fffd6a53aeac9ef4cb",
+    "source": "existing workspace public support"
+  }
+]

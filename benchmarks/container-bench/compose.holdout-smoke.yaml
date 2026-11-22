@@ -1,0 +1,25 @@
+services:
+  agent:
+    environment:
+      ARTIFACT_DIR: /artifacts
+    volumes:
+      - type: bind
+        source: '${WORK_DIR}/tasks.json'
+        target: /opt/lowforge/benchmarks/tasks.json
+        read_only: true
+      - type: bind
+        source: '${ARTIFACT_DIR}'
+        target: /artifacts
+        read_only: false
+      - type: bind
+        source: ./build-context/agent-runner.py
+        target: /opt/bench/agent-runner.py
+        read_only: true
+      - type: bind
+        source: ../run_lowforge.py
+        target: /opt/lowforge/benchmarks/run_lowforge.py
+        read_only: true
+      - type: bind
+        source: ./build-context/isolation-smoke.py
+        target: /opt/bench/isolation-smoke.py
+        read_only: true
