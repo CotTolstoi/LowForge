@@ -20,8 +20,10 @@ from types import ModuleType
 from typing import Any
 from uuid import uuid4
 
+from ..schemas import flag_enabled
 from .ast_tools import AstTools
 from .blob_store import BlobStore
+from .fork_server import ForkServerClient
 from .ingress import admit
 from .lsp_tools import LspTools, Rpc
 from .mcp_tools import McpTools
@@ -48,7 +50,8 @@ class Job:
 
 
 class Daemon:
-    def __init__(self, workspace: Path, skills: Path, run_dir: Path, host_socket: Path):
+    def __init__(self, workspace: Path, skills: Path, run_dir: Path, host_socket: Path,
+                 *, fork_client: ForkServerClient | None = None):
         self.workspace = workspace.resolve()
         self.blobs = BlobStore(run_dir / "blobs.db")
         self.ast_tools = AstTools(workspace)
@@ -59,6 +62,7 @@ class Daemon:
                                  lsp=LspTools(self.rpc), mcp=McpTools(self.rpc))
         self.namespace: dict[str, Any] = {"lf": self.sdk, "__name__": "__lf_repl__"}
         self.workspace_revision: str | None = None
+        self.fork_client = fork_client
         self.queue: queue.Queue[Job] = queue.Queue(maxsize=16)
         self.jobs: dict[str, Job] = {}
         self.lock = threading.Lock()
@@ -96,7 +100,7 @@ class Daemon:
     def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         op = request.get("op")
         if op == "ping":
-            return self.response("ok")
+            return self.response("ok", fork_worker=self.fork_client is not None)
         if op in {"poll", "cancel"}:
             wait = request.get("wait_sec", 15)
             if type(wait) is not int or not 0 <= wait <= 60:
@@ -108,12 +112,18 @@ class Daemon:
                     return self.response("running", job_id=job_id)
                 return self.response("ok", job_id=job_id, test_digests=[asdict(digest)],
                                      blobs_created=[digest.full_log_blob_id])
+            cancel_fork = False
             with self.lock:
-                job = self.jobs.get(request.get("job_id", ""))
-                if job is None:
-                    raise ValueError("Unknown background job")
-                if op == "cancel":
+                job = self.jobs.get(job_id)
+                if job is not None and op == "cancel":
                     job.cancelled = True
+                    cancel_fork = self.fork_client is not None and self.active is job
+            if job is None:
+                if self.fork_client is not None and isinstance(job_id, str) and job_id:
+                    return self.fork_client.request({"op": op, "job_id": job_id, "wait_sec": wait})
+                raise ValueError("Unknown background job")
+            if cancel_fork and self.fork_client is not None:
+                self.fork_client.cancel(job.id)
             if op == "poll":
                 job.done.wait(wait)
             if job.done.is_set():
@@ -155,6 +165,14 @@ class Daemon:
 
     def run_job(self, job: Job) -> dict[str, Any]:
         request = job.request
+        if self.fork_client is not None:
+            if job.cancelled:
+                return self.response(
+                    "error",
+                    job_id=job.id,
+                    error={"type": "ExecutionCancelled", "message": "Execution cancelled", "tb": ""},
+                )
+            return self.fork_client.request({**request, "job_id": job.id})
         started = time.monotonic()
         stdout, stderr = io.StringIO(), io.StringIO()
         turn = str(request.get("req_id") or job.id)
@@ -263,7 +281,16 @@ def main() -> None:
     parser.add_argument("--socket", type=Path, default=Path("/run/lf/repl.sock"))
     args = parser.parse_args()
     os.chdir(args.workspace)
-    Daemon(args.workspace, args.skills, args.run_dir, args.socket.with_name("host_rpc.sock")).serve(args.socket)
+    host_socket = args.socket.with_name("host_rpc.sock")
+    # Spawn the single-threaded fork_server zygote BEFORE Daemon creates any threads.
+    fork_client: ForkServerClient | None = None
+    if os.name == "posix" and flag_enabled("LOWFORGE_FORK_WORKER"):
+        fork_client = ForkServerClient(args.workspace, args.skills, args.run_dir, host_socket)
+    try:
+        Daemon(args.workspace, args.skills, args.run_dir, host_socket, fork_client=fork_client).serve(args.socket)
+    finally:
+        if fork_client is not None:
+            fork_client.close()
 
 
 if __name__ == "__main__":
