@@ -692,10 +692,25 @@ class Engine:
                     command=list(parsed[0])
                     if command[0]=='{python}': command[0]=sys.executable
                     language_servers[language]=command
-            workspace = (Workspace.resume(project['root'], self.store.folder / 'runs' / run['id'],language_servers,
-                                          project.get('mcp_servers',[])) if resume
-                         else Workspace(project['root'], self.store.folder / 'runs' / run['id'],language_servers,
-                                        project.get('mcp_servers',[])))
+            from .repl.session import ensure_container_readable, resolve_ext4_run_dir
+            staged_ext4 = False
+            if resume:
+                run_folder = Path(run['staged_run_dir']) if run.get('staged_run_dir') else (self.store.folder / 'runs' / run['id'])
+                staged_ext4 = bool(run.get('staged_run_dir'))
+                workspace = Workspace.resume(project['root'], run_folder, language_servers,
+                                             project.get('mcp_servers', []))
+            else:
+                run_folder, staged_ext4 = resolve_ext4_run_dir(
+                    Path(project['root']),
+                    self.store.folder / 'runs' / run['id'],
+                    run['id'],
+                )
+                if staged_ext4:
+                    run['staged_run_dir'] = str(run_folder)
+                workspace = Workspace(project['root'], run_folder, language_servers,
+                                      project.get('mcp_servers', []))
+            if staged_ext4:
+                ensure_container_readable(workspace.work)
             run['work_dir'] = str(workspace.work)
             workspace.checkpoint(run.get('step', 0), run.get('feedback', ''))
             save()
@@ -1335,6 +1350,8 @@ class Engine:
                                 repl_session.workspace_seq = batch.workspace_seq
                                 current_rev = _repl_rev(workspace.work)
                                 if batch.committed:
+                                    if staged_ext4:
+                                        ensure_container_readable(workspace.work)
                                     batch_report = {'checked': [p for p in batch.committed if p.endswith('.py')],
                                                     'errors': [], 'ok': True, 'ruff': batch.ruff_report}
                                     repl_session.after_patch(batch.committed, current_rev, batch_report=batch_report)
@@ -1566,6 +1583,8 @@ class Engine:
                             if hasattr(router,'_json_trace'):
                                 router._json_trace('applied_patch', call=router.calls, changed=changed, failed=batch.failed)
                             if changed:
+                                if staged_ext4:
+                                    ensure_container_readable(workspace.work)
                                 repl_completion_event('patch_applied',new_rev,changed=changed)
                             for name in changed:
                                 norm_name = name.replace('\\', '/')

@@ -57,6 +57,58 @@ _NON_BEHAVIORAL_CALLS = {
 }
 _SNAPSHOT_EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache",
                            ".mypy_cache", ".ruff_cache", ".tox", "node_modules"}
+_WSL_MNT_RE = re.compile(r"^/mnt/[a-zA-Z](/|$)")
+
+
+def is_wsl(proc_version: Path = Path("/proc/version")) -> bool:
+    """Return True when running inside Windows Subsystem for Linux."""
+    if os.name != "posix":
+        return False
+    try:
+        return "microsoft" in proc_version.read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        return False
+
+
+def is_wsl_mnt_path(path: Path | str) -> bool:
+    """Return True when path is under a WSL2 9P Windows drive mount (/mnt/<drive>/...)."""
+    return bool(_WSL_MNT_RE.match(str(path)))
+
+
+def resolve_ext4_run_dir(
+    project_root: Path,
+    store_run_dir: Path,
+    run_id: str,
+    *,
+    cache_root: Path | None = None,
+    proc_version: Path = Path("/proc/version"),
+) -> tuple[Path, bool]:
+    """Stage run working copies onto native WSL2 ext4 when root or store sits on /mnt/<drive>."""
+    if is_wsl(proc_version) and (is_wsl_mnt_path(project_root) or is_wsl_mnt_path(store_run_dir)):
+        base = cache_root if cache_root is not None else (Path.home() / ".cache" / "lowforge" / "runs")
+        return (base / run_id, True)
+    return (store_run_dir, False)
+
+
+def ensure_container_readable(work_dir: Path) -> None:
+    """Ensure staged directories (0755) and files (0644/0755) are readable by non-root UID 1000."""
+    if os.name != "posix":
+        return
+    root = Path(work_dir)
+    if not root.is_dir():
+        return
+    os.chmod(root, 0o755)
+    for base, dirs, names in os.walk(root, followlinks=False):
+        base_path = Path(base)
+        for d in dirs:
+            dp = base_path / d
+            if not dp.is_symlink():
+                os.chmod(dp, 0o755)
+        for name in names:
+            fp = base_path / name
+            if not fp.is_symlink() and fp.is_file():
+                mode = fp.stat().st_mode
+                os.chmod(fp, 0o755 if (mode & 0o111) else 0o644)
 
 
 def _is_test_source(name: str) -> bool:
@@ -300,6 +352,7 @@ class Session:
             for path in sorted(catalog.glob("*.md")):
                 if SAFE_STEM.fullmatch(path.stem) and path.is_file() and not path.is_symlink():
                     shutil.copyfile(path, staged_skills / path.name)
+            ensure_container_readable(staged_skills)
         self.available_skills = Skills(staged_skills).list()
         active_names = list(active_skills or [])
         known_names = {item["name"] for item in self.available_skills}
