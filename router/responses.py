@@ -11,7 +11,7 @@ from .providers import ProviderError
 
 def responses_payload(chat, *, preserve_unphased=False):
     allowed = {'model','messages','max_tokens','max_completion_tokens','stream',
-               'reasoning_effort','response_format'}
+               'reasoning_effort','response_format','prompt_cache_key','prompt_cache_options'}
     if set(chat) - allowed or chat.get('stream'):
         raise ProviderError('Experimental Responses adapter requires stateless non-stream text input',
                             False, kind='adapter_request')
@@ -38,6 +38,16 @@ def responses_payload(chat, *, preserve_unphased=False):
              'max_output_tokens':cap,'stream':False,'store':False}
     if chat.get('reasoning_effort') is not None:
         payload['reasoning']={'effort':chat['reasoning_effort']}
+    if 'prompt_cache_key' in chat:
+        cache_key = chat['prompt_cache_key']
+        if not isinstance(cache_key, str) or not cache_key.strip():
+            raise ProviderError('prompt_cache_key must be a non-empty string', False, kind='adapter_request')
+        payload['prompt_cache_key'] = cache_key
+    if 'prompt_cache_options' in chat:
+        cache_opts = chat['prompt_cache_options']
+        if not isinstance(cache_opts, dict):
+            raise ProviderError('prompt_cache_options must be an object', False, kind='adapter_request')
+        payload['prompt_cache_options'] = copy.deepcopy(cache_opts)
     fmt=chat.get('response_format')
     if fmt is not None:
         if not isinstance(fmt,dict):

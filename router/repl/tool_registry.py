@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import uuid
 from pathlib import PurePosixPath
 from typing import Any, Callable, cast
 
@@ -146,10 +147,16 @@ class ToolHistory:
     """Commit complete tool exchanges already processed by ingress and hooks."""
     def __init__(self) -> None:
         self._messages: list[dict[str, Any]] = []
+        self._meta: list[dict[str, Any]] = []
         self._format: tuple[bool, bool] | None = None
         self._retry: str | None = None
         self.tool_digest: str | None = None
-        self.cache_key: str | None = None
+        self.cache_key: str = str(uuid.uuid4())
+        self.parallel_tool_calls: bool | None = None
+        self.compact_epoch: int = 0
+        self.last_compaction_turn: int = 0
+        self.last_epoch_boundary_index: int | None = None
+        self._turn_counter: int = 0
 
     @property
     def has_entries(self) -> bool:
@@ -157,6 +164,17 @@ class ToolHistory:
 
     def compatible(self, native: bool, responses: bool) -> bool:
         return self._format is None or self._format == (native, responses)
+
+    def cache_breakpoints(self) -> dict[str, Any]:
+        """Return explicit cache breakpoints BP1 (core), BP2 (task), and BP3 (history tail)."""
+        bp1 = {"id": "BP1", "after": "system_and_tools", "message_index": 0}
+        bp2 = {"id": "BP2", "after": "outline_and_task_prompt", "message_index": 1}
+        bp3 = (
+            {"id": "BP3", "after": "history_tail", "message_index": len(self._messages) - 1}
+            if len(self._messages) > 2
+            else None
+        )
+        return {"bp1": bp1, "bp2": bp2, "bp3": bp3}
 
     def request(self, system: str, user: str) -> list[dict[str, Any]]:
         from copy import deepcopy
@@ -172,30 +190,59 @@ class ToolHistory:
         self._retry = guidance
 
     def commit(self, messages: list[dict[str, Any]], assistant: dict[str, Any], result: str,
-               *, native: bool, responses: bool) -> None:
+               *, native: bool, responses: bool, turn: int | None = None,
+               tool_name: str | None = None, protected: bool = False) -> None:
         from copy import deepcopy
 
         if not self._messages:
             self._messages.extend(deepcopy(messages[:2]))
+            self._meta.extend([
+                {"turn": 0, "tool_name": None, "protected": True, "masked": False},
+                {"turn": 0, "tool_name": None, "protected": True, "masked": False},
+            ])
             self._format = (native, responses)
         elif self._retry:
             self._messages[:] = deepcopy(messages)
+            while len(self._meta) < len(self._messages):
+                self._meta.append({"turn": self._turn_counter, "tool_name": None, "protected": True, "masked": False})
+            del self._meta[len(self._messages):]
         self._retry = None
+        self._turn_counter += 1
+        effective_turn = self._turn_counter if turn is None else int(turn)
         if native:
             calls = assistant.get("tool_calls")
             if calls:
                 call = calls[0]
+                resolved_tool = tool_name or (call.get("function") or {}).get("name")
+                is_protected = bool(
+                    protected
+                    or "requirements_matrix" in result
+                    or "Phase Done Guard" in result
+                    or (resolved_tool != "read_files" and "Traceback (most recent call last)" in result)
+                )
                 self._messages.append({"role": "assistant", "content": None, "tool_calls": [deepcopy(call)]})
+                self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": True, "masked": False})
                 self._messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": is_protected, "masked": False})
             else:
                 self._messages.append({"role":"assistant", "content":assistant["content"]})
+                self._meta.append({"turn": effective_turn, "tool_name": tool_name, "protected": True, "masked": False})
                 self._messages.append({"role":"user", "content":result})
+                self._meta.append({"turn": effective_turn, "tool_name": tool_name, "protected": bool(protected), "masked": False})
         else:
             entry = {"role": "assistant", "content": assistant["content"]}
             if responses and "phase" in assistant:
                 entry["phase"] = assistant["phase"]
+            is_protected = bool(
+                protected
+                or "requirements_matrix" in result
+                or "Phase Done Guard" in result
+                or (tool_name != "read_files" and "Traceback (most recent call last)" in result)
+            )
             self._messages.append(entry)
+            self._meta.append({"turn": effective_turn, "tool_name": tool_name, "protected": True, "masked": False})
             self._messages.append({"role": "user", "content": result})
+            self._meta.append({"turn": effective_turn, "tool_name": tool_name, "protected": is_protected, "masked": False})
 
 
 def render_result(result: dict[str, Any]) -> str:

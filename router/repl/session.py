@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .blob_store import BlobStore
+from .compaction import DEFAULT_K, DEFAULT_KEEP_RECENT, DEFAULT_T_HIGH, compact_tier1, should_compact_tier1
 from .container import LazyReplProxy, ReplContainer
 from .fast_gate import check_syntax
 from .hooks import CompletionLoop, Progress
@@ -612,3 +613,26 @@ class Session:
         self.patch_notice = ""
         self.batch_reads = ""
         self.collection_notice = ""
+
+    def maybe_compact(
+        self,
+        prompt_tokens: int,
+        *,
+        t_high: int = DEFAULT_T_HIGH,
+        k: int = DEFAULT_K,
+        keep_recent: int = DEFAULT_KEEP_RECENT,
+        exclude_mask: set[int] | None = None,
+    ) -> dict[str, Any] | None:
+        """Run Tier-1 epochal compaction when token pressure and cadence criteria hold."""
+        turns_since = max(0, self.progress.turns_used - self.history.last_compaction_turn)
+        if not should_compact_tier1(prompt_tokens, turns_since, t_high=t_high, k=k):
+            return None
+        report = compact_tier1(
+            self.history,
+            self.obs_archive_dir,
+            current_turn=self.progress.turns_used,
+            keep_recent=keep_recent,
+            exclude_mask=exclude_mask,
+        )
+        self.current_epoch = self.history.compact_epoch
+        return report

@@ -199,10 +199,16 @@ def validate_model(data):
     result['response_protocol']=data.get('response_protocol','auto')
     if result['response_protocol'] not in ('auto','text','json_object','json_schema','native'):
         raise ValueError('response_protocol must be auto, text, json_object, json_schema, or native')
-    for name in ('supports_native_tools','supports_json_object'):
-        result[name] = data.get(name, True)
+    for name, default in (
+        ('supports_native_tools', True),
+        ('supports_json_object', True),
+        ('supports_prompt_cache_options', False),
+        ('supports_cache_breakpoints', False),
+        ('supports_parallel_tool_calls', True),
+    ):
+        result[name] = data.get(name, default)
         if type(result[name]) is not bool:
-            raise ValueError(name+' must be a boolean')
+            raise ValueError(name + ' must be a boolean')
     if result['api_protocol']=='responses' and (result['stream'] or result['response_protocol']=='native'):
         raise ValueError('Responses currently requires stream=false and a text or JSON response protocol')
     if type(result['structured_output']) is not bool:
@@ -661,6 +667,11 @@ class Router:
             if model['stream']:body['stream_options']={'include_usage':True}
             if model['reasoning_effort']:body['reasoning_effort']=model['reasoning_effort']
             if tool_history is not None:
+                body['prompt_cache_key'] = tool_history.cache_key
+                if model.get('supports_prompt_cache_options', False):
+                    body['prompt_cache_options'] = {'mode': 'explicit', 'ttl': '30m'}
+                if model.get('supports_cache_breakpoints', False):
+                    body['cache_breakpoints'] = tool_history.cache_breakpoints()
                 if not native_repl and model.get('supports_json_object',True):
                     body['response_format']={'type':'json_object'}
             elif model.get('structured_output') or protocol=='json_schema':
@@ -668,7 +679,7 @@ class Router:
                 body['response_format']=response_schema(role)
             if protocol=='json_object' and tool_history is None:body['response_format']={'type':'json_object'}
             if protocol=='native' and role=='code':
-                from .schemas import repl_tool_surface, response_schema, tool_surface_digest
+                from .schemas import flag_enabled, repl_tool_surface, response_schema, tool_surface_digest
                 if not native_repl:
                     body['messages'][0]['content']+='\nTransport for this request: submit the response object only as arguments of the declared submit_actions function. Do not return assistant text or invoke other functions.'
                 body.pop('response_format',None)
@@ -680,7 +691,11 @@ class Router:
                     elif tool_history.tool_digest!=digest:
                         raise ProviderError('Tool surface drifted mid-session', False, kind='tool_surface_drift')
                     body['tool_choice']='auto'
-                    body['parallel_tool_calls']=False
+                    if tool_history.parallel_tool_calls is None:
+                        tool_history.parallel_tool_calls = bool(
+                            flag_enabled('LOWFORGE_PARALLEL_TOOLS') and model.get('supports_parallel_tool_calls', True)
+                        )
+                    body['parallel_tool_calls']=tool_history.parallel_tool_calls
                 else:
                     body['tools']=[{'type':'function','function':{'name':'submit_actions',
                         'description':'Submit the next batch of project actions and verification flags to the host.',
