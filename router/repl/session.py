@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .blob_store import BlobStore
-from .container import ReplContainer
+from .container import LazyReplProxy, ReplContainer
 from .fast_gate import check_syntax
 from .hooks import CompletionLoop, Progress
 from .host_checks import ruff_check
@@ -23,9 +23,10 @@ from .ingress import admit
 from .pytest_digest import FailureGroup, TestDigest
 from .repo_index import build_repo_ast_index
 from .skills import SAFE_STEM, Skills
+from .test_tools import TestTools
 from .tool_registry import ToolHistory, render_result
 from ..redaction import redact
-from ..schemas import flag_enabled
+from ..schemas import ExecutionProfile, flag_enabled
 from ..verification import fingerprint
 from ..workspace import SPEC_SMOKE_PATH, files as workspace_files
 from .verification_state import RequirementsMatrix, VerificationState, LowCoverageGuard, validate_spec_smoke_file
@@ -269,7 +270,9 @@ class Session:
     def __init__(self, workspace: Path, run_dir: Path, image: str, skills: Path | None,
                  mcp_servers: list[dict[str, Any]], lsp_servers: dict[str, Any],
                  max_turns: int, exploration_limit: int = 5,
-                 active_skills: list[str] | None = None):
+                 active_skills: list[str] | None = None,
+                 profile: ExecutionProfile | None = None,
+                 preload_paths: list[str] | None = None):
         if os.name != "posix":
             raise RuntimeError("LowForge REPL requires a Linux host process and a shared Unix socket filesystem")
         if not 1 <= exploration_limit <= 200:
@@ -293,14 +296,20 @@ class Session:
             raise ValueError("Configured active skill is not available: " + ", ".join(unknown_names))
         active_set = set(active_names)
         self.active_skills = [item for item in self.available_skills if item["name"] in active_set]
+        self.profile = profile or ExecutionProfile(mode="standard", reason="default")
+        self.lite_preload_paths: list[str] = list(preload_paths or [])
+        self.lite_extra_reads: set[str] = set()
+        self.lite_edited_lines: int = 0
         self.repository_ast_index = build_repo_ast_index(workspace)
-        self.container = ReplContainer(workspace, staged_skills, run_dir, image)
+        proxy_cls = LazyReplProxy if self.profile.mode == "lite" else ReplContainer
+        self.container = proxy_cls(workspace, staged_skills, run_dir, image)
         self.blobs = BlobStore(self.container.artifacts / "blobs.db")
         if os.getuid() == 0:
             os.chown(self.blobs.path, *self.container.sandbox_ids)
             self.blobs.path.chmod(0o600)
         self.rpc = HostRpcServer(self.container.sockets / "host_rpc.sock", workspace,
                                  mcp_servers, lsp_servers, self.blobs)
+        self._rpc_started = False
         self.workspace = workspace
         self.max_turns = max_turns
         self.exploration_limit = exploration_limit
@@ -324,30 +333,98 @@ class Session:
         self.collection_notice = ""
 
     def start(self) -> None:
-        self.rpc.start()
-        if os.getuid() == 0:
-            os.chown(self.rpc.path, *self.container.sandbox_ids)
-        self.container.start()
+        if self.profile.mode == "lite":
+            return
+        self._start_runtime()
+
+    def _start_runtime(self) -> None:
+        if not self._rpc_started:
+            self.rpc.start()
+            if os.getuid() == 0:
+                os.chown(self.rpc.path, *self.container.sandbox_ids)
+            self._rpc_started = True
+        if hasattr(self.container, "ensure_started"):
+            self.container.ensure_started()
+        else:
+            self.container.start()
 
     def close(self) -> None:
         try:
             self.container.close()
         finally:
             try:
-                self.rpc.close()
+                if self._rpc_started:
+                    self.rpc.close()
+                    self._rpc_started = False
             finally:
                 self.container.release_sockets()
                 self._skills_dir.cleanup()
 
+    def inline_preload(self, paths: list[str], revision: str) -> dict[str, str]:
+        """Load target micro-task files after task_prompt and register them in ServedFileRegistry."""
+        from .source_reader import read_files
+
+        loaded: dict[str, str] = {}
+        for rel in paths:
+            try:
+                loaded[rel] = read_files(
+                    self.workspace,
+                    [rel],
+                    registry=self.served,
+                    force=True,
+                    turn=1,
+                    epoch=self.current_epoch,
+                    workspace_rev=revision,
+                )
+            except ValueError:
+                continue
+        return loaded
+
+    def escalate(self, reason: str, revision: str, remaining_calls: int | None = None) -> None:
+        """Seamlessly transition LITE -> STANDARD without mutating ToolHistory or tool surface."""
+        if self.profile.mode == "standard":
+            return
+        self._start_runtime()
+        response = self.container.request("exec", code="lf.test.collect()", workspace_rev=revision, timeout_sec=50)
+        count_text = response.get("stdout", "").strip()
+        if response.get("status") != "ok" or not count_text.isdecimal():
+            raise RuntimeError(f"REPL pytest collection failed during escalation: {response.get('error')}")
+        self.verification.collected = int(count_text)
+        self.profile = ExecutionProfile(
+            mode="standard",
+            reason=reason,
+            escalated_turn=self.progress.turns_used,
+        )
+
+    def run_lite_host_pytest(self, revision: str, targets: list[str] | None = None) -> tuple[TestDigest, str]:
+        """Run lightweight targeted or full pytest in the trusted host environment."""
+        tools = TestTools(self.workspace, self.container.artifacts, self.blobs)
+        tools.revision = revision
+        tools.turn_id = f"lite-{self.progress.turns_used}"
+        digest = tools.run(targets=targets, maxfail=5, timeout=30)
+        if digest.scope == "all":
+            self.verification.digest = digest
+        raw_log = ""
+        if digest.full_log_blob_id:
+            try:
+                rows = self.blobs.grep(digest.full_log_blob_id, r"ImportError|ModuleNotFoundError|FAILED|ERROR", ctx=1, max_hits=10)
+                raw_log = "\n".join(str(r.get("line_text") or r.get("text") or "") for r in rows)
+            except Exception:
+                raw_log = ""
+        return digest, raw_log
+
     def enter_phase(self, phase: int, revision: str, remaining_calls: int | None = None) -> None:
         if phase == self.phase:
             return
-        response = self.container.request("exec", code="lf.test.collect()",
-                                          workspace_rev=revision, timeout_sec=50)
-        count_text = response.get("stdout", "").strip()
-        if response["status"] != "ok" or not count_text.isdecimal():
-            raise RuntimeError(f"REPL pytest collection failed: {response.get('error')}")
-        count = int(count_text)
+        if self.profile.mode == "lite":
+            count = TestTools(self.workspace, self.container.artifacts, self.blobs).collect()
+        else:
+            response = self.container.request("exec", code="lf.test.collect()",
+                                              workspace_rev=revision, timeout_sec=50)
+            count_text = response.get("stdout", "").strip()
+            if response["status"] != "ok" or not count_text.isdecimal():
+                raise RuntimeError(f"REPL pytest collection failed: {response.get('error')}")
+            count = int(count_text)
         self.phase = phase
         self.phase_start_python = _snapshot_python_sources(self.workspace)
         self.behavioral_smoke_revision = None
@@ -366,6 +443,12 @@ class Session:
         args = dict(answer["_repl_args"])
         if answer["_repl_tool"] == "read_files":
             from .source_reader import read_files
+
+            if getattr(self, "profile", None) and self.profile.mode == "lite":
+                preload_set = set(getattr(self, "lite_preload_paths", []))
+                for p in args["paths"]:
+                    if p not in preload_set:
+                        self.lite_extra_reads.add(p)
 
             progress = getattr(self, "progress", None)
             turn = progress.turns_used if progress is not None else 0

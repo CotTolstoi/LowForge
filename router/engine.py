@@ -356,6 +356,13 @@ def validate_project(data, data_folder):
     if fast_path and model_preflight:
         raise ValueError('Одно-запитний швидкий шлях несумісний із додатковим model_preflight викликом')
     result['fast_path']=fast_path
+    lite_host_checks=data.get('lite_host_checks',False)
+    if type(lite_host_checks) is not bool:raise ValueError('lite_host_checks must be a boolean')
+    result['lite_host_checks']=lite_host_checks
+    execution_profile=data.get('execution_profile','auto')
+    if execution_profile not in ('auto','standard'):
+        raise ValueError('execution_profile must be auto or standard')
+    result['execution_profile']=execution_profile
     adaptive_routing=data.get('adaptive_routing',False)
     if type(adaptive_routing) is not bool:raise ValueError('adaptive_routing має бути перемикачем')
     result['adaptive_routing']=adaptive_routing
@@ -698,20 +705,29 @@ class Engine:
             repl_image=os.environ.get('LOWFORGE_REPL_IMAGE')
             executor_prompt=code_prompt(project,repl=bool(repl_image))
             if repl_image:
+                import inspect
+                from .repl.lite import classify as classify_lite
                 from .repl.session import Session
                 if project.get('fast_path'):
                     raise ValueError('The one-shot fast path cannot run interactive REPL verification')
                 skills=os.environ.get('LOWFORGE_REPL_SKILLS')
                 default_skills=Path(__file__).resolve().parents[2] / 'Skills'
                 catalog=Path(skills) if skills else default_skills if default_skills.is_dir() else None
+                exec_profile, preload_paths = classify_lite(workspace.work, project.get('goal', ''), project)
+                session_params = inspect.signature(Session).parameters
+                session_kwargs = ({'profile': exec_profile, 'preload_paths': preload_paths}
+                                  if 'profile' in session_params and 'preload_paths' in session_params else {})
                 repl_session=Session(workspace.work,workspace.work.parent / 'repl',repl_image,
                                      catalog, project.get('mcp_servers',[]),
                                      language_servers,project['max_calls'],
                                      int(os.environ.get('LOWFORGE_REPL_EXPLORATION_LIMIT','5')),
-                                     project.get('active_skills',[]))
+                                     project.get('active_skills',[]),
+                                     **session_kwargs)
                 repl_session.start()
-                project.update(command_sandbox='docker',sandbox_image=repl_image,
-                               sandbox_network=False,repl_strict=True)
+                run['execution_profile']={'mode':exec_profile.mode,'reason':exec_profile.reason}
+                if exec_profile.mode == 'standard':
+                    project.update(command_sandbox='docker',sandbox_image=repl_image,
+                                   sandbox_network=False,repl_strict=True)
                 observations.clear()
                 prompt_capabilities={
                     'lsp':bool(language_servers),
@@ -1035,6 +1051,13 @@ class Engine:
                         if fits_hard_context_budget(compact_json(trial), model, executor_prompt):
                             payload = trial
                         prefer_complete_stage = True
+                if (not review and repl_session and getattr(repl_session, 'profile', None)
+                        and repl_session.profile.mode == 'lite'
+                        and not repl_session.history.has_entries
+                        and repl_session.lite_preload_paths):
+                    from .repl.session import repl_revision as _repl_rev
+                    payload['inline_preload'] = repl_session.inline_preload(
+                        repl_session.lite_preload_paths, _repl_rev(workspace.work))
                 text,compaction=fit_context(payload,model,REVIEW_PROMPT if review else executor_prompt,
                                            preferred_observations=None if review else latest_read_ranges,
                                            prefer_complete_observations=prefer_complete_stage)
@@ -1186,9 +1209,27 @@ class Engine:
                     if answer.get('_repl_tool'):
                         tool_name = answer['_repl_tool']
                         code = answer['_repl_args'].get('code','')
+                        if (getattr(repl_session, 'profile', None)
+                                and repl_session.profile.mode == 'lite'
+                                and tool_name in ('py_repl', 'py_poll')):
+                            repl_session.escalate(f'tool:{tool_name}', revision, router.limit - router.calls)
+                            project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                           sandbox_network=False, repl_strict=True)
+                            run['execution_profile'] = {'mode': 'standard', 'reason': f'tool:{tool_name}',
+                                                        'escalated_turn': repl_session.profile.escalated_turn}
+                            repl_completion_event('profile_escalated', revision, reason=f'tool:{tool_name}')
                         loop = repl_session.sync_completion(revision)
                         prior_evidence = loop.evidence
                         feedback=repl_session.action(answer,revision)
+                        if (getattr(repl_session, 'profile', None)
+                                and repl_session.profile.mode == 'lite'
+                                and len(getattr(repl_session, 'lite_extra_reads', set())) > 3):
+                            repl_session.escalate('extra_reads_exceeded', revision, router.limit - router.calls)
+                            project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                           sandbox_network=False, repl_strict=True)
+                            run['execution_profile'] = {'mode': 'standard', 'reason': 'extra_reads_exceeded',
+                                                        'escalated_turn': repl_session.profile.escalated_turn}
+                            repl_completion_event('profile_escalated', revision, reason='extra_reads_exceeded')
                         if tool_name in ('py_repl', 'py_poll'):
                             repl_completion_event('repl_output', revision, **repl_session.last_output_metrics)
                         current_loop = repl_session.sync_completion(revision)
@@ -1426,6 +1467,42 @@ class Engine:
                                 batch_report={'checked':[p for p in changed if p.endswith('.py')],
                                               'errors':[],'ok':True,'ruff':batch.ruff_report}
                                 repl_session.after_patch(changed,new_rev,batch_report=batch_report)
+                            if (getattr(repl_session, 'profile', None)
+                                    and repl_session.profile.mode == 'lite'):
+                                from .repl.lite import scan_actions_unsafe
+                                unsafe_hits = scan_actions_unsafe(
+                                    actions,
+                                    workspace_root=workspace.work,
+                                    changed_paths=changed,
+                                )
+                                _prod_files, _prod_lines, _added = repl_session.phase_edit_metrics()
+                                if unsafe_hits:
+                                    repl_session.escalate(f'unsafe_patch:{unsafe_hits[0]}', new_rev, router.limit - router.calls)
+                                    project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                                   sandbox_network=False, repl_strict=True)
+                                    run['execution_profile'] = {'mode': 'standard', 'reason': repl_session.profile.reason,
+                                                                'escalated_turn': repl_session.profile.escalated_turn}
+                                    repl_completion_event('profile_escalated', new_rev, reason=repl_session.profile.reason)
+                                elif _prod_lines > 300:
+                                    repl_session.escalate('edit_loc_exceeded', new_rev, router.limit - router.calls)
+                                    project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                                   sandbox_network=False, repl_strict=True)
+                                    run['execution_profile'] = {'mode': 'standard', 'reason': 'edit_loc_exceeded',
+                                                                'escalated_turn': repl_session.profile.escalated_turn}
+                                    repl_completion_event('profile_escalated', new_rev, reason='edit_loc_exceeded')
+                                elif answer.get('finish') and not batch.failed:
+                                    lite_digest, lite_err_log = repl_session.run_lite_host_pytest(new_rev)
+                                    import_fail = ('ImportError' in lite_err_log or 'ModuleNotFoundError' in lite_err_log)
+                                    if lite_digest.failed or lite_digest.errors or import_fail:
+                                        reason = 'host_import_error' if import_fail else 'host_pytest_failed'
+                                        repl_session.escalate(reason, new_rev, router.limit - router.calls)
+                                        project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                                       sandbox_network=False, repl_strict=True)
+                                        run['execution_profile'] = {'mode': 'standard', 'reason': reason,
+                                                                    'escalated_turn': repl_session.profile.escalated_turn}
+                                        repl_completion_event('profile_escalated', new_rev, reason=reason)
+                                        feedback += f'\n[LITE -> STANDARD ESCALATED: {reason}] Host pytest failed (failed={lite_digest.failed}, errors={lite_digest.errors}). Continue in Docker REPL.'
+                                        answer['finish'] = False
                             log('Файли: ' + ', '.join(changed or batch.failed))
                             log('Дії: ' + ', '.join(a['type'] + ' ' + str(a.get('path',a.get('query',''))) for a in actions))
                         else:
@@ -1620,8 +1697,27 @@ class Engine:
                 progress_metrics.setdefault('first_check_call', router.calls)
                 if repl_session:
                     from .repl.session import repl_revision as _repl_rev
-                    blocker=repl_guard(_repl_rev(workspace.work),plain=answer.get('_repl_plain',False))
+                    cur_rev=_repl_rev(workspace.work)
+                    if (getattr(repl_session, 'profile', None)
+                            and repl_session.profile.mode == 'lite'
+                            and not repl_session.verification.digest):
+                        lite_digest, lite_err_log = repl_session.run_lite_host_pytest(cur_rev)
+                        if lite_digest.failed or lite_digest.errors or 'ImportError' in lite_err_log or 'ModuleNotFoundError' in lite_err_log:
+                            repl_session.escalate('host_pytest_failed', cur_rev, router.limit - router.calls)
+                            project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                           sandbox_network=False, repl_strict=True)
+                            run['execution_profile'] = {'mode': 'standard', 'reason': 'host_pytest_failed',
+                                                        'escalated_turn': repl_session.profile.escalated_turn}
+                            repl_completion_event('profile_escalated', cur_rev, reason='host_pytest_failed')
+                    blocker=repl_guard(cur_rev,plain=answer.get('_repl_plain',False))
                     if blocker:
+                        if getattr(repl_session, 'profile', None) and repl_session.profile.mode == 'lite':
+                            repl_session.escalate('verification_guard_rejected', cur_rev, router.limit - router.calls)
+                            project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                           sandbox_network=False, repl_strict=True)
+                            run['execution_profile'] = {'mode': 'standard', 'reason': 'verification_guard_rejected',
+                                                        'escalated_turn': repl_session.profile.escalated_turn}
+                            repl_completion_event('profile_escalated', cur_rev, reason='verification_guard_rejected')
                         feedback='Phase Done Guard: ' + blocker
                         run['feedback']=feedback
                         save()

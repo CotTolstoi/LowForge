@@ -94,3 +94,18 @@ class ReplContainer:
 
     def release_sockets(self) -> None:
         self._socket_dir.cleanup()
+
+
+class LazyReplProxy(ReplContainer):
+    """Defer Docker container creation/startup until first py_repl call or escalation."""
+
+    def start(self) -> None:
+        return
+
+    def ensure_started(self) -> None:
+        if not self.started:
+            super().start()
+
+    def request(self, op: str, **kwargs: Any) -> dict[str, Any]:
+        self.ensure_started()
+        return super().request(op, **kwargs)
