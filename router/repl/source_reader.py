@@ -62,7 +62,7 @@ def _changed_line_ratio(old_text: str, new_text: str) -> float:
 
 def read_files(
     root: Path,
-    paths: list[str],
+    paths: list[str] | None = None,
     start_line: int | None = None,
     end_line: int | None = None,
     *,
@@ -73,8 +73,11 @@ def read_files(
     workspace_rev: str = "",
     line_style: str = "plain",
     obs_archive_dir: Path | None = None,
+    symbol_queries: list[str] | None = None,
+    grep_pattern: str | None = None,
+    repo_graph: Any = None,
 ) -> str:
-    unique_paths = list(dict.fromkeys(paths))
+    unique_paths = list(dict.fromkeys(paths or []))
     resolved: list[tuple[str, Path, bool]] = []
     for name in unique_paths:
         if _is_virtual_obs_archive(name):
@@ -86,6 +89,47 @@ def read_files(
     omitted: list[str] = []
     continuation = ""
     reserve = len(repr(unique_paths)) + 512
+
+    if symbol_queries or grep_pattern:
+        from .repo_index import RepoGraph
+
+        graph = repo_graph if repo_graph is not None else RepoGraph(root)
+        if symbol_queries:
+            matches = graph.query_symbols(symbol_queries)
+            sym_lines = ["--- symbol_queries ---\n"]
+            if not matches:
+                sym_lines.append("(no symbol matches)\n")
+            else:
+                for item in matches:
+                    callers = ", ".join(item["callers"]) if item["callers"] else "none"
+                    sym_lines.append(
+                        f"{item['path']}:{item['start_line']}-{item['end_line']} | "
+                        f"{item['qualname']} | {item['signature']} | callers: [{callers}]\n"
+                    )
+            sym_sec = "".join(sym_lines)
+            available = READ_BUDGET - sum(map(len, sections)) - reserve
+            if len(sym_sec) <= available:
+                sections.append(sym_sec)
+            elif available > 64:
+                sections.append(sym_sec[: available - 18].rstrip() + "\n[truncated]\n")
+
+        if grep_pattern:
+            scope_paths = [name for name, _p, is_arc in resolved if not is_arc] or None
+            hits = graph.grep(grep_pattern, paths=scope_paths)
+            grep_lines = [f"--- grep: {grep_pattern} ---\n"]
+            if not hits:
+                grep_lines.append("(no grep matches)\n")
+            else:
+                for hit in hits:
+                    grep_lines.append(f"{hit['path']}:{hit['line']}|{hit['text']}\n")
+            grep_sec = "".join(grep_lines)
+            available = READ_BUDGET - sum(map(len, sections)) - reserve
+            if len(grep_sec) <= available:
+                sections.append(grep_sec)
+            elif available > 64:
+                sections.append(grep_sec[: available - 18].rstrip() + "\n[truncated]\n")
+            if not symbol_queries:
+                return "".join(sections)
 
     for name, path, is_archive in resolved:
         try:

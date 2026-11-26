@@ -22,7 +22,7 @@ from .host_checks import ruff_check
 from .host_rpc import HostRpcServer
 from .ingress import admit
 from .pytest_digest import FailureGroup, TestDigest
-from .repo_index import build_repo_ast_index
+from .repo_index import RepoGraph, build_repo_ast_index
 from .skills import SAFE_STEM, Skills
 from .test_tools import TestTools
 from .tool_registry import ToolHistory, render_result
@@ -301,7 +301,8 @@ class Session:
         self.lite_preload_paths: list[str] = list(preload_paths or [])
         self.lite_extra_reads: set[str] = set()
         self.lite_edited_lines: int = 0
-        self.repository_ast_index = build_repo_ast_index(workspace)
+        self.repo_graph = RepoGraph(workspace)
+        self.repository_ast_index = self.repo_graph.render_outline(target_tokens=4000) or build_repo_ast_index(workspace)
         proxy_cls = LazyReplProxy if self.profile.mode == "lite" else ReplContainer
         self.container = proxy_cls(workspace, staged_skills, run_dir, image)
         self.blobs = BlobStore(self.container.artifacts / "blobs.db")
@@ -447,7 +448,7 @@ class Session:
 
             if getattr(self, "profile", None) and self.profile.mode == "lite":
                 preload_set = set(getattr(self, "lite_preload_paths", []))
-                for p in args["paths"]:
+                for p in args.get("paths") or []:
                     if p not in preload_set:
                         self.lite_extra_reads.add(p)
 
@@ -456,7 +457,7 @@ class Session:
             try:
                 return read_files(
                     self.workspace,
-                    paths=args["paths"],
+                    paths=args.get("paths") or [],
                     start_line=args.get("start_line"),
                     end_line=args.get("end_line"),
                     registry=getattr(self, "served", None),
@@ -465,6 +466,9 @@ class Session:
                     epoch=getattr(self, "current_epoch", 0),
                     workspace_rev=revision,
                     obs_archive_dir=getattr(self, "obs_archive_dir", None),
+                    symbol_queries=args.get("symbol_queries"),
+                    grep_pattern=args.get("grep_pattern"),
+                    repo_graph=getattr(self, "repo_graph", None),
                 )
             except ValueError as error:
                 return "read_files rejected: " + str(error)
@@ -527,6 +531,8 @@ class Session:
         # A smoke check is evidence only for the exact workspace state it inspected.
         self._reset_behavioral_smoke()
         self.progress.patch_applied()
+        if getattr(self, "repo_graph", None) is not None:
+            self.repo_graph.update(changed)
         if batch_report is not None:
             report = dict(batch_report)
         else:

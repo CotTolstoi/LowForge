@@ -137,11 +137,14 @@ def repl_tool_surface() -> list[dict[str, Any]]:
             'description': 'Primary tool for reading source files. Returns complete line-numbered code up to 32,000 characters per call, with explicit omissions or line ranges. Bypasses the 4,000-character py_repl limit.',
             'parameters': object_schema({
                 'paths': {'type': 'array', 'items': {'type': 'string', 'maxLength': 240},
-                          'minItems': 1, 'maxItems': 12},
+                          'minItems': 0, 'maxItems': 12},
                 'start_line': {'type': ['integer', 'null'], 'minimum': 1},
                 'end_line': {'type': ['integer', 'null'], 'minimum': 1},
                 'force': {'type': 'boolean', 'default': False},
-            }, ['paths']),
+                'symbol_queries': {'type': ['array', 'null'], 'items': {'type': 'string', 'maxLength': 120},
+                                   'maxItems': 12},
+                'grep_pattern': {'type': ['string', 'null'], 'maxLength': 240},
+            }, []),
         }},
         {'type': 'function', 'function': {
             'name': 'submit_actions',

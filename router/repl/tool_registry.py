@@ -116,14 +116,36 @@ def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "read_files":
         paths = args.get("paths")
+        if paths is None:
+            paths = []
         start, end = args.get("start_line"), args.get("end_line")
         force = args.get("force", False)
-        if (set(args) <= {"paths", "start_line", "end_line", "force"} and isinstance(paths, list)
-                and 1 <= len(paths) <= 12 and all(isinstance(p, str) and 1 <= len(p) <= 240 for p in paths)
-                and all(v is None or type(v) is int and 1 <= v <= 2147483647 for v in (start, end))
-                and (start is None or end is None or start <= end)
-                and type(force) is bool):
-            return {"force": force, **args}
+        symbol_queries = args.get("symbol_queries")
+        grep_pattern = args.get("grep_pattern")
+        allowed_keys = {"paths", "start_line", "end_line", "force", "symbol_queries", "grep_pattern"}
+        if (
+            set(args) <= allowed_keys
+            and isinstance(paths, list)
+            and len(paths) <= 12
+            and all(isinstance(p, str) and 1 <= len(p) <= 240 for p in paths)
+            and all(v is None or type(v) is int and 1 <= v <= 2147483647 for v in (start, end))
+            and (start is None or end is None or start <= end)
+            and type(force) is bool
+            and (
+                symbol_queries is None
+                or (
+                    isinstance(symbol_queries, list)
+                    and len(symbol_queries) <= 12
+                    and all(isinstance(q, str) and 1 <= len(q.strip()) <= 120 for q in symbol_queries)
+                )
+            )
+            and (
+                grep_pattern is None
+                or (isinstance(grep_pattern, str) and 1 <= len(grep_pattern) <= 240)
+            )
+            and (bool(paths) or bool(symbol_queries) or bool(grep_pattern))
+        ):
+            return {"paths": paths, "force": force, **{k: v for k, v in args.items() if k not in ("paths", "force")}}
     if name == "py_repl":
         allowed = {"code", "timeout_sec", "background"}
         result = {"timeout_sec": 30, "background": False, **args}

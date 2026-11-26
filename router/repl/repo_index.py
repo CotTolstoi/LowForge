@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import ast
 import builtins
+from dataclasses import dataclass
 import keyword
+import math
 from pathlib import Path
 import re
+from typing import Any
 
 MAX_REPO_INDEX_CHARS = 4000
 _EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
@@ -193,3 +196,343 @@ def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
             if len(missing) == 8:
                 break
     return missing
+
+
+@dataclass(frozen=True)
+class SymbolDef:
+    name: str
+    qualname: str
+    kind: str
+    path: str
+    start_line: int
+    end_line: int
+    signature: str
+
+
+class RepoGraph:
+    """Task-independent AST dependency graph with PageRank 4k outline and navigation."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).resolve()
+        self._files: dict[str, str] = {}
+        self._lines: dict[str, list[str]] = {}
+        self._defs: dict[str, list[SymbolDef]] = {}
+        self._refs: dict[str, dict[str, int]] = {}
+        self._def_index: dict[str, set[str]] = {}
+        self._scores: dict[str, float] = {}
+        self._blocks: dict[str, str] = {}
+        self._build()
+
+    def _build(self) -> None:
+        self._files.clear()
+        self._lines.clear()
+        self._defs.clear()
+        self._refs.clear()
+        self._blocks.clear()
+        for path in sorted(self.root.rglob("*.py"), key=lambda item: item.relative_to(self.root).as_posix()):
+            relative = path.relative_to(self.root)
+            if _excluded(relative) or not path.is_file() or path.is_symlink():
+                continue
+            self._index_file(relative.as_posix(), path)
+        self._recompute_pagerank()
+
+    def _index_file(self, rel: str, abs_path: Path | None = None) -> None:
+        target = abs_path if abs_path is not None else (self.root / rel)
+        try:
+            text = target.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            self._remove_file(rel)
+            return
+        self._files[rel] = text
+        self._lines[rel] = text.splitlines()
+
+        try:
+            tree = ast.parse(text, filename=rel)
+        except (SyntaxError, ValueError, RecursionError):
+            self._defs[rel] = []
+            self._refs[rel] = {}
+            self._blocks[rel] = f"{rel}: [AST unavailable]"
+            return
+
+        defs: list[SymbolDef] = []
+        block_lines: list[str] = [f"{rel}:"]
+        for node in tree.body:
+            if isinstance(node, _FUNCTIONS):
+                sig = _signature(node)
+                kind = "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function"
+                defs.append(SymbolDef(
+                    name=node.name,
+                    qualname=node.name,
+                    kind=kind,
+                    path=rel,
+                    start_line=node.lineno,
+                    end_line=node.end_lineno or node.lineno,
+                    signature=sig,
+                ))
+                block_lines.append("  " + sig)
+            elif isinstance(node, ast.ClassDef):
+                bases = "(" + ", ".join(ast.unparse(base) for base in node.bases) + ")" if node.bases else ""
+                cls_sig = f"class {node.name}{bases}"
+                defs.append(SymbolDef(
+                    name=node.name,
+                    qualname=node.name,
+                    kind="class",
+                    path=rel,
+                    start_line=node.lineno,
+                    end_line=node.end_lineno or node.lineno,
+                    signature=cls_sig,
+                ))
+                block_lines.append(f"  {cls_sig}:")
+                for child in node.body:
+                    if isinstance(child, _FUNCTIONS):
+                        msig = _signature(child)
+                        defs.append(SymbolDef(
+                            name=child.name,
+                            qualname=f"{node.name}.{child.name}",
+                            kind="method",
+                            path=rel,
+                            start_line=child.lineno,
+                            end_line=child.end_lineno or child.lineno,
+                            signature=msig,
+                        ))
+                        block_lines.append("    " + msig)
+
+        refs: dict[str, int] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                refs[node.id] = refs.get(node.id, 0) + 1
+            elif isinstance(node, ast.Attribute):
+                refs[node.attr] = refs.get(node.attr, 0) + 1
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    leaf = alias.name.split(".")[-1]
+                    refs[leaf] = refs.get(leaf, 0) + 1
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    refs[alias.name] = refs.get(alias.name, 0) + 1
+                if node.module:
+                    mod_leaf = node.module.split(".")[-1]
+                    refs[mod_leaf] = refs.get(mod_leaf, 0) + 1
+
+        self._defs[rel] = defs
+        self._refs[rel] = refs
+        self._blocks[rel] = "\n".join(block_lines)
+
+    def _remove_file(self, rel: str) -> None:
+        self._files.pop(rel, None)
+        self._lines.pop(rel, None)
+        self._defs.pop(rel, None)
+        self._refs.pop(rel, None)
+        self._blocks.pop(rel, None)
+
+    def _recompute_pagerank(self, alpha: float = 0.85, iterations: int = 25) -> None:
+        files = sorted(self._files.keys())
+        if not files:
+            self._def_index = {}
+            self._scores = {}
+            return
+
+        def_index: dict[str, set[str]] = {}
+        for rel in files:
+            for sym in self._defs.get(rel, ()):
+                def_index.setdefault(sym.name, set()).add(rel)
+        self._def_index = def_index
+
+        outgoing: dict[str, dict[str, float]] = {rel: {} for rel in files}
+        for src in files:
+            for sym_name, num_refs in self._refs.get(src, {}).items():
+                targets = def_index.get(sym_name)
+                if not targets:
+                    continue
+                is_compound = ("_" in sym_name) or (any(c.isupper() for c in sym_name) and any(c.islower() for c in sym_name))
+                if sym_name.startswith("_") or len(targets) > 5:
+                    mul = 0.1
+                elif is_compound and len(sym_name) >= 8:
+                    mul = 10.0
+                else:
+                    mul = 1.0
+                weight = mul * math.sqrt(num_refs)
+                for dst in targets:
+                    if dst != src:
+                        outgoing[src][dst] = outgoing[src].get(dst, 0.0) + weight
+
+        out_totals = {src: sum(edges.values()) for src, edges in outgoing.items()}
+        n = len(files)
+        scores = {rel: 1.0 / n for rel in files}
+        base = (1.0 - alpha) / n
+
+        for _ in range(iterations):
+            dangling = sum(scores[src] for src in files if out_totals[src] == 0.0)
+            next_scores = {rel: base + alpha * (dangling / n) for rel in files}
+            for src in files:
+                total = out_totals[src]
+                if total <= 0.0:
+                    continue
+                share = alpha * scores[src] / total
+                for dst, w in outgoing[src].items():
+                    next_scores[dst] += share * w
+            scores = next_scores
+        self._scores = scores
+
+    def update(self, changed_paths: list[str]) -> None:
+        """Incrementally update modified, added, or deleted Python files and recompute PageRank."""
+        for raw in changed_paths:
+            rel = raw.replace("\\", "/")
+            while rel.startswith("./"):
+                rel = rel[2:]
+            rel_path = Path(rel)
+            target = self.root / rel_path
+            if (
+                not rel
+                or rel_path.suffix != ".py"
+                or _excluded(rel_path)
+                or not target.is_file()
+                or target.is_symlink()
+            ):
+                self._remove_file(rel)
+            else:
+                self._index_file(rel, target)
+        self._recompute_pagerank()
+
+    @property
+    def scores(self) -> dict[str, float]:
+        return dict(self._scores)
+
+    def ranked_files(self) -> list[str]:
+        return sorted(self._files.keys(), key=lambda p: (-self._scores.get(p, 0.0), p))
+
+    def render_outline(self, target_tokens: int = 4000, *, chars_per_token: float = 4.0) -> str:
+        """Pack PageRank-ordered AST signatures into ~target_tokens via binary search."""
+        max_chars = max(0, int(target_tokens * chars_per_token))
+        if max_chars == 0:
+            return ""
+        ranked = self.ranked_files()
+        if not ranked:
+            return ""
+        blocks = [self._blocks[p] for p in ranked if p in self._blocks]
+        if not blocks:
+            return ""
+
+        marker = "\n[repository AST index truncated]"
+
+        def render_k(k: int) -> str:
+            text = "\n".join(blocks[:k])
+            if k < len(blocks):
+                text += marker
+            return text
+
+        lo, hi = 0, len(blocks)
+        best = 0
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if mid == 0:
+                best = max(best, 0)
+                lo = mid + 1
+                continue
+            candidate = render_k(mid)
+            if len(candidate) <= max_chars:
+                best = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+
+        if best == 0:
+            if max_chars <= len(marker):
+                return marker[:max_chars]
+            return blocks[0][: max_chars - len(marker)].rstrip() + marker
+        return render_k(best)
+
+    def query_symbols(self, queries: list[str], *, max_results: int = 20) -> list[dict[str, Any]]:
+        """Return matching symbol definitions with line ranges, signatures, and 1-hop callers."""
+        results: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, int]] = set()
+        all_defs = [
+            sym
+            for path in self.ranked_files()
+            for sym in self._defs.get(path, ())
+        ]
+        for query in queries:
+            q = str(query or "").strip()
+            if not q:
+                continue
+            ql = q.lower()
+            exact: list[SymbolDef] = []
+            partial: list[SymbolDef] = []
+            for sym in all_defs:
+                if sym.qualname == q or sym.name == q:
+                    exact.append(sym)
+                elif ql in sym.qualname.lower() or ql in sym.name.lower():
+                    partial.append(sym)
+            for sym in [*exact, *partial]:
+                key = (sym.path, sym.qualname, sym.start_line)
+                if key in seen:
+                    continue
+                seen.add(key)
+                callers = sorted(
+                    src
+                    for src, ref_map in self._refs.items()
+                    if src != sym.path and sym.name in ref_map
+                )
+                results.append({
+                    "query": q,
+                    "path": sym.path,
+                    "start_line": sym.start_line,
+                    "end_line": sym.end_line,
+                    "qualname": sym.qualname,
+                    "kind": sym.kind,
+                    "signature": sym.signature,
+                    "callers": callers[:8],
+                })
+                if len(results) >= max_results:
+                    return results
+        return results
+
+    def grep(
+        self,
+        pattern: str,
+        *,
+        paths: list[str] | None = None,
+        max_hits: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Search cached production file lines (or specified paths) for pattern."""
+        if not pattern:
+            return []
+        try:
+            rx = re.compile(pattern)
+        except re.error:
+            rx = re.compile(re.escape(pattern))
+
+        if paths:
+            targets = []
+            for raw in paths:
+                norm = raw.replace("\\", "/")
+                while norm.startswith("./"):
+                    norm = norm[2:]
+                if norm not in targets:
+                    targets.append(norm)
+        else:
+            targets = self.ranked_files()
+
+        hits: list[dict[str, Any]] = []
+        for rel in targets:
+            lines = self._lines.get(rel)
+            if lines is None:
+                target = self.root / rel
+                if target.is_file() and not target.is_symlink():
+                    try:
+                        lines = target.read_text(encoding="utf-8-sig").splitlines()
+                    except (OSError, UnicodeError):
+                        lines = []
+                else:
+                    lines = []
+            for idx, line in enumerate(lines, 1):
+                if rx.search(line):
+                    hits.append({"path": rel, "line": idx, "text": line})
+                    if len(hits) >= max_hits:
+                        return hits
+        return hits
+
+
+def build_pagerank_repo_map(root: Path, target_tokens: int = 4000) -> str:
+    """Build a deterministic, task-independent PageRank repo outline bounded to ~target_tokens."""
+    return RepoGraph(root).render_outline(target_tokens=target_tokens)
