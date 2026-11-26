@@ -22,6 +22,7 @@ MAX_FILE = 512 * 1024
 MAX_ASSET = 16 * 1024 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_TEXT_CACHE = 4 * 1024 * 1024
+SPEC_SMOKE_PATH = '.lowforge/spec_smoke_test.py'
 ARTIFACT_SUFFIXES={'.dll','.exe','.pdb','.pyc','.class','.jar','.map'}
 SECRET_PATTERNS=(
     ('AWS access key',re.compile(r'\bAKIA[0-9A-Z]{16}\b')),
@@ -66,6 +67,26 @@ def safe(root, name):
     if not result.resolve().is_relative_to(root):
         raise ValueError('Шлях виходить за межі проєкту')
     return result
+
+
+def safe_spec_smoke(root):
+    """Narrow allow-list for .lowforge/spec_smoke_test.py; rejects symlinks and all other .lowforge paths."""
+    root = Path(root).resolve()
+    if linked(root):
+        raise ValueError('Workspace root cannot be a symlink or junction')
+    lowforge_dir = root / '.lowforge'
+    if linked(lowforge_dir):
+        raise ValueError('Символічні посилання та junction для .lowforge заборонені')
+    if lowforge_dir.exists() and not lowforge_dir.is_dir():
+        raise ValueError('.lowforge must be a directory')
+    lowforge_dir.mkdir(parents=True, exist_ok=True)
+    target = lowforge_dir / 'spec_smoke_test.py'
+    if linked(target):
+        raise ValueError('Символічні посилання та junction для .lowforge/spec_smoke_test.py заборонені')
+    resolved = target.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError('Шлях виходить за межі проєкту')
+    return target
 
 
 def files(root):

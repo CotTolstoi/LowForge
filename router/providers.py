@@ -169,8 +169,8 @@ def validate_model(data):
     if not name or not model or len(name) > 120 or len(model) > 200:
         raise ValueError('Потрібні назва профілю та Model ID')
     roles = data.get('roles', ['code'])
-    if not isinstance(roles, list) or not roles or not set(roles) <= {'plan', 'code', 'review', 'supervisor'}:
-        raise ValueError('Ролі: plan, code, review, supervisor')
+    if not isinstance(roles, list) or not roles or not set(roles) <= {'plan', 'code', 'review', 'supervisor', 'audit'}:
+        raise ValueError('Ролі: plan, code, review, supervisor, audit')
     result = {k: data[k] for k in ('id',) if k in data}
     allow_insecure_http=data.get('allow_insecure_http',False)
     if type(allow_insecure_http) is not bool:

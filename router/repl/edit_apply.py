@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from ..workspace import MAX_FILE, Workspace, atomic, safe
+from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, atomic, safe, safe_spec_smoke
 from .host_checks import ruff_check, syntax_check
 
 BATCH_SOFT_LIMIT = 4
@@ -167,8 +167,15 @@ def _module_candidates(rel_path: str) -> set[str]:
     return candidates
 
 
+def _normalize_rel_path(name: str) -> str:
+    norm = name.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
 def _is_obs_archive_path(name: str) -> bool:
-    norm = name.replace("\\", "/").lstrip("./")
+    norm = _normalize_rel_path(name)
     return norm == ".lowforge/obs_archive" or norm.startswith(".lowforge/obs_archive/")
 
 
@@ -277,9 +284,10 @@ def apply_batch(
             continue
 
         # Validate path & guard per file.
+        is_spec_smoke = allow_spec_smoke and _normalize_rel_path(path) == SPEC_SMOKE_PATH
         try:
-            target = safe(workspace.work, path)
-            if guard is not None:
+            target = safe_spec_smoke(workspace.work) if is_spec_smoke else safe(workspace.work, path)
+            if guard is not None and not is_spec_smoke:
                 guard(file_actions)
         except ValueError as err:
             outcomes.append(

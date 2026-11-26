@@ -96,7 +96,7 @@ class TestTools:
         return modules
 
     def collect(self) -> int:
-        status, output, _ = self._command(["--collect-only", "-q", "-o",
+        status, output, _ = self._command(["--collect-only", "-q", "-p", "no:cacheprovider", "-o",
                                            f"cache_dir={self.run_dir / 'pytest_cache'}"], 45)
         if status not in (0, 5):
             ref = self.blobs.put(output, kind="pytest", turn_id=self.turn_id)
@@ -121,11 +121,15 @@ class TestTools:
             paths.append(target)
         xml = self.run_dir / (f"junit-{uuid4().hex}.xml" if cancelled else "junit.xml")
         xml.unlink(missing_ok=True)
-        args = ["-q", "--tb=short", f"--maxfail={maxfail}", "-o",
+        args = ["-q", "--tb=short", "-p", "no:cacheprovider", f"--maxfail={maxfail}", "-o",
                 f"cache_dir={self.run_dir / 'pytest_cache'}", f"--junitxml={xml}"]
         if k:
             args.extend(("-k", k))
-        status, log, elapsed = self._command([*args, "--", *paths], timeout, cancelled=cancelled)
+        run_targets = list(paths)
+        if not paths and (self.workspace / ".lowforge" / "spec_smoke_test.py").is_file():
+            args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
+            run_targets = [".", ".lowforge/spec_smoke_test.py"]
+        status, log, elapsed = self._command([*args, "--", *run_targets], timeout, cancelled=cancelled)
         blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status})
         scope = "selected" if paths or k else "all"
         try:

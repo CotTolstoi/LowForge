@@ -32,6 +32,7 @@ class TestDigest:
     duration_sec: float
     failure_groups: list[FailureGroup] = field(default_factory=list)
     full_log_blob_id: str = ""
+    passed_nodeids: list[str] = field(default_factory=list)
 
 
 def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
@@ -46,8 +47,11 @@ def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
             continue
         failure = case.find("failure")
         error = case.find("error")
+        nodeid = "::".join(filter(None, (case.get("classname"), case.get("name"))))
         if failure is None and error is None:
             digest.passed += 1
+            if nodeid:
+                digest.passed_nodeids.append(nodeid)
             continue
         node = error if error is not None else failure
         assert node is not None
@@ -57,7 +61,6 @@ def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
             digest.failed += 1
         traceback = (node.text or node.get("message") or "").strip()
         lines = traceback.splitlines()
-        nodeid = "::".join(filter(None, (case.get("classname"), case.get("name"))))
         location = case.get("file") or nodeid
         for line in reversed(lines):
             match = re.search(r'([^\s"]+\.py)(?::(\d+)|", line (\d+))', line)

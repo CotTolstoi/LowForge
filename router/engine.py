@@ -756,6 +756,8 @@ class Engine:
                     previous_interventions = gate.intervention_count
                     task_prompt = project.get('goal', '')
                     repo_prod_files = repl_session.phase_repo_prod_file_count()
+                    req_count, smoke_ok = (repl_session.spec_smoke_status()
+                                           if hasattr(repl_session, 'spec_smoke_status') else (0, True))
                     hook = gate.finish_message(
                         workspace_rev=revision, changed_files=len(production), changed_lines=changed_lines,
                         total_tests_run=total_tests, added_test_functions=added_tests,
@@ -763,7 +765,8 @@ class Engine:
                         behavioral_smoke_passed=behavioral_check_passed,
                         changed_file_list=production,
                         repo_prod_files=repo_prod_files, task_prompt_chars=len(task_prompt),
-                        workspace_root=repl_session.workspace, task_prompt=task_prompt)
+                        workspace_root=repl_session.workspace, task_prompt=task_prompt,
+                        requirements_count=req_count, spec_smoke_ok=smoke_ok)
                     repl_completion_event('contract_smoke_gate_evaluated', revision,
                                           changed_prod_files=len(production), changed_prod_lines=changed_lines,
                                           changed_file_list=production, total_tests_run=total_tests,
@@ -785,6 +788,24 @@ class Engine:
                         if decision == 'loop_detected':
                             stop_repl_loop(hook)
                         return hook
+                    # Level C: 1-shot clean-context diff audit (max_audit_rounds=1).
+                    from .audit import (audit_model_available, build_clean_diff,
+                                        format_audit_blocker_feedback, run_diff_audit, should_audit)
+                    if (getattr(repl_session, 'audit_rounds', 0) < 1
+                            and should_audit(len(production), changed_lines, len(task_prompt))):
+                        if audit_model_available(router):
+                            repl_session.audit_rounds += 1
+                            clean_diff = build_clean_diff(workspace)
+                            audit_result = run_diff_audit(router, task_prompt, clean_diff)
+                            if audit_result.notes:
+                                run.setdefault('audit_notes', []).extend(audit_result.notes)
+                            repl_completion_event('diff_audit_completed', revision,
+                                                  blockers=len(audit_result.executable_blockers),
+                                                  notes=len(audit_result.notes))
+                            if audit_result.executable_blockers:
+                                return format_audit_blocker_feedback(audit_result.executable_blockers)
+                        else:
+                            log('Diff audit skipped: no model with role=audit configured.')
                     repl_completion_event('guard_pass',revision,plain=plain)
                     return None
                 loop = repl_session.sync_completion(revision)
@@ -795,7 +816,8 @@ class Engine:
                     stop_repl_loop(blocker)
                 if decision=='verify' or (plain and blocker==VERIFY_WITH_REPL and not loop.host_attempted):
                     repl_session.host_verify(revision)
-                    current = fingerprint(files(workspace.work))
+                    from .repl.session import repl_revision as _repl_rev
+                    current = _repl_rev(workspace.work)
                     remaining = repl_session.finish_blocker(current,workspace.changes())
                     repl_completion_event('host_verify',current,passed=remaining is None)
                     if remaining:
@@ -1111,7 +1133,8 @@ class Engine:
                 if stop.is_set():
                     raise Cancelled()
                 if repl_session:
-                    revision=fingerprint(files(workspace.work))
+                    from .repl.session import repl_revision as _repl_rev
+                    revision=_repl_rev(workspace.work)
                     repl_session.commit(feedback)
                     phase=min(run.get('implementation_stage',0),max(0,len(project['benchmark_stages'])-1))
                     repl_session.enter_phase(phase,revision,router.limit-router.calls)
@@ -1334,6 +1357,9 @@ class Engine:
                     continue
                 summary=redact(summary)
                 log(summary[:3000])
+                matrix_notice = None
+                if repl_session and answer.get('requirements_matrix') is not None:
+                    matrix_notice = repl_session.record_requirements_matrix(answer['requirements_matrix'])
                 actions = answer.get('actions', [])
                 before=fingerprint(files(workspace.work));fresh_reads=False
                 try:
@@ -1343,6 +1369,7 @@ class Engine:
                             raise ValueError('Use py_repl for inspection, LSP and MCP. Action batches are for edits.')
                         if repl_session:
                             from .repl.edit_apply import apply_batch, render_envelope
+                            from .repl.session import repl_revision as _repl_rev
                             safe_actions=[]
                             for act in actions:
                                 try:
@@ -1363,18 +1390,27 @@ class Engine:
                                 workspace_rev=revision,
                                 turn=repl_session.progress.turns_used,
                                 epoch=getattr(repl_session, 'current_epoch', 0),
+                                allow_spec_smoke=True,
                             )
                             repl_session.workspace_seq=batch.workspace_seq
                             changed=batch.committed
                             reads={}
+                            new_rev=_repl_rev(workspace.work)
                             if hasattr(router,'_json_trace'):
                                 router._json_trace('applied_patch', call=router.calls, changed=changed, failed=batch.failed)
                             if changed:
-                                repl_completion_event('patch_applied',fingerprint(files(workspace.work)),changed=changed)
+                                repl_completion_event('patch_applied',new_rev,changed=changed)
                             for name in changed:
+                                norm_name = name.replace('\\', '/')
+                                if norm_name.startswith('./'):
+                                    norm_name = norm_name[2:]
+                                if norm_name == '.lowforge/spec_smoke_test.py':
+                                    continue
                                 observations.pop(name, None)
                                 observations[name] = workspace.text(name) if (workspace.work / name).is_file() else '[DELETED]'
                             feedback=render_envelope(batch)
+                            if matrix_notice:
+                                feedback += '\n' + matrix_notice
                             result_chars=len(feedback)
                             run.setdefault('tool_metrics',[]).append({
                                 'name':'apply_batch','step':step,
@@ -1389,7 +1425,7 @@ class Engine:
                             if changed:
                                 batch_report={'checked':[p for p in changed if p.endswith('.py')],
                                               'errors':[],'ok':True,'ruff':batch.ruff_report}
-                                repl_session.after_patch(changed,fingerprint(files(workspace.work)),batch_report=batch_report)
+                                repl_session.after_patch(changed,new_rev,batch_report=batch_report)
                             log('Файли: ' + ', '.join(changed or batch.failed))
                             log('Дії: ' + ', '.join(a['type'] + ' ' + str(a.get('path',a.get('query',''))) for a in actions))
                         else:
@@ -1444,6 +1480,8 @@ class Engine:
                     elif (not project.get('fast_path') and
                           not answer.get('finish') and not answer.get('verify')):
                         raise ValueError('Потрібні actions, verify=true або finish=true')
+                    if matrix_notice and not actions:
+                        feedback = matrix_notice
                 except (ValueError, OSError, UnicodeError) as error:
                     feedback = redact('Action failed: ' + str(error))
                     if isinstance(error,EditMatchError):
@@ -1531,7 +1569,8 @@ class Engine:
                             'passed': item['ok'], 'signature': item['signature'],
                         })
                         if item['ok']:
-                            stage_blocker=(repl_guard(fingerprint(files(workspace.work)),plain=answer.get('_repl_plain',False))
+                            from .repl.session import repl_revision as _repl_rev
+                            stage_blocker=(repl_guard(_repl_rev(workspace.work),plain=answer.get('_repl_plain',False))
                                 if repl_session else None)
                             if stage_blocker:
                                 run['implementation_stage_results'][-1].update(passed=False,pytest_guard=stage_blocker)
@@ -1580,7 +1619,8 @@ class Engine:
                     continue
                 progress_metrics.setdefault('first_check_call', router.calls)
                 if repl_session:
-                    blocker=repl_guard(fingerprint(files(workspace.work)),plain=answer.get('_repl_plain',False))
+                    from .repl.session import repl_revision as _repl_rev
+                    blocker=repl_guard(_repl_rev(workspace.work),plain=answer.get('_repl_plain',False))
                     if blocker:
                         feedback='Phase Done Guard: ' + blocker
                         run['feedback']=feedback

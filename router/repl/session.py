@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 import difflib
+import hashlib
 import re
 import os
 import shutil
@@ -25,7 +26,9 @@ from .skills import SAFE_STEM, Skills
 from .tool_registry import ToolHistory, render_result
 from ..redaction import redact
 from ..schemas import flag_enabled
-from .verification_state import VerificationState, LowCoverageGuard
+from ..verification import fingerprint
+from ..workspace import SPEC_SMOKE_PATH, files as workspace_files
+from .verification_state import RequirementsMatrix, VerificationState, LowCoverageGuard, validate_spec_smoke_file
 
 
 _NON_BEHAVIORAL_CALL_ROOTS = {
@@ -250,6 +253,18 @@ class ServedFileRegistry:
         return merged
 
 
+def repl_revision(workspace_work: Path) -> str:
+    """Workspace revision hash including .lowforge/spec_smoke_test.py while keeping it out of publish()."""
+    snapshot = dict(workspace_files(workspace_work))
+    smoke = workspace_work / SPEC_SMOKE_PATH
+    if smoke.is_file() and not smoke.is_symlink():
+        try:
+            snapshot[SPEC_SMOKE_PATH] = hashlib.sha256(smoke.read_bytes()).hexdigest()
+        except OSError:
+            pass
+    return fingerprint(snapshot)
+
+
 class Session:
     def __init__(self, workspace: Path, run_dir: Path, image: str, skills: Path | None,
                  mcp_servers: list[dict[str, Any]], lsp_servers: dict[str, Any],
@@ -299,6 +314,7 @@ class Session:
         self.current_epoch: int = 0
         self.served = ServedFileRegistry()
         self.obs_archive_dir = self.container.artifacts / "obs_archive"
+        self.audit_rounds: int = 0
         self.phase_start_python = _snapshot_python_sources(self.workspace)
         self.completion_loop = CompletionLoop()
         self.phase: int | None = None
@@ -466,6 +482,19 @@ class Session:
         return self.action({"_repl_tool":"py_repl", "_repl_args":{"code":"print(lf.test.run())",
                            "timeout_sec":60, "background":False}}, revision)
 
+    def record_requirements_matrix(self, entries: list[dict[str, Any]]) -> str | None:
+        if self.verification.matrix is None:
+            self.verification.matrix = RequirementsMatrix()
+        return self.verification.matrix.lock(entries, self.progress.turns_used)
+
+    def spec_smoke_status(self) -> tuple[int, bool]:
+        matrix = self.verification.matrix
+        if matrix is None or not matrix.requirements:
+            return 0, True
+        smoke_path = self.workspace / SPEC_SMOKE_PATH
+        res = validate_spec_smoke_file(smoke_path, self.workspace, matrix.requirements)
+        return len(matrix.requirements), bool(res["ok"])
+
     def finish_blocker(self, revision: str, smoke_paths: list[str]) -> str | None:
         if self.verification.collected == 0 and self.verification.smoke_revision != revision:
             paths = smoke_paths or [path.relative_to(self.workspace).as_posix()
@@ -479,7 +508,7 @@ class Session:
                     self.verification.smoke_revision = revision
                 else:
                     return "Smoke imports failed: " + render_result(response)
-        return self.verification.finish_blocker(revision)
+        return self.verification.finish_blocker(revision, self.workspace)
 
     def commit(self, result: str, *, repl: bool = False) -> None:
         if self.pending is None:

@@ -1,21 +1,228 @@
-"""Require passing evidence tied to the exact phase and workspace revision."""
+"""Require passing evidence tied to the exact phase, revision, and locked spec contract."""
 from __future__ import annotations
 
+import ast
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .pytest_digest import TestDigest
 from .repo_index import unmatched_prompt_symbols
 
 VERIFY_WITH_REPL = "Call py_repl with print(lf.test.run()) to record verification."
-CONTRACT_SMOKE_HOOK = ("[HARNESS HOOK] Pre-existing tests passed ({total_tests_run}); {test_addition_summary}, "
-                      "and only {changed_files_count} production file(s) changed ({changed_file_list}). Before "
-                      "finishing, audit EVERY requirement, phase, signature, return type, and error case in the "
-                      "user prompt against your diff, and run ONE py_repl behavioral check using Python assert "
-                      "statements (plain print does not count) to verify public symbols, signatures, return "
-                      "shapes, error cases, and every "
-                      "new/changed requirement not covered by existing tests. Patch any missing requirements "
-                      "and re-run lf.test.run(); otherwise finish.")
+CONTRACT_SMOKE_HOOK = (
+    "[HARNESS HOOK] Pre-existing tests passed ({total_tests_run}); {test_addition_summary}, "
+    "and only {changed_files_count} production file(s) changed ({changed_file_list}). Before "
+    "finishing, audit EVERY requirement, phase, signature, return type, and error case in the "
+    "user prompt against your diff, and run ONE py_repl behavioral check using Python assert "
+    "statements (plain print does not count) to verify public symbols, signatures, return "
+    "shapes, error cases, and every "
+    "new/changed requirement not covered by existing tests. Patch any missing requirements "
+    "and re-run lf.test.run(); otherwise finish."
+)
+
+_REQ_ID_PATTERN = re.compile(r"^R(\d+)$")
+_TEST_FN_REQ_PATTERN = re.compile(r"^test_(r\d+)(?:_|$)", re.IGNORECASE)
+_MARKER_REQ_PATTERN = re.compile(r"\b(R\d+)\b")
+_NON_PROJECT_CALLS = {
+    "print", "len", "repr", "str", "int", "float", "bool", "list", "tuple", "dict", "set",
+    "sorted", "enumerate", "range", "zip", "sum", "min", "max", "any", "all", "isinstance",
+    "issubclass", "hasattr", "getattr", "setattr", "type", "open", "pytest", "raises",
+}
+
+
+@dataclass(frozen=True)
+class Requirement:
+    id: str
+    clause: str
+    symbol: str
+    edge_case: str
+    expected_outcome: str
+
+
+class RequirementsMatrix:
+    """Turn 1-2 locked contract of behavioral requirements (immutable once locked)."""
+
+    def __init__(self) -> None:
+        self.requirements: list[Requirement] = []
+        self.locked_turn: int | None = None
+        self.raw_entries: list[dict[str, str]] = []
+
+    @property
+    def is_locked(self) -> bool:
+        return self.locked_turn is not None
+
+    def lock(self, entries: list[dict[str, Any]], turn: int) -> str | None:
+        if not isinstance(entries, list) or not (1 <= len(entries) <= 12):
+            raise ValueError("requirements_matrix must contain 1 to 12 entries")
+        parsed: list[Requirement] = []
+        normalized_raw: list[dict[str, str]] = []
+        seen_ids: set[str] = set()
+        for item in entries:
+            if not isinstance(item, dict):
+                raise ValueError("Each requirements_matrix entry must be an object")
+            req_id = str(item.get("id") or "").strip().upper()
+            if not _REQ_ID_PATTERN.fullmatch(req_id):
+                raise ValueError(f"Invalid requirement id {req_id!r}; expected R1..R12")
+            if req_id in seen_ids:
+                raise ValueError(f"Duplicate requirement id {req_id}")
+            seen_ids.add(req_id)
+            req = Requirement(
+                id=req_id,
+                clause=str(item.get("clause") or "").strip(),
+                symbol=str(item.get("symbol") or "").strip(),
+                edge_case=str(item.get("edge_case") or "").strip(),
+                expected_outcome=str(item.get("expected_outcome") or "").strip(),
+            )
+            if not req.clause or not req.expected_outcome:
+                raise ValueError(f"Requirement {req_id} requires non-empty clause and expected_outcome")
+            parsed.append(req)
+            normalized_raw.append({
+                "id": req.id,
+                "clause": req.clause,
+                "symbol": req.symbol,
+                "edge_case": req.edge_case,
+                "expected_outcome": req.expected_outcome,
+            })
+
+        if self.is_locked:
+            if normalized_raw == self.raw_entries:
+                return None
+            return "requirements_matrix is immutable once locked; ignoring modified matrix."
+
+        self.requirements = parsed
+        self.raw_entries = normalized_raw
+        self.locked_turn = turn
+        return None
+
+
+def _workspace_module_roots(workspace_root: Path) -> set[str]:
+    roots: set[str] = set()
+    if not workspace_root.is_dir():
+        return roots
+    scan_bases = [workspace_root]
+    if (workspace_root / "src").is_dir():
+        scan_bases.append(workspace_root / "src")
+    for base in scan_bases:
+        for child in base.iterdir():
+            name = child.name
+            if name.startswith(".") or name in {"tests", "test", "__pycache__", "venv", ".venv"}:
+                continue
+            if child.is_file() and child.suffix == ".py" and child.stem != "__init__":
+                roots.add(child.stem)
+            elif child.is_dir() and (child / "__init__.py").is_file():
+                roots.add(name)
+    return roots
+
+
+def _is_nontrivial_assert(node: ast.Assert) -> bool:
+    test = node.test
+    if isinstance(test, ast.Constant):
+        return False
+    if isinstance(test, ast.UnaryOp) and isinstance(test.operand, ast.Constant):
+        return False
+    if isinstance(test, ast.Compare):
+        parts = [test.left, *test.comparators]
+        if all(isinstance(p, ast.Constant) for p in parts):
+            return False
+    return any(isinstance(child, (ast.Name, ast.Call, ast.Attribute, ast.Subscript)) for child in ast.walk(test))
+
+
+def _call_root_and_tail(node: ast.Call) -> tuple[str, str]:
+    parts = []
+    cur = node.func
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+    parts.reverse()
+    if not parts:
+        return "", ""
+    return parts[0], parts[-1]
+
+
+def validate_spec_smoke_file(
+    path: Path,
+    workspace_root: Path,
+    requirements: list[Requirement] | None = None,
+) -> dict[str, Any]:
+    """Verify .lowforge/spec_smoke_test.py is non-trivial, imports workspace code, and links R1..Rk."""
+    if not path.is_file():
+        return {"ok": False, "errors": ["Missing .lowforge/spec_smoke_test.py"], "linked": {}}
+    try:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+    except (OSError, UnicodeError, SyntaxError) as err:
+        return {"ok": False, "errors": [f"Cannot parse spec_smoke_test.py: {err}"], "linked": {}}
+
+    lines = source.splitlines()
+    workspace_mods = _workspace_module_roots(workspace_root)
+    imported_roots: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported_roots.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported_roots.add(node.module.split(".")[0])
+
+    errors: list[str] = []
+    if workspace_mods and not (imported_roots & workspace_mods):
+        errors.append(
+            "spec_smoke_test.py must import at least one workspace module "
+            f"({', '.join(sorted(workspace_mods)[:8])})."
+        )
+
+    all_asserts = [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
+    nontrivial_asserts = [node for node in all_asserts if _is_nontrivial_assert(node)]
+    if not nontrivial_asserts:
+        errors.append("spec_smoke_test.py must contain at least one non-trivial assert statement.")
+
+    has_project_call = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            root, tail = _call_root_and_tail(node)
+            if root and root not in _NON_PROJECT_CALLS and tail not in _NON_PROJECT_CALLS:
+                has_project_call = True
+                break
+    if not has_project_call:
+        errors.append("spec_smoke_test.py must call workspace functions/methods, not only trivial expressions.")
+
+    linked: dict[str, list[str]] = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.name.startswith("test_"):
+            continue
+        fn_asserts = [n for n in ast.walk(node) if isinstance(n, ast.Assert) and _is_nontrivial_assert(n)]
+        if not fn_asserts:
+            continue
+        matched_ids: set[str] = set()
+        name_match = _TEST_FN_REQ_PATTERN.match(node.name)
+        if name_match:
+            matched_ids.add(name_match.group(1).upper())
+        doc = ast.get_docstring(node) or ""
+        for m in _MARKER_REQ_PATTERN.finditer(doc):
+            matched_ids.add(m.group(1).upper())
+        start_idx = max(0, node.lineno - 4)
+        end_idx = min(len(lines), getattr(node, "end_lineno", node.lineno))
+        for raw_line in lines[start_idx:end_idx]:
+            if "#" in raw_line:
+                comment_part = raw_line[raw_line.index("#"):]
+                for m in _MARKER_REQ_PATTERN.finditer(comment_part):
+                    matched_ids.add(m.group(1).upper())
+        for req_id in matched_ids:
+            linked.setdefault(req_id, []).append(node.name)
+
+    if requirements:
+        missing = [req.id for req in requirements if req.id not in linked]
+        if missing:
+            errors.append(
+                "spec_smoke_test.py is missing linked assertions for requirements: "
+                + ", ".join(missing)
+                + " (name tests test_r<k>_* or add # R<k> / docstring marker)."
+            )
+
+    return {"ok": not errors, "errors": errors, "linked": linked}
 
 
 @dataclass
@@ -29,49 +236,80 @@ class LowCoverageGuard:
     intervention_cap_reached: bool = False
     unmatched_prompt_symbols: list[str] = field(default_factory=list, init=False)
 
-    def finish_message(self, *, workspace_rev: str, changed_files: int, changed_lines: int,
-                       total_tests_run: int, added_test_functions: int,
-                       tests_passed: bool, behavioral_smoke_passed: bool,
-                       changed_file_list: list[str] | None = None,
-                       repo_prod_files: int = 0, task_prompt_chars: int = 0,
-                       workspace_root: Path | None = None, task_prompt: str = "") -> str | None:
+    def finish_message(
+        self,
+        *,
+        workspace_rev: str,
+        changed_files: int,
+        changed_lines: int,
+        total_tests_run: int,
+        added_test_functions: int,
+        tests_passed: bool,
+        behavioral_smoke_passed: bool,
+        changed_file_list: list[str] | None = None,
+        repo_prod_files: int = 0,
+        task_prompt_chars: int = 0,
+        workspace_root: Path | None = None,
+        task_prompt: str = "",
+        requirements_count: int = 0,
+        spec_smoke_ok: bool = True,
+    ) -> str | None:
         self.unmatched_prompt_symbols = []
         changed_prod_files = int(changed_files)
         changed_prod_lines = int(changed_lines)
         has_production_edits = changed_prod_files >= 1 and changed_prod_lines >= 1
         nontrivial_scope = int(repo_prod_files) >= 4 or changed_prod_lines >= 20 or int(task_prompt_chars) >= 600
         thin_test_evidence = total_tests_run <= 2 or added_test_functions == 0
-        if not has_production_edits or not nontrivial_scope or not tests_passed or not thin_test_evidence:
+        needs_spec_smoke = requirements_count >= 2 and not spec_smoke_ok
+        if not has_production_edits or not tests_passed:
             return None
-        if behavioral_smoke_passed or added_test_functions > 0:
+        if not needs_spec_smoke and (not nontrivial_scope or not thin_test_evidence):
+            return None
+        if not needs_spec_smoke and (behavioral_smoke_passed or added_test_functions > 0):
             self.pending_revisions.discard(workspace_rev)
             return None
         if workspace_rev in self.fired_revisions:
             self.pending_revisions.add(workspace_rev)
-            return ("Contract Smoke Gate remains pending for this workspace revision. Run one clean "
-                    "behavioral py_repl check on the latest code before finishing.")
+            return (
+                "Contract Smoke Gate remains pending for this workspace revision. Run one clean "
+                "behavioral py_repl check on the latest code before finishing."
+            )
         if self.intervention_count >= self.max_interventions:
             self.intervention_cap_reached = True
-            return ("Contract Smoke Gate reached its two-intervention session cap without verification; "
-                    "stopping this run as loop_detected rather than accepting unverified completion.")
+            return (
+                "Contract Smoke Gate reached its two-intervention session cap without verification; "
+                "stopping this run as loop_detected rather than accepting unverified completion."
+            )
         self.fired_revisions.add(workspace_rev)
         self.pending_revisions.add(workspace_rev)
         self.intervention_count += 1
         paths = ", ".join(sorted(changed_file_list or [])) or "(path list unavailable)"
-        test_addition_summary = ("0 new tests were added" if added_test_functions == 0 else
-                                 f"{added_test_functions} new test function(s) were added")
-        message = CONTRACT_SMOKE_HOOK.format(total_tests_run=total_tests_run,
-                                             test_addition_summary=test_addition_summary,
-                                             changed_files_count=changed_prod_files,
-                                             changed_file_list=paths)
+        test_addition_summary = (
+            "0 new tests were added" if added_test_functions == 0 else
+            f"{added_test_functions} new test function(s) were added"
+        )
+        message = CONTRACT_SMOKE_HOOK.format(
+            total_tests_run=total_tests_run,
+            test_addition_summary=test_addition_summary,
+            changed_files_count=changed_prod_files,
+            changed_file_list=paths,
+        )
+        if needs_spec_smoke:
+            message += (
+                " Also write .lowforge/spec_smoke_test.py with >=1 non-trivial assert per locked "
+                "requirement (named test_r<k>_* or annotated with # R<k>) and run lf.test.run()."
+            )
         if workspace_root is not None:
             self.unmatched_prompt_symbols = unmatched_prompt_symbols(workspace_root, task_prompt)
         if self.unmatched_prompt_symbols:
             symbols = ", ".join(self.unmatched_prompt_symbols)
-            message += (" Potentially missing symbols referenced in the prompt (not found in workspace AST "
-                        f"— verify if required): {symbols}. Assert exact symbol names, signatures, and return "
-                        "types or dict keys directly against the task prompt (not only your own helper names).")
+            message += (
+                " Potentially missing symbols referenced in the prompt (not found in workspace AST "
+                f"— verify if required): {symbols}. Assert exact symbol names, signatures, and return "
+                "types or dict keys directly against the task prompt (not only your own helper names)."
+            )
         return message
+
 
 @dataclass
 class VerificationState:
@@ -79,17 +317,46 @@ class VerificationState:
     digest: TestDigest | None = None
     fast_revision: str | None = None
     smoke_revision: str | None = None
+    matrix: RequirementsMatrix | None = None
 
-    def finish_blocker(self, workspace_rev: str) -> str | None:
+    def requirements_blocker(self, workspace_rev: str, workspace_root: Path | None = None) -> str | None:
+        if self.matrix is None or not self.matrix.requirements:
+            return None
+        digest = self.digest
+        if digest is None or digest.workspace_rev != workspace_rev or digest.scope != "all":
+            return VERIFY_WITH_REPL
+        if digest.failed or digest.errors or not digest.passed:
+            return "The current pytest suite requires at least one pass and zero failures or errors."
+
+        if workspace_root is not None and len(self.matrix.requirements) >= 2:
+            smoke_path = workspace_root / ".lowforge" / "spec_smoke_test.py"
+            smoke_res = validate_spec_smoke_file(smoke_path, workspace_root, self.matrix.requirements)
+            if not smoke_res["ok"]:
+                return "Spec Smoke Gate: " + "; ".join(smoke_res["errors"])
+            passed_tails = {nid.split("::")[-1] for nid in digest.passed_nodeids}
+            unverified = []
+            for req in self.matrix.requirements:
+                fn_names = smoke_res["linked"].get(req.id, [])
+                if not any(fn in passed_tails for fn in fn_names):
+                    unverified.append(req.id)
+            if unverified:
+                return (
+                    "Requirements not verified by a passing test on the latest revision: "
+                    + ", ".join(unverified)
+                    + ". Ensure .lowforge/spec_smoke_test.py passes in lf.test.run()."
+                )
+        return None
+
+    def finish_blocker(self, workspace_rev: str, workspace_root: Path | None = None) -> str | None:
         if self.collected is None:
             return "Test collection has not completed successfully."
         if self.collected == 0:
             if self.fast_revision == self.smoke_revision == workspace_rev:
-                return None
+                return self.requirements_blocker(workspace_rev, workspace_root)
             return "No tests collected at phase entry. Fast Gate and smoke imports must pass on this revision."
         digest = self.digest
         if digest is None or digest.workspace_rev != workspace_rev or digest.scope != "all":
             return VERIFY_WITH_REPL
         if digest.failed or digest.errors or not digest.passed:
             return "The current pytest suite requires at least one pass and zero failures or errors."
-        return None
+        return self.requirements_blocker(workspace_rev, workspace_root)
