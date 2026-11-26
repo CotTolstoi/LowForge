@@ -15,6 +15,7 @@ from .blob_store import BlobStore
 from .container import ReplContainer
 from .fast_gate import check_syntax
 from .hooks import CompletionLoop, Progress
+from .host_checks import ruff_check
 from .host_rpc import HostRpcServer
 from .ingress import admit
 from .pytest_digest import FailureGroup, TestDigest
@@ -22,6 +23,7 @@ from .repo_index import build_repo_ast_index
 from .skills import SAFE_STEM, Skills
 from .tool_registry import ToolHistory, render_result
 from ..redaction import redact
+from ..schemas import flag_enabled
 from .verification_state import VerificationState, LowCoverageGuard
 
 
@@ -294,18 +296,24 @@ class Session:
             text += "\n" + render_result({"test_digests": digests})
         return text + redirect
 
-    def after_patch(self, changed: list[str], revision: str) -> None:
+    def after_patch(self, changed: list[str], revision: str,
+                    batch_report: dict[str, Any] | None = None) -> None:
         # A smoke check is evidence only for the exact workspace state it inspected.
         self._reset_behavioral_smoke()
         self.progress.patch_applied()
-        report = check_syntax(self.workspace, changed)
-        try:
-            report["lsp"] = self.rpc.dispatch("lsp.diagnostics", {"paths": changed}, revision)
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            report["lsp_unavailable"] = type(error).__name__
+        if batch_report is not None:
+            report = dict(batch_report)
+        else:
+            report = check_syntax(self.workspace, changed)
+            report["ruff"] = ruff_check(self.workspace, changed)
+        if flag_enabled("LOWFORGE_PATCH_LSP"):
+            try:
+                report["lsp"] = self.rpc.dispatch("lsp.diagnostics", {"paths": changed}, revision)
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                report["lsp_unavailable"] = type(error).__name__
         details = admit(render_result(report), self.blobs, kind="fast_gate", turn_id=revision).text
         self.patch_notice = "Auto Fast Gate: " + details
-        self.verification.fast_revision = revision if report["ok"] else None
+        self.verification.fast_revision = revision if report.get("ok", True) else None
         self.verification.smoke_revision = None
 
     def phase_edit_metrics(self) -> tuple[list[str], int, int]:
