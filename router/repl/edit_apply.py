@@ -12,8 +12,96 @@ from typing import Any, Callable
 
 from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, atomic, safe, safe_spec_smoke
 from .host_checks import ruff_check, syntax_check
+from .source_reader import _line_hash
 
 BATCH_SOFT_LIMIT = 4
+
+_UNICODE_TRANS = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201a": "'",
+    "\u201b": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u201e": '"',
+    "\u201f": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2212": "-",
+    "\u00a0": " ",
+    "\u202f": " ",
+    "\u2007": " ",
+})
+
+
+@dataclass(frozen=True)
+class SeekResult:
+    status: str  # "matched" | "ambiguous" | "no_match"
+    start: int = 0
+    end: int = 0
+    level: str = ""
+    count: int = 0
+
+
+def _normalize_unicode_line(line: str) -> str:
+    return line.translate(_UNICODE_TRANS).replace("\u2026", "...").strip()
+
+
+def seek_sequence(source: str, pattern: str) -> SeekResult:
+    """Locate pattern in source via strict 4-level cascade without fuzzy matching."""
+    if not pattern:
+        return SeekResult(status="no_match")
+
+    first = source.find(pattern)
+    if first != -1:
+        if source.find(pattern, first + 1) != -1:
+            return SeekResult(status="ambiguous", level="exact", count=source.count(pattern))
+        return SeekResult(status="matched", start=first, end=first + len(pattern), level="exact", count=1)
+
+    pat_lines = pattern.splitlines()
+    if not pat_lines:
+        return SeekResult(status="no_match")
+
+    src_lines_keep = source.splitlines(keepends=True)
+    if len(src_lines_keep) < len(pat_lines):
+        return SeekResult(status="no_match")
+
+    src_lines = [ln.rstrip("\r\n") for ln in src_lines_keep]
+    offsets: list[tuple[int, int, int]] = []
+    pos = 0
+    for raw_ln, bare_ln in zip(src_lines_keep, src_lines):
+        offsets.append((pos, pos + len(bare_ln), pos + len(raw_ln)))
+        pos += len(raw_ln)
+
+    pat_trailing_nl = pattern.endswith(("\n", "\r\n"))
+    m = len(pat_lines)
+    levels: list[tuple[str, Callable[[str], str]]] = [
+        ("trailing_ws", lambda s: s.rstrip(" \t")),
+        ("trimmed", lambda s: s.strip()),
+        ("unicode", _normalize_unicode_line),
+    ]
+
+    for level_name, norm in levels:
+        norm_pat = [norm(ln) for ln in pat_lines]
+        norm_src = [norm(ln) for ln in src_lines]
+        matches: list[tuple[int, int]] = []
+        for idx in range(len(norm_src) - m + 1):
+            if norm_src[idx : idx + m] == norm_pat:
+                start_char = offsets[idx][0]
+                end_char = offsets[idx + m - 1][2] if pat_trailing_nl else offsets[idx + m - 1][1]
+                matches.append((start_char, end_char))
+        if len(matches) == 1:
+            return SeekResult(
+                status="matched",
+                start=matches[0][0],
+                end=matches[0][1],
+                level=level_name,
+                count=1,
+            )
+        if len(matches) > 1:
+            return SeekResult(status="ambiguous", level=level_name, count=len(matches))
+
+    return SeekResult(status="no_match")
 
 PLACEHOLDER_PATTERNS = (
     re.compile(r"(?im)^\s*#\s*\.\.\.\s*(?:existing|rest\s+of|remaining|unchanged|omitted)\b.*$"),
@@ -70,7 +158,7 @@ def file_rev(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
 
 
-def _fresh_window(text: str, center_line: int | None = None, window: int = 20) -> str:
+def _fresh_window(text: str, center_line: int | None = None, window: int = 20, *, line_style: str = "plain") -> str:
     lines = text.splitlines()
     rev = file_rev(text)
     if not lines:
@@ -81,7 +169,10 @@ def _fresh_window(text: str, center_line: int | None = None, window: int = 20) -
     end = min(len(lines), start + window - 1)
     if end - start + 1 < min(15, len(lines)):
         start = max(1, end - 14)
-    numbered = "\n".join(f"{n}|{lines[n - 1]}" for n in range(start, end + 1))
+    if line_style == "hash":
+        numbered = "\n".join(f"{n}:{_line_hash(lines[n - 1])}|{lines[n - 1]}" for n in range(start, end + 1))
+    else:
+        numbered = "\n".join(f"{n}|{lines[n - 1]}" for n in range(start, end + 1))
     return f"rev:{rev} lines {start}-{end}:\n{numbered}"
 
 
@@ -201,6 +292,7 @@ def _fail_outcome(
     workspace_rev: str = "",
     turn: int = 0,
     epoch: int = 0,
+    line_style: str = "plain",
 ) -> FileOutcome:
     count = failure_counts.get(path, 0) + 1
     failure_counts[path] = count
@@ -209,7 +301,7 @@ def _fail_outcome(
             f"{suggestion} Repeated edit failure ({count}x) on {path}; "
             'switch to type="write" with the complete file content.'
         ).strip()
-    window = _fresh_window(current_text, center_line=center_line) if current_text else ""
+    window = _fresh_window(current_text, center_line=center_line, line_style=line_style) if current_text else ""
     if registry is not None and current_text:
         lines = current_text.splitlines()
         half = 10
@@ -432,16 +524,19 @@ def apply_batch(
                         epoch=epoch,
                     )
                     break
-                matches = working.count(old_snip)
-                if matches != 1:
+                seek = seek_sequence(working, old_snip)
+                if seek.status != "matched":
+                    detail = (
+                        f"edit.old matched {seek.count} times at level={seek.level} in {path}; "
+                        "provide a more specific unique snippet from fresh_window."
+                        if seek.status == "ambiguous"
+                        else f"edit.old matched 0 times in {path}; provide an exact snippet from fresh_window."
+                    )
                     file_failed = _fail_outcome(
                         path=path,
                         code="E_NO_MATCH",
                         retryable=True,
-                        suggestion=(
-                            f"edit.old matched {matches} times in {path}; "
-                            "provide a unique exact old snippet from fresh_window."
-                        ),
+                        suggestion=detail,
                         current_text=old_text,
                         center_line=1,
                         failure_counts=counts,
@@ -452,7 +547,138 @@ def apply_batch(
                         epoch=epoch,
                     )
                     break
-                working = working.replace(old_snip, new_snip, 1)
+                working = working[: seek.start] + new_snip + working[seek.end :]
+            elif kind == "edit_lines":
+                if working is None:
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_NO_MATCH",
+                        retryable=True,
+                        suggestion=f"Cannot edit_lines on non-existent file {path}; use write.",
+                        current_text="",
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=True,
+                    )
+                    break
+                edits = act.get("edits")
+                if not isinstance(edits, list) or not edits:
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_INVALID",
+                        retryable=True,
+                        suggestion="edit_lines requires a non-empty edits list.",
+                        current_text=old_text,
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=True,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                    break
+                expected_rev = act.get("file_rev")
+                first_center = edits[0].get("start_line") if isinstance(edits[0], dict) and type(edits[0].get("start_line")) is int else 1
+                if isinstance(expected_rev, str) and expected_rev.strip() and expected_rev.strip() != file_rev(working):
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_STALE_CHECKSUM",
+                        retryable=True,
+                        suggestion=f"Stale file_rev {expected_rev!r} (current {file_rev(working)!r}); retry using fresh_window.",
+                        current_text=working,
+                        center_line=first_center,
+                        failure_counts=counts,
+                        was_edit_op=True,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                    break
+                lines = working.splitlines()
+                had_trailing_nl = working.endswith("\n")
+                parsed_hunks: list[dict[str, Any]] = []
+                hunk_error: tuple[str, str, int, str] | None = None
+                for h in edits:
+                    if not isinstance(h, dict):
+                        hunk_error = ("E_INVALID", "Each edit_lines item must be an object.", 1, "plain")
+                        break
+                    s_line = h.get("start_line")
+                    e_line = h.get("end_line")
+                    new_lines = h.get("new_lines")
+                    s_hash = h.get("start_hash")
+                    e_hash = h.get("end_hash")
+                    if (
+                        type(s_line) is not int
+                        or type(e_line) is not int
+                        or s_line < 1
+                        or e_line < s_line
+                        or e_line > len(lines)
+                        or not isinstance(new_lines, str)
+                    ):
+                        hunk_error = (
+                            "E_INVALID",
+                            f"Invalid line range {s_line}..{e_line} for file with {len(lines)} lines.",
+                            s_line if type(s_line) is int and s_line >= 1 else 1,
+                            "plain",
+                        )
+                        break
+                    if isinstance(s_hash, str) and s_hash.strip():
+                        actual_s = _line_hash(lines[s_line - 1])
+                        if s_hash.strip().lower() != actual_s.lower():
+                            hunk_error = (
+                                "E_STALE_CHECKSUM",
+                                f"start_hash mismatch at line {s_line} (got {s_hash!r}, current {actual_s!r}).",
+                                s_line,
+                                "hash",
+                            )
+                            break
+                    if isinstance(e_hash, str) and e_hash.strip():
+                        actual_e = _line_hash(lines[e_line - 1])
+                        if e_hash.strip().lower() != actual_e.lower():
+                            hunk_error = (
+                                "E_STALE_CHECKSUM",
+                                f"end_hash mismatch at line {e_line} (got {e_hash!r}, current {actual_e!r}).",
+                                e_line,
+                                "hash",
+                            )
+                            break
+                    parsed_hunks.append({"start_line": s_line, "end_line": e_line, "new_lines": new_lines})
+                if hunk_error is None:
+                    by_start = sorted(parsed_hunks, key=lambda item: (item["start_line"], item["end_line"]))
+                    for prev_h, next_h in zip(by_start, by_start[1:]):
+                        if prev_h["end_line"] >= next_h["start_line"]:
+                            hunk_error = (
+                                "E_OVERLAP",
+                                f"Overlapping line ranges ({prev_h['start_line']}-{prev_h['end_line']} and {next_h['start_line']}-{next_h['end_line']}).",
+                                next_h["start_line"],
+                                "plain",
+                            )
+                            break
+                if hunk_error is not None:
+                    err_code, err_msg, err_line, err_style = hunk_error
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code=err_code,
+                        retryable=True,
+                        suggestion=err_msg,
+                        current_text=working,
+                        center_line=err_line,
+                        failure_counts=counts,
+                        was_edit_op=True,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                        line_style=err_style,
+                    )
+                    break
+                # Apply strictly bottom-up so earlier line indices never shift.
+                for hunk in sorted(parsed_hunks, key=lambda item: item["start_line"], reverse=True):
+                    replacement = hunk["new_lines"].splitlines() if hunk["new_lines"] != "" else []
+                    lines[hunk["start_line"] - 1 : hunk["end_line"]] = replacement
+                working = "\n".join(lines) + ("\n" if had_trailing_nl and lines else "")
             elif kind == "delete":
                 if working is None:
                     file_failed = _fail_outcome(

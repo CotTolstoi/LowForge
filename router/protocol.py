@@ -3,7 +3,7 @@ import json
 import re
 
 
-ACTION_TYPES={'read','search','symbols','write','write_chunk','edit','delete','lsp','mcp','verify'}
+ACTION_TYPES={'read','search','symbols','write','write_chunk','edit','edit_lines','delete','lsp','mcp','verify'}
 
 
 def aliases(value, mapping, where):

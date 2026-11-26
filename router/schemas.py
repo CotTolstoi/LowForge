@@ -90,6 +90,16 @@ def response_schema(role):
         schema=object_schema({'findings':{'type':'array','items':finding,'maxItems':16}},['findings'])
     else:
         actions=[]
+        edit_line_hunk = object_schema(
+            {
+                'start_line': {'type': 'integer', 'minimum': 1},
+                'end_line': {'type': 'integer', 'minimum': 1},
+                'new_lines': string,
+                'start_hash': nullable_string,
+                'end_hash': nullable_string,
+            },
+            ['start_line', 'end_line', 'new_lines'],
+        )
         for kind,extra,required,has_path in (
             ('read',{'start_line':nullable_integer,'end_line':nullable_integer},('start_line','end_line'),True),
             ('search',{'query':string,'paths':{'type':'array','items':string,'maxItems':20}},('query','paths'),False),
@@ -100,6 +110,7 @@ def response_schema(role):
             ('write',{'content':string},('content',),True),
             ('write_chunk',{'content':string,'offset_bytes':{'type':'integer','minimum':0}},('content','offset_bytes'),True),
             ('edit',{'old':string,'new':string},('old','new'),True),
+            ('edit_lines',{'file_rev':nullable_string,'edits':{'type':'array','items':edit_line_hunk,'minItems':1,'maxItems':64}},('edits',),True),
             ('delete',{},(),True)):
             properties={'type':{'type':'string','enum':[kind]},**({'path':string} if has_path else {}),**extra}
             actions.append(object_schema(properties,['type',*(['path'] if has_path else []),*required]))
@@ -118,7 +129,7 @@ def repl_tool_surface() -> list[dict[str, Any]]:
     action_items = submit_params['properties']['actions']['items']
     action_items['anyOf'] = [
         item for item in action_items['anyOf']
-        if item['properties']['type']['enum'][0] in ('write', 'write_chunk', 'edit', 'delete')
+        if item['properties']['type']['enum'][0] in ('write', 'write_chunk', 'edit', 'edit_lines', 'delete')
     ]
     return [
         {'type': 'function', 'function': {
