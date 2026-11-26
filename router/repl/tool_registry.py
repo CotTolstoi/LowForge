@@ -6,7 +6,7 @@ import json
 from pathlib import PurePosixPath
 from typing import Any, Callable, cast
 
-from ..schemas import object_schema
+from ..schemas import repl_tool_surface
 
 RECOVERY_HOOK = "[HARNESS HOOK] Only the first read-only call ran. Emit strictly one JSON object per turn."
 
@@ -107,25 +107,7 @@ def _recover_adjacent(content: str, parse_object: Callable[..., dict[str, Any]])
 
 
 def definitions() -> list[dict[str, Any]]:
-    return [
-        {"type": "function", "function": {
-            "name": "read_files", "description": "Primary tool for reading source files. Returns complete line-numbered code up to 32,000 characters per call, with explicit omissions or line ranges. Bypasses the 4,000-character py_repl limit.",
-            "parameters": object_schema({
-                "paths": {"type": "array", "items": {"type": "string", "maxLength": 240},
-                          "minItems": 1, "maxItems": 12},
-                "start_line": {"type": ["integer", "null"], "minimum": 1},
-                "end_line": {"type": ["integer", "null"], "minimum": 1}}, ["paths"])}},
-        {"type": "function", "function": {
-            "name": "py_repl", "description": "Use only for lf.test.run(), behavioral assert checks, and targeted search. NEVER print or dump source files via py_repl. Use read_files for source.",
-            "parameters": object_schema({"code": {"type": "string", "maxLength": 100000},
-                "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
-                "background": {"type": "boolean", "default": False}}, ["code"])}},
-        {"type": "function", "function": {
-            "name": "py_poll", "description": "Poll, wait for, or cancel a background Python job.",
-            "parameters": object_schema({"job_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
-                "wait_sec": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15},
-                "cancel": {"type": "boolean", "default": False}}, ["job_id"])}},
-    ]
+    return [tool for tool in repl_tool_surface() if tool["function"]["name"] != "submit_actions"]
 
 
 def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -164,6 +146,8 @@ class ToolHistory:
         self._messages: list[dict[str, Any]] = []
         self._format: tuple[bool, bool] | None = None
         self._retry: str | None = None
+        self.tool_digest: str | None = None
+        self.cache_key: str | None = None
 
     @property
     def has_entries(self) -> bool:

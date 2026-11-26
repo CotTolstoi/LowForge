@@ -668,25 +668,23 @@ class Router:
                 body['response_format']=response_schema(role)
             if protocol=='json_object' and tool_history is None:body['response_format']={'type':'json_object'}
             if protocol=='native' and role=='code':
-                from .schemas import response_schema
+                from .schemas import repl_tool_surface, response_schema, tool_surface_digest
                 if not native_repl:
                     body['messages'][0]['content']+='\nTransport for this request: submit the response object only as arguments of the declared submit_actions function. Do not return assistant text or invoke other functions.'
                 body.pop('response_format',None)
-                body['tools']=[{'type':'function','function':{'name':'submit_actions',
-                    'description':'Submit the next batch of project actions and verification flags to the host.',
-                    'parameters':response_schema('code')['json_schema']['schema']}}]
                 if native_repl:
-                    from .repl.tool_registry import definitions
-                    action_items=body['tools'][0]['function']['parameters']['properties']['actions']['items']
-                    action_items['anyOf']=[item for item in action_items['anyOf']
-                                           if item['properties']['type']['enum'][0] in
-                                           ('write','write_chunk','edit','delete')]
-                    read_tool, *other_repl_tools = definitions()
-                    body['tools'].insert(0, read_tool)
-                    body['tools'].extend(other_repl_tools)
+                    body['tools']=repl_tool_surface()
+                    digest=tool_surface_digest(body['tools'])
+                    if tool_history.tool_digest is None:
+                        tool_history.tool_digest=digest
+                    elif tool_history.tool_digest!=digest:
+                        raise ProviderError('Tool surface drifted mid-session', False, kind='tool_surface_drift')
                     body['tool_choice']='auto'
                     body['parallel_tool_calls']=False
                 else:
+                    body['tools']=[{'type':'function','function':{'name':'submit_actions',
+                        'description':'Submit the next batch of project actions and verification flags to the host.',
+                        'parameters':response_schema('code')['json_schema']['schema']}}]
                     body['tool_choice']={'type':'function','function':{'name':'submit_actions'}}
             self.calls += 1
             if self.json_diagnostics and self.calls == 1:
