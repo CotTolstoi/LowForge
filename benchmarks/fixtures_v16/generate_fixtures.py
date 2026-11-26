@@ -31,38 +31,75 @@ _PURE_MICRO_TASKS = [
 ]
 
 _ESCALATION_TASKS = [
-    ("micro_08_subprocess", "runner.py", "import subprocess\n\ndef echo(msg: str) -> str:\n    return subprocess.check_output(['echo', msg], text=True).strip()\n",
-     "def test_placeholder():\n    assert True\n",
-     "Harden runner.py timeout."),
-    ("micro_09_missing_dep", "client.py", "import nonexistent_pkg_v16\n\ndef ping():\n    return nonexistent_pkg_v16.ping()\n",
-     "def test_placeholder():\n    assert True\n",
-     "Add retry in client.py."),
-    ("micro_10_multiphase", "pipeline.py", "def step_one(x: int) -> int:\n    return x + 1\n",
-     "from pipeline import step_one\n\ndef test_step():\n    assert step_one(1) == 2\n",
-     "Phase 1: update step_one.\nPhase 2: add validation.\n" + ("Detail requirement.\n" * 90)),
+    (
+        "micro_08_repl_escalation",
+        "calc_expr.py",
+        "def compute(x: int) -> int:\n    return x * 2\n",
+        "from calc_expr import compute\n\ndef test_compute():\n    assert compute(3) == 6\n",
+        "Verify compute edge cases and adjust behavior in calc_expr.py.",
+        "py_repl",
+        None,
+    ),
+    (
+        "micro_09_host_test_fail",
+        "loader.py",
+        "def load_data() -> str:\n    return 'ok'\n",
+        (
+            "import importlib\n\n"
+            "from loader import load_data\n\n"
+            "def test_load_data():\n"
+            "    assert load_data() == 'ok'\n"
+            "    importlib.import_module('nonexistent_pkg_v16')\n"
+        ),
+        "Add retry handling to loader.py.",
+        "host_test_failure",
+        None,
+    ),
+    (
+        "micro_10_unsafe_patch",
+        "formatter.py",
+        "def run_fmt(text: str) -> str:\n    return text.strip()\n",
+        "from formatter import run_fmt\n\ndef test_run_fmt():\n    assert run_fmt(' hi ') == 'hi'\n",
+        "Update run_fmt in formatter.py.",
+        "unsafe_patch",
+        (
+            "import subprocess\n\n"
+            "def run_fmt(text: str) -> str:\n"
+            "    return subprocess.check_output(['echo', text], text=True).strip()\n"
+        ),
+    ),
 ]
 
 
 def generate_micro_suite(root: Path) -> list[dict[str, Any]]:
-    """Create 10 micro-task workspaces (7 pure LITE + 3 STANDARD/escalation)."""
+    """Create 10 micro-task workspaces (all initially LITE: 7 pure + 3 mid-run escalation)."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     manifest: list[dict[str, Any]] = []
 
-    for idx, (task_id, mod_name, mod_code, test_code, prompt) in enumerate(
-        [*_PURE_MICRO_TASKS, *_ESCALATION_TASKS], 1
-    ):
+    all_tasks: list[tuple[str, str, str, str, str, str | None, str | None]] = [
+        (*row, None, None) for row in _PURE_MICRO_TASKS
+    ] + list(_ESCALATION_TASKS)
+
+    for idx, (task_id, mod_name, mod_code, test_code, prompt, trigger, proposed_patch) in enumerate(all_tasks, 1):
         task_dir = root / task_id
         task_dir.mkdir(parents=True, exist_ok=True)
         (task_dir / mod_name).write_text(mod_code, encoding="utf-8")
         (task_dir / f"test_{mod_name}").write_text(test_code, encoding="utf-8")
         (task_dir / "task.md").write_text(prompt, encoding="utf-8")
-        manifest.append({
+        entry: dict[str, Any] = {
             "id": task_id,
             "path": str(task_dir),
-            "expected_mode": "lite" if idx <= 7 else "standard",
+            "expected_mode": "lite",
+            "expected_initial_mode": "lite",
+            "expected_final_mode": "lite" if idx <= 7 else "standard",
+            "escalation_trigger": trigger,
             "goal": prompt,
-        })
+        }
+        if proposed_patch is not None:
+            entry["proposed_patch"] = proposed_patch
+            entry["target_file"] = mod_name
+        manifest.append(entry)
 
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
