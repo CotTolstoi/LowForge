@@ -155,7 +155,7 @@ class TestTools:
             has_spec_smoke = (self.workspace / ".lowforge" / "spec_smoke_test.py").is_file()
             if not paths and has_spec_smoke:
                 args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
-                run_targets = [".", ".lowforge/spec_smoke_test.py"]
+                run_targets = ["."]
             elif ".lowforge/spec_smoke_test.py" in run_targets:
                 args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
             effective_scope = "selected" if paths or k else "all"
