@@ -211,7 +211,8 @@ class ToolHistory:
     def retry(self, guidance: str) -> None:
         self._retry = guidance
 
-    def commit(self, messages: list[dict[str, Any]], assistant: dict[str, Any], result: str,
+    def commit(self, messages: list[dict[str, Any]], assistant: dict[str, Any],
+               result: str | list[tuple[str, str]],
                *, native: bool, responses: bool, turn: int | None = None,
                tool_name: str | None = None, protected: bool = False) -> None:
         from copy import deepcopy
@@ -234,36 +235,56 @@ class ToolHistory:
         if native:
             calls = assistant.get("tool_calls")
             if calls:
-                call = calls[0]
-                resolved_tool = tool_name or (call.get("function") or {}).get("name")
-                is_protected = bool(
-                    protected
-                    or "requirements_matrix" in result
-                    or "Phase Done Guard" in result
-                    or (resolved_tool != "read_files" and "Traceback (most recent call last)" in result)
-                )
-                self._messages.append({"role": "assistant", "content": None, "tool_calls": [deepcopy(call)]})
-                self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": True, "masked": False})
-                self._messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-                self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": is_protected, "masked": False})
+                if isinstance(result, list):
+                    by_id = dict(result)
+                    self._messages.append({"role": "assistant", "content": None, "tool_calls": deepcopy(calls)})
+                    self._meta.append({"turn": effective_turn, "tool_name": "parallel_batch", "protected": True, "masked": False})
+                    # Strictly append in exact tool_call_id order returned by the model.
+                    for call in calls:
+                        cid = call["id"]
+                        content = by_id[cid]
+                        resolved_tool = (call.get("function") or {}).get("name")
+                        is_protected = bool(
+                            protected
+                            or "requirements_matrix" in content
+                            or "Phase Done Guard" in content
+                            or (resolved_tool != "read_files" and "Traceback (most recent call last)" in content)
+                        )
+                        self._messages.append({"role": "tool", "tool_call_id": cid, "content": content})
+                        self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": is_protected, "masked": False})
+                else:
+                    call = calls[0]
+                    resolved_tool = tool_name or (call.get("function") or {}).get("name")
+                    is_protected = bool(
+                        protected
+                        or "requirements_matrix" in result
+                        or "Phase Done Guard" in result
+                        or (resolved_tool != "read_files" and "Traceback (most recent call last)" in result)
+                    )
+                    self._messages.append({"role": "assistant", "content": None, "tool_calls": [deepcopy(call)]})
+                    self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": True, "masked": False})
+                    self._messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                    self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": is_protected, "masked": False})
             else:
+                text_result = result if isinstance(result, str) else "\n".join(item for _, item in result)
                 self._messages.append({"role":"assistant", "content":assistant["content"]})
                 self._meta.append({"turn": effective_turn, "tool_name": tool_name, "protected": True, "masked": False})
-                self._messages.append({"role":"user", "content":result})
+                self._messages.append({"role":"user", "content":text_result})
                 self._meta.append({"turn": effective_turn, "tool_name": tool_name, "protected": bool(protected), "masked": False})
         else:
+            text_result = result if isinstance(result, str) else "\n".join(item for _, item in result)
             entry = {"role": "assistant", "content": assistant["content"]}
             if responses and "phase" in assistant:
                 entry["phase"] = assistant["phase"]
             is_protected = bool(
                 protected
-                or "requirements_matrix" in result
-                or "Phase Done Guard" in result
-                or (tool_name != "read_files" and "Traceback (most recent call last)" in result)
+                or "requirements_matrix" in text_result
+                or "Phase Done Guard" in text_result
+                or (tool_name != "read_files" and "Traceback (most recent call last)" in text_result)
             )
             self._messages.append(entry)
             self._meta.append({"turn": effective_turn, "tool_name": tool_name, "protected": True, "masked": False})
-            self._messages.append({"role": "user", "content": result})
+            self._messages.append({"role": "user", "content": text_result})
             self._meta.append({"turn": effective_turn, "tool_name": tool_name, "protected": is_protected, "masked": False})
 
 
@@ -282,7 +303,27 @@ def decode_tool_turn(assistant: dict[str, Any], parse_object: Callable[..., dict
             if isinstance(content, str) and content.strip():
                 return {"summary":content.strip(), "actions":[], "finish":True, "_repl_plain":True}
             return {"_repl_empty":True}
-        if len(calls) != 1 or not calls[0].get("id"):
+        if len(calls) > 1:
+            decoded_calls: list[dict[str, Any]] = []
+            for call in calls:
+                cid = call.get("id")
+                if not isinstance(cid, str) or not cid:
+                    raise ValueError("Every parallel tool call must have a non-empty id")
+                fn = call.get("function")
+                if not isinstance(fn, dict):
+                    raise ValueError("Invalid tool call function payload")
+                cname = fn.get("name")
+                raw_args = fn.get("arguments")
+                if cname == "submit_actions":
+                    payload = cast(dict[str, Any], decode_answer(raw_args, parse_object))
+                    decoded_calls.append({"id": cid, "tool": "submit_actions", "payload": payload})
+                else:
+                    cargs = parse_object(raw_args)
+                    if not isinstance(cname, str) or not isinstance(cargs, dict):
+                        raise ValueError("Invalid tool call")
+                    decoded_calls.append({"id": cid, "tool": cname, "args": validate(cname, cargs)})
+            return {"_repl_calls": decoded_calls}
+        if not calls[0].get("id"):
             raise ValueError("Expected exactly one identified tool call")
         function = calls[0]["function"]
         name = function["name"]

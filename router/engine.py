@@ -1262,6 +1262,104 @@ class Engine:
                             continue
                         answer = {'summary':'Host verified the current revision after repeated manual pytest calls.',
                                   'actions':[], 'finish':True}
+                    elif answer.get('_repl_calls'):
+                        from .repl.edit_apply import apply_batch, render_envelope
+                        from .repl.parallel import execute_parallel_tool_calls
+                        from .repl.session import repl_revision as _repl_rev
+
+                        current_rev = revision
+                        had_repl_call = False
+                        finish_payload: dict[str, Any] | None = None
+
+                        def _run_read(call: dict[str, Any]) -> str:
+                            return repl_session.action({'_repl_tool': 'read_files', '_repl_args': call['args']}, current_rev)
+
+                        def _run_submit(call: dict[str, Any]) -> tuple[str, bool, dict[str, Any]]:
+                            nonlocal current_rev, finish_payload
+                            payload = call['payload']
+                            matrix_msg = (
+                                repl_session.record_requirements_matrix(payload['requirements_matrix'])
+                                if payload.get('requirements_matrix') is not None
+                                else None
+                            )
+                            acts = payload.get('actions', [])
+                            if acts:
+                                safe_actions = []
+                                for act in acts:
+                                    try:
+                                        if isinstance(act, dict) and isinstance(act.get('path'), str):
+                                            safe(workspace.work, act['path'])
+                                            safe_actions.append(act)
+                                    except ValueError:
+                                        pass
+                                if safe_actions:
+                                    checkpoint_created = workspace.capture_step(safe_actions, step)
+                                    run['rollback_available'] = bool(checkpoint_created or run.get('rollback_available'))
+                                batch = apply_batch(
+                                    workspace, acts,
+                                    guard=verification.guard_actions,
+                                    registry=getattr(repl_session, 'served', None),
+                                    failure_counts=getattr(repl_session, 'edit_failure_counts', None),
+                                    workspace_seq=getattr(repl_session, 'workspace_seq', 0),
+                                    workspace_rev=current_rev,
+                                    turn=repl_session.progress.turns_used,
+                                    epoch=getattr(repl_session, 'current_epoch', 0),
+                                    allow_spec_smoke=True,
+                                )
+                                repl_session.workspace_seq = batch.workspace_seq
+                                current_rev = _repl_rev(workspace.work)
+                                if batch.committed:
+                                    batch_report = {'checked': [p for p in batch.committed if p.endswith('.py')],
+                                                    'errors': [], 'ok': True, 'ruff': batch.ruff_report}
+                                    repl_session.after_patch(batch.committed, current_rev, batch_report=batch_report)
+                                env_text = render_envelope(batch)
+                                if matrix_msg:
+                                    env_text += '\n' + matrix_msg
+                                if payload.get('finish') and not batch.failed:
+                                    finish_payload = payload
+                                return env_text, bool(batch.failed), {'committed': batch.committed, 'failed': batch.failed}
+                            if payload.get('finish'):
+                                finish_payload = payload
+                            return (matrix_msg or '{"ok":true}'), False, {'committed': [], 'failed': []}
+
+                        def _run_repl(call: dict[str, Any]) -> str:
+                            nonlocal had_repl_call
+                            had_repl_call = True
+                            tname = call['tool']
+                            if (getattr(repl_session, 'profile', None)
+                                    and repl_session.profile.mode == 'lite'
+                                    and tname in ('py_repl', 'py_poll')):
+                                repl_session.escalate(f'tool:{tname}', current_rev, router.limit - router.calls)
+                                project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                               sandbox_network=False, repl_strict=True)
+                                run['execution_profile'] = {'mode': 'standard', 'reason': f'tool:{tname}',
+                                                            'escalated_turn': repl_session.profile.escalated_turn}
+                                repl_completion_event('profile_escalated', current_rev, reason=f'tool:{tname}')
+                            return repl_session.action({'_repl_tool': tname, '_repl_args': call['args']}, current_rev)
+
+                        ordered_results, pmeta = execute_parallel_tool_calls(
+                            answer['_repl_calls'],
+                            read_fn=_run_read,
+                            submit_fn=_run_submit,
+                            repl_fn=_run_repl,
+                        )
+                        if (getattr(repl_session, 'profile', None)
+                                and repl_session.profile.mode == 'lite'
+                                and len(getattr(repl_session, 'lite_extra_reads', set())) > 3):
+                            repl_session.escalate('extra_reads_exceeded', current_rev, router.limit - router.calls)
+                            project.update(command_sandbox='docker', sandbox_image=repl_image,
+                                           sandbox_network=False, repl_strict=True)
+                            run['execution_profile'] = {'mode': 'standard', 'reason': 'extra_reads_exceeded',
+                                                        'escalated_turn': repl_session.profile.escalated_turn}
+                            repl_completion_event('profile_escalated', current_rev, reason='extra_reads_exceeded')
+                        repl_session.commit_batch(ordered_results)
+                        feedback = '\n'.join(text for _, text in ordered_results)
+                        run['feedback'] = feedback
+                        save()
+                        if finish_payload is None or pmeta['edit_failed'] or pmeta['aborted_siblings'] or had_repl_call:
+                            deferred_steps += 1
+                            continue
+                        answer = finish_payload
                 if repl_session and (blocked := str(answer.get('blocked') or '').strip()):
                     if blocker_bounced:
                         run.update(status='failed', termination_kind='model_blocker', error_type='ModelBlocker',

@@ -84,3 +84,87 @@ def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
             groups[key] = FailureGroup(exception, location, "\n".join(lines[-9:])[-1300:], nodeid)
     digest.failure_groups = list(groups.values())
     return digest
+
+
+def filter_pytest_log(
+    raw_log: str,
+    *,
+    obs_archive_dir: Path | None = None,
+    turn_id: str = "",
+    max_chars: int = 3500,
+) -> str:
+    """Linear O(N) pytest log filter collapsing passes to 1 summary line and retaining failures."""
+    lines = raw_log.splitlines()
+    if not lines:
+        return ""
+
+    kept: list[str] = []
+    summary_line = ""
+    passed_count = 0
+    in_failures = False
+    in_short_summary = False
+
+    for line in lines:
+        if line.startswith("==="):
+            if "FAILURES" in line or "ERRORS" in line:
+                in_failures = True
+                in_short_summary = False
+                kept.append(line)
+                continue
+            if "short test summary info" in line:
+                in_failures = False
+                in_short_summary = True
+                kept.append(line)
+                continue
+            in_failures = False
+            in_short_summary = False
+            if "passed" in line or "failed" in line or "error" in line:
+                summary_line = line
+            continue
+
+        if in_failures:
+            if (
+                line.startswith(("___ ", "E   ", ">   ", "FAILED ", "ERROR "))
+                or "AssertionError" in line
+                or "Error:" in line
+                or "Exception:" in line
+                or ".py:" in line
+            ):
+                kept.append(line)
+            continue
+
+        if in_short_summary:
+            if line.startswith(("FAILED ", "ERROR ")):
+                kept.append(line)
+            continue
+
+        stripped = line.strip()
+        if "PASSED" in line:
+            passed_count += 1
+        elif stripped and all(ch in ".sFxX" for ch in stripped):
+            passed_count += stripped.count(".")
+        elif line.startswith(("FAILED ", "ERROR ")):
+            kept.append(line)
+        elif stripped and (" passed" in stripped or " failed" in stripped or " error" in stripped):
+            if stripped[0].isdigit() or stripped.startswith("=="):
+                summary_line = line
+
+    header = summary_line or (f"[pytest summary] {passed_count} passed test markers collapsed" if passed_count else "[pytest summary]")
+    parts = [header]
+    if kept:
+        parts.extend(kept)
+    output = "\n".join(parts)
+
+    archive_note = ""
+    if obs_archive_dir is not None:
+        from .compaction import archive_observation
+
+        safe_tid = re.sub(r"[^A-Za-z0-9._-]+", "_", turn_id or "latest").strip("._-") or "latest"
+        filename = f"pytest_{safe_tid}"[:120] + ".log"
+        vpath = archive_observation(obs_archive_dir, filename, raw_log)
+        archive_note = f"\n[Full pytest log archived: {vpath}]"
+
+    budget = max(128, int(max_chars) - len(archive_note))
+    if len(output) > budget:
+        output = output[: max(0, budget - 20)].rstrip() + "\n... [truncated]"
+    return output + archive_note

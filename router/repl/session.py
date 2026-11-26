@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -324,6 +325,7 @@ class Session:
         self.edit_failure_counts: dict[str, int] = {}
         self.current_epoch: int = 0
         self.served = ServedFileRegistry()
+        self._served_lock = threading.Lock()
         self.obs_archive_dir = self.container.artifacts / "obs_archive"
         self.audit_rounds: int = 0
         self.phase_start_python = _snapshot_python_sources(self.workspace)
@@ -441,37 +443,45 @@ class Session:
         self.progress.turn(repl=answer.get("_repl_tool") == "py_repl")
         self.progress.turns_used += max(0, used - 1)
 
+    def _get_served_lock(self) -> threading.Lock:
+        lock = getattr(self, "_served_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._served_lock = lock
+        return lock
+
     def action(self, answer: dict[str, Any], revision: str) -> str:
         args = dict(answer["_repl_args"])
         if answer["_repl_tool"] == "read_files":
             from .source_reader import read_files
 
-            if getattr(self, "profile", None) and self.profile.mode == "lite":
-                preload_set = set(getattr(self, "lite_preload_paths", []))
-                for p in args.get("paths") or []:
-                    if p not in preload_set:
-                        self.lite_extra_reads.add(p)
+            with self._get_served_lock():
+                if getattr(self, "profile", None) and self.profile.mode == "lite":
+                    preload_set = set(getattr(self, "lite_preload_paths", []))
+                    for p in args.get("paths") or []:
+                        if p not in preload_set:
+                            self.lite_extra_reads.add(p)
 
-            progress = getattr(self, "progress", None)
-            turn = progress.turns_used if progress is not None else 0
-            try:
-                return read_files(
-                    self.workspace,
-                    paths=args.get("paths") or [],
-                    start_line=args.get("start_line"),
-                    end_line=args.get("end_line"),
-                    registry=getattr(self, "served", None),
-                    force=bool(args.get("force", False)),
-                    turn=turn,
-                    epoch=getattr(self, "current_epoch", 0),
-                    workspace_rev=revision,
-                    obs_archive_dir=getattr(self, "obs_archive_dir", None),
-                    symbol_queries=args.get("symbol_queries"),
-                    grep_pattern=args.get("grep_pattern"),
-                    repo_graph=getattr(self, "repo_graph", None),
-                )
-            except ValueError as error:
-                return "read_files rejected: " + str(error)
+                progress = getattr(self, "progress", None)
+                turn = progress.turns_used if progress is not None else 0
+                try:
+                    return read_files(
+                        self.workspace,
+                        paths=args.get("paths") or [],
+                        start_line=args.get("start_line"),
+                        end_line=args.get("end_line"),
+                        registry=getattr(self, "served", None),
+                        force=bool(args.get("force", False)),
+                        turn=turn,
+                        epoch=getattr(self, "current_epoch", 0),
+                        workspace_rev=revision,
+                        obs_archive_dir=getattr(self, "obs_archive_dir", None),
+                        symbol_queries=args.get("symbol_queries"),
+                        grep_pattern=args.get("grep_pattern"),
+                        repo_graph=getattr(self, "repo_graph", None),
+                    )
+                except ValueError as error:
+                    return "read_files rejected: " + str(error)
         if answer["_repl_tool"] == "py_repl":
             code = str(args.get("code", ""))
             op = "exec"
@@ -615,6 +625,25 @@ class Session:
             text += "\n" + self.collection_notice
         self.history.commit(messages, assistant, self.progress.append_to(text),
                             native=native, responses=responses)
+        self.pending = None
+        self.patch_notice = ""
+        self.batch_reads = ""
+        self.collection_notice = ""
+
+    def commit_batch(self, ordered_results: list[tuple[str, str]]) -> None:
+        """Commit parallel tool results in deterministic tool_call_id order."""
+        if self.pending is None:
+            return
+        messages, assistant, native, responses = self.pending
+        pairs = list(ordered_results)
+        if pairs:
+            cid, last_text = pairs[-1]
+            if self.patch_notice:
+                last_text += "\n" + self.patch_notice
+            if self.collection_notice:
+                last_text += "\n" + self.collection_notice
+            pairs[-1] = (cid, self.progress.append_to(last_text))
+        self.history.commit(messages, assistant, pairs, native=native, responses=responses)
         self.pending = None
         self.patch_notice = ""
         self.batch_reads = ""
