@@ -98,7 +98,7 @@ def response_schema(role):
                 'start_hash': nullable_string,
                 'end_hash': nullable_string,
             },
-            ['start_line', 'end_line', 'new_lines'],
+            ['start_line', 'end_line', 'new_lines', 'start_hash', 'end_hash'],
         )
         for kind,extra,required,has_path in (
             ('read',{'start_line':nullable_integer,'end_line':nullable_integer},('start_line','end_line'),True),
@@ -110,7 +110,7 @@ def response_schema(role):
             ('write',{'content':string},('content',),True),
             ('write_chunk',{'content':string,'offset_bytes':{'type':'integer','minimum':0}},('content','offset_bytes'),True),
             ('edit',{'old':string,'new':string},('old','new'),True),
-            ('edit_lines',{'file_rev':nullable_string,'edits':{'type':'array','items':edit_line_hunk,'minItems':1,'maxItems':64}},('edits',),True),
+            ('edit_lines',{'file_rev':nullable_string,'edits':{'type':'array','items':edit_line_hunk,'minItems':1,'maxItems':64}},('file_rev','edits'),True),
             ('delete',{},(),True)):
             properties={'type':{'type':'string','enum':[kind]},**({'path':string} if has_path else {}),**extra}
             actions.append(object_schema(properties,['type',*(['path'] if has_path else []),*required]))
