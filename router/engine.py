@@ -755,6 +755,30 @@ class Engine:
             def stop_repl_loop(reason):
                 raise ProviderError('Completion loop detected: '+reason, False, kind='loop_detected')
 
+            def maybe_compact_repl(revision):
+                if not repl_session or not getattr(repl_session, 'maybe_compact', None):
+                    return
+                from .repl.compaction import should_compact_tier2
+                last_req = (router.metrics.get('requests') or [{}])[-1]
+                prompt_tokens = int(last_req.get('input_tokens') or last_req.get('estimated_input_tokens') or 0)
+                if prompt_tokens <= 0:
+                    return
+                tier1 = repl_session.maybe_compact(prompt_tokens)
+                if tier1 and tier1.get('masked_count', 0) > 0:
+                    repl_completion_event('compaction_tier1', revision, **tier1)
+                post_tokens = max(0, prompt_tokens - ((tier1.get('saved_chars', 0) if tier1 else 0) // 3))
+                if should_compact_tier2(post_tokens) and getattr(repl_session, 'maybe_tier2_handoff', None):
+                    def _summarize(fork_messages):
+                        return json.dumps({
+                            'goal': project.get('goal', '')[:400],
+                            'changed_files': workspace.changes(),
+                            'turns_used': repl_session.progress.turns_used,
+                            'fork_messages': len(fork_messages),
+                        }, ensure_ascii=False)
+                    vpath = repl_session.maybe_tier2_handoff(post_tokens, _summarize)
+                    if vpath:
+                        repl_completion_event('compaction_tier2', revision, archive=vpath)
+
             def repl_guard(revision, *, plain=False):
                 from .repl.verification_state import VERIFY_WITH_REPL
 
@@ -1159,6 +1183,7 @@ class Engine:
                     from .repl.session import repl_revision as _repl_rev
                     revision=_repl_rev(workspace.work)
                     repl_session.commit(feedback)
+                    maybe_compact_repl(revision)
                     phase=min(run.get('implementation_stage',0),max(0,len(project['benchmark_stages'])-1))
                     repl_session.enter_phase(phase,revision,router.limit-router.calls)
                 run['step'] = step
@@ -1255,6 +1280,7 @@ class Engine:
                             router._json_trace('executed_tool', call=router.calls, tool=answer['_repl_tool'],
                                                verification=bool(repl_session.verification.digest))
                         repl_session.commit(feedback,repl=True)
+                        maybe_compact_repl(revision)
                         run['feedback']=feedback
                         save()
                         if not host_completed:
@@ -1353,6 +1379,7 @@ class Engine:
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', current_rev, reason='extra_reads_exceeded')
                         repl_session.commit_batch(ordered_results)
+                        maybe_compact_repl(current_rev)
                         feedback = '\n'.join(text for _, text in ordered_results)
                         run['feedback'] = feedback
                         save()
@@ -1370,6 +1397,7 @@ class Engine:
                     feedback = MODEL_BLOCKER_HOOK
                     repl_completion_event('model_blocker_bounced', revision, message=feedback)
                     repl_session.commit(feedback)
+                    maybe_compact_repl(revision)
                     run['feedback'] = feedback
                     deferred_steps += 1
                     save()

@@ -15,14 +15,24 @@ from pathlib import Path
 from typing import Any
 
 from .blob_store import BlobStore
-from .compaction import DEFAULT_K, DEFAULT_KEEP_RECENT, DEFAULT_T_HIGH, compact_tier1, should_compact_tier1
+from .compaction import (
+    DEFAULT_K,
+    DEFAULT_KEEP_RECENT,
+    DEFAULT_T_HIGH,
+    DEFAULT_TIER2_THRESHOLD,
+    apply_tier2_handoff,
+    build_tier2_handoff_request,
+    compact_tier1,
+    should_compact_tier1,
+    should_compact_tier2,
+)
 from .container import LazyReplProxy, ReplContainer
 from .fast_gate import check_syntax
 from .hooks import CompletionLoop, Progress
 from .host_checks import ruff_check
 from .host_rpc import HostRpcServer
 from .ingress import admit
-from .pytest_digest import FailureGroup, TestDigest
+from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log
 from .repo_index import RepoGraph, build_repo_ast_index
 from .skills import SAFE_STEM, Skills
 from .test_tools import TestTools
@@ -324,6 +334,7 @@ class Session:
         self.workspace_seq: int = 0
         self.edit_failure_counts: dict[str, int] = {}
         self.current_epoch: int = 0
+        self.line_style: str = "plain"
         self.served = ServedFileRegistry()
         self._served_lock = threading.Lock()
         self.obs_archive_dir = self.container.artifacts / "obs_archive"
@@ -379,6 +390,7 @@ class Session:
                     turn=1,
                     epoch=self.current_epoch,
                     workspace_rev=revision,
+                    line_style=getattr(self, "line_style", "plain"),
                 )
             except ValueError:
                 continue
@@ -402,7 +414,8 @@ class Session:
 
     def run_lite_host_pytest(self, revision: str, targets: list[str] | None = None) -> tuple[TestDigest, str]:
         """Run lightweight targeted or full pytest in the trusted host environment."""
-        tools = TestTools(self.workspace, self.container.artifacts, self.blobs)
+        obs_dir = getattr(self, "obs_archive_dir", None)
+        tools = TestTools(self.workspace, self.container.artifacts, self.blobs, obs_archive_dir=obs_dir)
         tools.revision = revision
         tools.turn_id = f"lite-{self.progress.turns_used}"
         digest = tools.run(targets=targets, maxfail=5, timeout=30)
@@ -415,7 +428,7 @@ class Session:
                 raw_log = "\n".join(str(r.get("line_text") or r.get("text") or "") for r in rows)
             except Exception:
                 raw_log = ""
-        return digest, raw_log
+        return digest, (digest.filtered_log or raw_log)
 
     def enter_phase(self, phase: int, revision: str, remaining_calls: int | None = None) -> None:
         if phase == self.phase:
@@ -476,6 +489,7 @@ class Session:
                         epoch=getattr(self, "current_epoch", 0),
                         workspace_rev=revision,
                         obs_archive_dir=getattr(self, "obs_archive_dir", None),
+                        line_style=getattr(self, "line_style", "plain"),
                         symbol_queries=args.get("symbol_queries"),
                         grep_pattern=args.get("grep_pattern"),
                         repo_graph=getattr(self, "repo_graph", None),
@@ -492,7 +506,18 @@ class Session:
                 and _behavioral_contract_check(code)):
             self.behavioral_smoke_revision = revision
         digests = result.pop("test_digests", [])
+        obs_dir = getattr(self, "obs_archive_dir", None)
         for row in digests:
+            if not row.get("filtered_log") and row.get("full_log_blob_id") and getattr(self, "blobs", None) is not None:
+                try:
+                    raw_blob = self.blobs.slice(row["full_log_blob_id"], 1, 1_000_000)
+                    row["filtered_log"] = filter_pytest_log(
+                        raw_blob,
+                        obs_archive_dir=obs_dir,
+                        turn_id=f"phase-{self.phase}-turn-{self.progress.turns_used}",
+                    )
+                except Exception:
+                    pass
             data = dict(row)
             groups = [FailureGroup(**group) for group in data.pop("failure_groups")]
             digest = TestDigest(**data, failure_groups=groups)
@@ -659,15 +684,42 @@ class Session:
         exclude_mask: set[int] | None = None,
     ) -> dict[str, Any] | None:
         """Run Tier-1 epochal compaction when token pressure and cadence criteria hold."""
+        obs_dir = getattr(self, "obs_archive_dir", None)
+        if obs_dir is None or not getattr(self.history, "has_entries", False):
+            return None
         turns_since = max(0, self.progress.turns_used - self.history.last_compaction_turn)
         if not should_compact_tier1(prompt_tokens, turns_since, t_high=t_high, k=k):
             return None
         report = compact_tier1(
             self.history,
-            self.obs_archive_dir,
+            obs_dir,
             current_turn=self.progress.turns_used,
             keep_recent=keep_recent,
             exclude_mask=exclude_mask,
         )
         self.current_epoch = self.history.compact_epoch
         return report
+
+    def maybe_tier2_handoff(
+        self,
+        prompt_tokens: int,
+        summarize_fn: Any,
+        *,
+        threshold: int = DEFAULT_TIER2_THRESHOLD,
+    ) -> str | None:
+        """Run Tier-2 same-prefix structured handoff when still over threshold."""
+        obs_dir = getattr(self, "obs_archive_dir", None)
+        if obs_dir is None or not getattr(self.history, "has_entries", False):
+            return None
+        if not should_compact_tier2(prompt_tokens, threshold=threshold):
+            return None
+        fork_messages = build_tier2_handoff_request(self.history)
+        handoff_json = summarize_fn(fork_messages)
+        vpath = apply_tier2_handoff(
+            self.history,
+            obs_dir,
+            handoff_json,
+            current_turn=self.progress.turns_used,
+        )
+        self.current_epoch = self.history.compact_epoch
+        return vpath

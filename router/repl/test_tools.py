@@ -14,14 +14,16 @@ from uuid import uuid4
 from xml.etree.ElementTree import ParseError
 
 from .blob_store import BlobStore
-from .pytest_digest import TestDigest, parse_junit
+from .pytest_digest import TestDigest, filter_pytest_log, parse_junit
 
 
 class TestTools:
-    def __init__(self, workspace: Path, run_dir: Path, blobs: BlobStore):
+    def __init__(self, workspace: Path, run_dir: Path, blobs: BlobStore,
+                 obs_archive_dir: Path | None = None):
         self.workspace = workspace.resolve()
         self.run_dir = run_dir
         self.blobs = blobs
+        self.obs_archive_dir = obs_archive_dir
         self.revision = ""
         self.turn_id = ""
         self.completed: list[TestDigest] = []
@@ -140,6 +142,11 @@ class TestTools:
             xml.unlink(missing_ok=True)
         if status not in (0, 1, 5) or (status == 1 and not (digest.failed or digest.errors)):
             digest.errors = max(1, digest.errors)
+        digest.filtered_log = filter_pytest_log(
+            log,
+            obs_archive_dir=self.obs_archive_dir,
+            turn_id=turn,
+        )
         return digest
 
     def run(self, targets: list[str] | None = None, k: str | None = None,

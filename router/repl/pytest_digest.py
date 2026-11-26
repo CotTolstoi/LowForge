@@ -33,6 +33,7 @@ class TestDigest:
     failure_groups: list[FailureGroup] = field(default_factory=list)
     full_log_blob_id: str = ""
     passed_nodeids: list[str] = field(default_factory=list)
+    filtered_log: str = ""
 
 
 def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
