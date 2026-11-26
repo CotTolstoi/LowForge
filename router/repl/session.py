@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass, field
 import difflib
 import re
 import os
@@ -142,6 +143,113 @@ def _behavioral_contract_check(code: str) -> bool:
     return False
 
 
+@dataclass
+class ServedEntry:
+    sha256: str
+    workspace_rev: str
+    loaded_turn: int
+    line_ranges: list[tuple[int, int]] = field(default_factory=list)
+    compact_epoch: int = 0
+    text: str = ""
+    total_lines: int = 0
+
+
+class ServedFileRegistry:
+    """Track file versions and line ranges currently present in active ToolHistory."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, ServedEntry] = {}
+
+    def lookup(self, path: str) -> ServedEntry | None:
+        return self._entries.get(path)
+
+    def register(
+        self,
+        path: str,
+        sha256: str,
+        workspace_rev: str,
+        turn: int,
+        line_ranges: list[tuple[int, int]],
+        epoch: int,
+        text: str,
+    ) -> None:
+        total_lines = len(text.splitlines())
+        existing = self._entries.get(path)
+        merged_ranges = list(line_ranges)
+        if existing and existing.sha256 == sha256 and existing.compact_epoch == epoch:
+            merged_ranges = self._merge_ranges([*existing.line_ranges, *line_ranges])
+        else:
+            merged_ranges = self._merge_ranges(line_ranges)
+        self._entries[path] = ServedEntry(
+            sha256=sha256,
+            workspace_rev=workspace_rev,
+            loaded_turn=turn,
+            line_ranges=merged_ranges,
+            compact_epoch=epoch,
+            text=text,
+            total_lines=total_lines,
+        )
+
+    def register_window(
+        self,
+        path: str,
+        sha256: str,
+        workspace_rev: str,
+        turn: int,
+        line_ranges: list[tuple[int, int]],
+        epoch: int,
+        text: str,
+    ) -> None:
+        # Window registration replaces prior ranges when sha changed so partial diffs
+        # or error windows never falsely claim the full file is in context.
+        total_lines = len(text.splitlines())
+        self._entries[path] = ServedEntry(
+            sha256=sha256,
+            workspace_rev=workspace_rev,
+            loaded_turn=turn,
+            line_ranges=self._merge_ranges(line_ranges),
+            compact_epoch=epoch,
+            text=text,
+            total_lines=total_lines,
+        )
+
+    def covers(self, path: str, start: int, end: int) -> bool:
+        entry = self._entries.get(path)
+        if entry is None:
+            return False
+        if end < start:
+            return True
+        for lo, hi in entry.line_ranges:
+            if lo <= start and end <= hi:
+                return True
+        return False
+
+    def covers_full(self, path: str) -> bool:
+        entry = self._entries.get(path)
+        if entry is None:
+            return False
+        if entry.total_lines == 0:
+            return bool(entry.line_ranges)
+        return self.covers(path, 1, entry.total_lines)
+
+    def invalidate(self, path: str) -> None:
+        self._entries.pop(path, None)
+
+    @staticmethod
+    def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        clean = sorted((int(a), int(b)) for a, b in ranges if a <= b)
+        if not clean:
+            return []
+        merged: list[tuple[int, int]] = [clean[0]]
+        for lo, hi in clean[1:]:
+            prev_lo, prev_hi = merged[-1]
+            if lo <= prev_hi + 1:
+                merged[-1] = (prev_lo, max(prev_hi, hi))
+            else:
+                merged.append((lo, hi))
+        return merged
+
+
 class Session:
     def __init__(self, workspace: Path, run_dir: Path, image: str, skills: Path | None,
                  mcp_servers: list[dict[str, Any]], lsp_servers: dict[str, Any],
@@ -188,6 +296,9 @@ class Session:
         self.behavioral_smoke_revision: str | None = None
         self.workspace_seq: int = 0
         self.edit_failure_counts: dict[str, int] = {}
+        self.current_epoch: int = 0
+        self.served = ServedFileRegistry()
+        self.obs_archive_dir = self.container.artifacts / "obs_archive"
         self.phase_start_python = _snapshot_python_sources(self.workspace)
         self.completion_loop = CompletionLoop()
         self.phase: int | None = None
@@ -240,8 +351,21 @@ class Session:
         if answer["_repl_tool"] == "read_files":
             from .source_reader import read_files
 
+            progress = getattr(self, "progress", None)
+            turn = progress.turns_used if progress is not None else 0
             try:
-                return read_files(self.workspace, **args)
+                return read_files(
+                    self.workspace,
+                    paths=args["paths"],
+                    start_line=args.get("start_line"),
+                    end_line=args.get("end_line"),
+                    registry=getattr(self, "served", None),
+                    force=bool(args.get("force", False)),
+                    turn=turn,
+                    epoch=getattr(self, "current_epoch", 0),
+                    workspace_rev=revision,
+                    obs_archive_dir=getattr(self, "obs_archive_dir", None),
+                )
             except ValueError as error:
                 return "read_files rejected: " + str(error)
         if answer["_repl_tool"] == "py_repl":

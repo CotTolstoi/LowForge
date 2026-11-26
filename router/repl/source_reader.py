@@ -1,34 +1,169 @@
-"""Host-side source reads with an explicit response budget."""
-from ..workspace import safe
+"""Host-side source reads with dedup registry, diff mode, and safe obs_archive access."""
+from __future__ import annotations
+
+import difflib
+import hashlib
+import re
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from ..workspace import linked, safe
 
 READ_BUDGET = 32_000
+_SAFE_ARCHIVE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
-def read_files(root, paths, start_line=None, end_line=None):
-    resolved = [(name, safe(root, name)) for name in dict.fromkeys(paths)]
-    sections, omitted = [], []
+def _line_hash(line: str) -> str:
+    return hashlib.blake2s(line.rstrip().encode("utf-8"), digest_size=1).hexdigest()
+
+
+def _format_lines(lines: list[str], start: int, end: int, line_style: str = "plain") -> list[str]:
+    if line_style == "hash":
+        return [f"{n}:{_line_hash(lines[n - 1])}|{lines[n - 1]}\n" for n in range(start, end + 1)]
+    return [f"{n}|{lines[n - 1]}\n" for n in range(start, end + 1)]
+
+
+def _resolve_obs_archive(obs_archive_dir: Path | None, name: str) -> Path:
+    if obs_archive_dir is None:
+        raise ValueError("Observation archive directory is not configured")
+    if not isinstance(name, str) or "\\" in name or ":" in name or any(ord(c) < 32 for c in name):
+        raise ValueError("Invalid observation archive path")
+    posix = PurePosixPath(name)
+    if posix.is_absolute() or len(posix.parts) != 3 or posix.parts[:2] != (".lowforge", "obs_archive"):
+        raise ValueError("Observation archive path must match .lowforge/obs_archive/<file>")
+    filename = posix.parts[2]
+    if filename in ("", ".", "..") or not _SAFE_ARCHIVE_NAME.fullmatch(filename):
+        raise ValueError("Unsafe observation archive filename")
+    base = Path(obs_archive_dir).resolve()
+    if linked(base):
+        raise ValueError("Observation archive directory cannot be a symlink or junction")
+    candidate = base / filename
+    if linked(candidate):
+        raise ValueError("Observation archive entry cannot be a symlink or junction")
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(base):
+        raise ValueError("Observation archive path escaped archive directory")
+    return resolved
+
+
+def _is_virtual_obs_archive(name: str) -> bool:
+    norm = name.replace("\\", "/")
+    return norm == ".lowforge/obs_archive" or norm.startswith(".lowforge/obs_archive/")
+
+
+def _changed_line_ratio(old_text: str, new_text: str) -> float:
+    old_lines = old_text.splitlines()
+    new_lines = new_text.splitlines()
+    total = max(1, len(old_lines), len(new_lines))
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
+    unchanged = sum(size for _, _, size in matcher.get_matching_blocks())
+    return (total - unchanged) / total
+
+
+def read_files(
+    root: Path,
+    paths: list[str],
+    start_line: int | None = None,
+    end_line: int | None = None,
+    *,
+    registry: Any = None,
+    force: bool = False,
+    turn: int = 0,
+    epoch: int = 0,
+    workspace_rev: str = "",
+    line_style: str = "plain",
+    obs_archive_dir: Path | None = None,
+) -> str:
+    unique_paths = list(dict.fromkeys(paths))
+    resolved: list[tuple[str, Path, bool]] = []
+    for name in unique_paths:
+        if _is_virtual_obs_archive(name):
+            resolved.append((name, _resolve_obs_archive(obs_archive_dir, name), True))
+        else:
+            resolved.append((name, safe(root, name), False))
+
+    sections: list[str] = []
+    omitted: list[str] = []
     continuation = ""
-    for name, path in resolved:
+    reserve = len(repr(unique_paths)) + 512
+
+    for name, path, is_archive in resolved:
         try:
             if not path.is_file():
                 raise ValueError("Expected a regular file")
-            lines = path.read_text(encoding="utf-8").splitlines()
+            raw_text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
             raise ValueError(f"Cannot read {name}: {type(error).__name__}") from error
+
+        lines = raw_text.splitlines()
+        sha256 = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+        sha8 = sha256[:8]
         start = start_line or 1
         end = min(end_line or len(lines), len(lines))
-        header = f"--- {name} ---\n"
-        numbered = [f"{n}: {lines[n-1]}\n" for n in range(start, end + 1)]
+        available = READ_BUDGET - sum(map(len, sections)) - reserve
+
+        # Check ServedFileRegistry deduplication for workspace source files.
+        if not is_archive and registry is not None and not force:
+            entry = registry.lookup(name)
+            if entry is not None and entry.compact_epoch == epoch:
+                if entry.sha256 == sha256 and registry.covers(name, start, end):
+                    stub = (
+                        f"[UNCHANGED_IN_CONTEXT: {name}@rev={sha8}, "
+                        f"loaded at turn {entry.loaded_turn}; pass force=true if needed]\n"
+                    )
+                    if len(stub) <= available:
+                        sections.append(stub)
+                    else:
+                        omitted.append(name)
+                    continue
+                if (
+                    entry.sha256 != sha256
+                    and start_line is None
+                    and end_line is None
+                    and registry.covers_full(name)
+                    and _changed_line_ratio(entry.text, raw_text) < 0.35
+                ):
+                    diff_body = "\n".join(
+                        difflib.unified_diff(
+                            entry.text.splitlines(),
+                            lines,
+                            fromfile=f"a/{name}@turn{entry.loaded_turn}",
+                            tofile=f"b/{name}@rev:{sha8}",
+                            n=3,
+                            lineterm="",
+                        )
+                    )
+                    diff_section = (
+                        f"--- {name} rev:{sha8} (diff vs turn {entry.loaded_turn}) ---\n"
+                        + (diff_body + "\n" if diff_body else "")
+                    )
+                    if len(diff_section) <= available:
+                        sections.append(diff_section)
+                        registry.register(
+                            name,
+                            sha256,
+                            workspace_rev,
+                            turn,
+                            [(1, len(lines))],
+                            epoch,
+                            raw_text,
+                        )
+                        continue
+
+        header = f"--- {name} rev:{sha8} ---\n"
+        numbered = _format_lines(lines, start, end, line_style=line_style)
         section = header + "".join(numbered)
-        # Reserve room for the omission list and an oversized-file continuation.
-        available = READ_BUDGET - sum(map(len, sections)) - (
-            len(repr(list(dict.fromkeys(paths)))) + 512)
+
         if len(section) <= available:
             sections.append(section)
+            if not is_archive and registry is not None:
+                rng = [(start, end)] if end >= start else [(1, 0)]
+                registry.register(name, sha256, workspace_rev, turn, rng, epoch, raw_text)
         elif sections:
             omitted.append(name)
         else:
             section = header
+            served_end = start - 1
             for n, line in enumerate(numbered, start):
                 if len(section) + len(line) > available:
                     if n == start:
@@ -36,6 +171,10 @@ def read_files(root, paths, start_line=None, end_line=None):
                     continuation = f"\nremaining_lines: {name}, start_line={n}, end_line={end}. Call read_files again.\n"
                     break
                 section += line
+                served_end = n
             sections.append(section)
+            if not is_archive and registry is not None and served_end >= start:
+                registry.register(name, sha256, workspace_rev, turn, [(start, served_end)], epoch, raw_text)
+
     note = f"\nomitted_due_to_budget: {omitted!r}. Call read_files again for these paths.\n" if omitted else ""
     return "".join(sections) + continuation + note

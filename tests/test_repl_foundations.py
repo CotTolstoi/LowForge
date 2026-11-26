@@ -538,7 +538,7 @@ def test_read_files_bypasses_repl_and_preserves_complete_sources(tmp_path):
     answer = {"_repl_tool": "read_files", "_repl_args": {"paths": ["a.py", "b.py", "c.py"]}}
     output = session.action(answer, "revision")
     assert 30_000 < len(output) <= 32_000
-    assert output.count("2: last = 1") == 3
+    assert output.count("2|last = 1") == 3
     (tmp_path / "d.py").write_text("# " + "y" * 2200)
     answer["_repl_args"]["paths"].append("d.py")
     output = session.action(answer, "revision")
@@ -555,9 +555,9 @@ def test_read_files_reports_exact_continuation(tmp_path):
     (tmp_path / "large.py").write_text(("a" * 999 + "\n") * 40)
     output = read_files(tmp_path, ["large.py"])
     assert len(output) <= 32_000
-    assert "31: " in output and "32: " not in output
+    assert "31|" in output and "32|" not in output
     assert "start_line=32, end_line=40" in output
-    assert "40: " in read_files(tmp_path, ["large.py"], 32, 40)
+    assert "40|" in read_files(tmp_path, ["large.py"], 32, 40)
 
 
 @pytest.mark.parametrize("code,reading", [

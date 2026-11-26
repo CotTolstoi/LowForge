@@ -116,11 +116,13 @@ def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "read_files":
         paths = args.get("paths")
         start, end = args.get("start_line"), args.get("end_line")
-        if (set(args) <= {"paths", "start_line", "end_line"} and isinstance(paths, list)
+        force = args.get("force", False)
+        if (set(args) <= {"paths", "start_line", "end_line", "force"} and isinstance(paths, list)
                 and 1 <= len(paths) <= 12 and all(isinstance(p, str) and 1 <= len(p) <= 240 for p in paths)
                 and all(v is None or type(v) is int and 1 <= v <= 2147483647 for v in (start, end))
-                and (start is None or end is None or start <= end)):
-            return args
+                and (start is None or end is None or start <= end)
+                and type(force) is bool):
+            return {"force": force, **args}
     if name == "py_repl":
         allowed = {"code", "timeout_sec", "background"}
         result = {"timeout_sec": 30, "background": False, **args}
