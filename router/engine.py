@@ -132,7 +132,7 @@ Continue implementing and verifying until all requirements are complete.
   Only use write for complete files. For large writes append at exact UTF-8 byte offsets.
 - Read related modules together using the active transport's source-reading instructions.
   Use lf.blobs to retrieve targeted lines from offloaded py_repl output.
-- Submit 3–8 independent file edits in one submit_actions batch when applicable (maximum 12 actions).
+- Submit 3–4 independent file edits in one submit_actions batch when applicable (maximum 12 actions).
   Keep coupled changes together so interfaces are updated in the same batch.
 - For pytest, always call print(lf.test.run()). Never call pytest.main(...) or run pytest through subprocess;
   those do not record host verification.
@@ -147,7 +147,7 @@ Continue implementing and verifying until all requirements are complete.
 
 1. Use the host repository AST outline in the initial context to choose relevant modules and signatures.
 2. Batch related source reads. Use py_repl for targeted searches and checks.
-3. Batch independent edits across 3–8 files per submit_actions call, up to 12 actions. Fix Auto Fast Gate errors.
+3. Batch independent edits across 3–4 files per submit_actions call, up to 12 actions. Fix Auto Fast Gate errors.
 4. Run print(lf.test.run()) after edits. Passing existing tests confirms only that
    those tests found no regression; it does NOT prove the user's request is complete.
    Before finishing, audit EVERY requested feature, phase, signature, return shape,
@@ -1341,63 +1341,106 @@ class Engine:
                         if repl_session and any(action.get('type') in ('read','search','symbols','lsp','mcp')
                                                 for action in actions):
                             raise ValueError('Use py_repl for inspection, LSP and MCP. Action batches are for edits.')
-                        verification.guard_actions(actions)
-                        checkpoint_created=workspace.capture_step(actions,step)
-                        run['rollback_available']=bool(checkpoint_created or run.get('rollback_available'))
-                        tool_started=time.monotonic()
-                        try:
-                            reads, changed = workspace.apply(actions)
-                            if repl_session and hasattr(router,'_json_trace'):
-                                router._json_trace('applied_patch', call=router.calls, changed=changed)
-                            if repl_session and changed:
+                        if repl_session:
+                            from .repl.edit_apply import apply_batch, render_envelope
+                            safe_actions=[]
+                            for act in actions:
+                                try:
+                                    if isinstance(act, dict) and isinstance(act.get('path'), str):
+                                        safe(workspace.work, act['path'])
+                                        safe_actions.append(act)
+                                except ValueError:
+                                    pass
+                            checkpoint_created=workspace.capture_step(safe_actions, step) if safe_actions else False
+                            run['rollback_available']=bool(checkpoint_created or run.get('rollback_available'))
+                            tool_started=time.monotonic()
+                            batch=apply_batch(
+                                workspace, actions,
+                                guard=verification.guard_actions,
+                                registry=getattr(repl_session, 'served', None),
+                                failure_counts=getattr(repl_session, 'edit_failure_counts', None),
+                                workspace_seq=getattr(repl_session, 'workspace_seq', 0),
+                                workspace_rev=revision,
+                                turn=repl_session.progress.turns_used,
+                                epoch=getattr(repl_session, 'current_epoch', 0),
+                            )
+                            repl_session.workspace_seq=batch.workspace_seq
+                            changed=batch.committed
+                            reads={}
+                            if hasattr(router,'_json_trace'):
+                                router._json_trace('applied_patch', call=router.calls, changed=changed, failed=batch.failed)
+                            if changed:
                                 repl_completion_event('patch_applied',fingerprint(files(workspace.work)),changed=changed)
-                        except Exception as error:
+                            for name in changed:
+                                observations.pop(name, None)
+                                observations[name] = workspace.text(name) if (workspace.work / name).is_file() else '[DELETED]'
+                            feedback=render_envelope(batch)
+                            result_chars=len(feedback)
                             run.setdefault('tool_metrics',[]).append({
-                                'name':'workspace.apply','step':step,'status':'error',
-                                'actions':getattr(workspace,'last_action_metrics',[]),
-                                'execution_mode':'sequential','seconds':round(time.monotonic()-tool_started,4),
-                                'error_type':type(error).__name__,
+                                'name':'apply_batch','step':step,
+                                'status':'ok' if not batch.failed else 'partial' if changed else 'error',
+                                'actions':len(actions),'committed':len(changed),'failed':len(batch.failed),
+                                'execution_mode':'sequential',
+                                'seconds':round(time.monotonic()-tool_started,4),
+                                'result_chars':result_chars,
+                                'estimated_result_tokens':(result_chars+3)//4,
                             })
                             run['tool_metrics']=run['tool_metrics'][-200:]
-                            raise
-                        # Preserve the model's first requested read as the most
-                        # recent observation when a batch exceeds the budget.
-                        latest_read_batch[:] = list(reads) + [name for name in changed if name not in reads]
-                        latest_read_ranges = {name: content for name, content in reads.items()
-                                              if content.startswith('[LINES ') and name not in changed}
-                        for name, content in reversed(list(reads.items())):
-                            content = merge_observation_ranges(observations.get(name), content)
-                            is_fresh = observations.get(name)!=content
-                            if not is_fresh and visible_observations.get(name)!=content:
-                                unseen_key=fingerprint({'name':name,'content':content})
-                                if unseen_key not in unseen_read_granted:
-                                    unseen_read_granted.add(unseen_key)
-                                    is_fresh=True
-                            fresh_reads=fresh_reads or is_fresh
-                            observations.pop(name, None)
-                            observations[name] = content
-                        for name in changed:
-                            observations.pop(name, None)
-                            observations[name] = workspace.text(name) if (workspace.work / name).is_file() else '[DELETED]'
-                        result_text=''.join(str(value) for value in reads.values())
-                        result_chars=len(result_text)+sum(len(str(observations.get(name,'') or '')) for name in changed)
-                        run.setdefault('tool_metrics',[]).append({
-                            'name':'workspace.apply','step':step,
-                            'status':'ok','actions':workspace.last_action_metrics,
-                            'execution_mode':'sequential',
-                            'seconds':round(time.monotonic()-tool_started,4),
-                            'result_chars':result_chars,
-                            'estimated_result_tokens':(result_chars+3)//4,
-                        })
-                        run['tool_metrics']=run['tool_metrics'][-200:]
-                        feedback = 'Actions completed. Changed: ' + ', '.join(changed) + '. Reads are in observations.'
-                        if repl_session:
                             if changed:
-                                repl_session.after_patch(changed,fingerprint(files(workspace.work)))
-                            if reads:
-                                repl_session.batch_reads=compact_json(reads)
-                        log('Файли: ' + ', '.join(list(reads) + changed))
-                        log('Дії: ' + ', '.join(a['type'] + ' ' + str(a.get('path',a.get('query',''))) for a in actions))
+                                batch_report={'checked':[p for p in changed if p.endswith('.py')],
+                                              'errors':[],'ok':True,'ruff':batch.ruff_report}
+                                repl_session.after_patch(changed,fingerprint(files(workspace.work)),batch_report=batch_report)
+                            log('Файли: ' + ', '.join(changed or batch.failed))
+                            log('Дії: ' + ', '.join(a['type'] + ' ' + str(a.get('path',a.get('query',''))) for a in actions))
+                        else:
+                            verification.guard_actions(actions)
+                            checkpoint_created=workspace.capture_step(actions,step)
+                            run['rollback_available']=bool(checkpoint_created or run.get('rollback_available'))
+                            tool_started=time.monotonic()
+                            try:
+                                reads, changed = workspace.apply(actions)
+                            except Exception as error:
+                                run.setdefault('tool_metrics',[]).append({
+                                    'name':'workspace.apply','step':step,'status':'error',
+                                    'actions':getattr(workspace,'last_action_metrics',[]),
+                                    'execution_mode':'sequential','seconds':round(time.monotonic()-tool_started,4),
+                                    'error_type':type(error).__name__,
+                                })
+                                run['tool_metrics']=run['tool_metrics'][-200:]
+                                raise
+                            # Preserve the model's first requested read as the most
+                            # recent observation when a batch exceeds the budget.
+                            latest_read_batch[:] = list(reads) + [name for name in changed if name not in reads]
+                            latest_read_ranges = {name: content for name, content in reads.items()
+                                                  if content.startswith('[LINES ') and name not in changed}
+                            for name, content in reversed(list(reads.items())):
+                                content = merge_observation_ranges(observations.get(name), content)
+                                is_fresh = observations.get(name)!=content
+                                if not is_fresh and visible_observations.get(name)!=content:
+                                    unseen_key=fingerprint({'name':name,'content':content})
+                                    if unseen_key not in unseen_read_granted:
+                                        unseen_read_granted.add(unseen_key)
+                                        is_fresh=True
+                                fresh_reads=fresh_reads or is_fresh
+                                observations.pop(name, None)
+                                observations[name] = content
+                            for name in changed:
+                                observations.pop(name, None)
+                                observations[name] = workspace.text(name) if (workspace.work / name).is_file() else '[DELETED]'
+                            result_text=''.join(str(value) for value in reads.values())
+                            result_chars=len(result_text)+sum(len(str(observations.get(name,'') or '')) for name in changed)
+                            run.setdefault('tool_metrics',[]).append({
+                                'name':'workspace.apply','step':step,
+                                'status':'ok','actions':workspace.last_action_metrics,
+                                'execution_mode':'sequential',
+                                'seconds':round(time.monotonic()-tool_started,4),
+                                'result_chars':result_chars,
+                                'estimated_result_tokens':(result_chars+3)//4,
+                            })
+                            run['tool_metrics']=run['tool_metrics'][-200:]
+                            feedback = 'Actions completed. Changed: ' + ', '.join(changed) + '. Reads are in observations.'
+                            log('Файли: ' + ', '.join(list(reads) + changed))
+                            log('Дії: ' + ', '.join(a['type'] + ' ' + str(a.get('path',a.get('query',''))) for a in actions))
                     elif (not project.get('fast_path') and
                           not answer.get('finish') and not answer.get('verify')):
                         raise ValueError('Потрібні actions, verify=true або finish=true')

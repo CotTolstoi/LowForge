@@ -378,7 +378,7 @@ def test_repl_prompt_prunes_unused_optional_sdk_docs():
     prompt = code_prompt({}, repl=True, repl_capabilities={})
     assert "lf.lsp:" not in prompt and "lf.mcp:" not in prompt and "lf.skills:" not in prompt
     assert "Batch related source reads" in prompt
-    assert "3–8 files per submit_actions call" in prompt
+    assert "3–4 files per submit_actions call" in prompt
     assert "Never call pytest.main(...) or run pytest through subprocess" in prompt
     assert "lf.lsp:" in code_prompt({}, repl=True, repl_capabilities={"lsp": True})
     assert "lf.mcp:" in code_prompt({}, repl=True, repl_capabilities={"mcp": True})

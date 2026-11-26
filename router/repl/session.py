@@ -186,6 +186,8 @@ class Session:
         self.verification = VerificationState()
         self.low_coverage = LowCoverageGuard()
         self.behavioral_smoke_revision: str | None = None
+        self.workspace_seq: int = 0
+        self.edit_failure_counts: dict[str, int] = {}
         self.phase_start_python = _snapshot_python_sources(self.workspace)
         self.completion_loop = CompletionLoop()
         self.phase: int | None = None

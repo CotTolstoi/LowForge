@@ -29,7 +29,7 @@ def normalize_code(value):
     result=[]
     for index,action in enumerate(value['actions']):
         if not isinstance(action,dict):raise ValueError(f'actions[{index}] must be an object')
-        action=aliases(action,{'action':'type','tool':'type','file':'path','file_path':'path',
+        action=aliases(action,{'op':'type','action':'type','tool':'type','file':'path','file_path':'path',
                               'old_text':'old','oldText':'old','new_text':'new','newText':'new'},f'actions[{index}]')
         kind=action.get('type')
         kind={'read_file':'read','write_file':'write','replace':'edit','delete_file':'delete'}.get(kind,kind)

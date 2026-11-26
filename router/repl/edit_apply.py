@@ -1,0 +1,602 @@
+"""Atomic-per-file, partial-per-batch action application with self-serving diff feedback."""
+from __future__ import annotations
+
+import ast
+import difflib
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from ..workspace import MAX_FILE, Workspace, atomic, safe
+from .host_checks import ruff_check, syntax_check
+
+BATCH_SOFT_LIMIT = 4
+
+PLACEHOLDER_PATTERNS = (
+    re.compile(r"(?im)^\s*#\s*\.\.\.\s*(?:existing|rest\s+of|remaining|unchanged|omitted)\b.*$"),
+    re.compile(r"(?im)^\s*//\s*\.\.\.\s*(?:existing|rest\s+of|remaining|unchanged|omitted)\b.*$"),
+    re.compile(r"(?im)^\s*#\s*\.\.\.\s*$"),
+)
+
+
+@dataclass
+class FileOutcome:
+    path: str
+    status: str  # "ok" | "failed"
+    code: str | None = None
+    retryable: bool = True
+    suggestion: str = ""
+    fresh_window: str = ""
+    diff: str = ""
+    file_rev: str = ""
+    ruff: dict[str, Any] | None = None
+    caused_by: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"path": self.path, "status": self.status}
+        if self.status == "ok":
+            payload["file_rev"] = self.file_rev
+            if self.diff:
+                payload["diff"] = self.diff
+            if self.ruff is not None:
+                payload["ruff"] = self.ruff
+            if self.caused_by:
+                payload["caused_by"] = self.caused_by
+        else:
+            payload["code"] = self.code or "E_INVALID"
+            payload["retryable"] = bool(self.retryable)
+            if self.suggestion:
+                payload["suggestion"] = self.suggestion
+            if self.fresh_window:
+                payload["fresh_window"] = self.fresh_window
+        return payload
+
+
+@dataclass
+class BatchResult:
+    outcomes: list[FileOutcome] = field(default_factory=list)
+    committed: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    workspace_seq: int = 0
+    advisory: str = ""
+    ruff_report: dict[str, Any] | None = None
+
+
+def file_rev(text: str) -> str:
+    """Short 8-hex content revision for optimistic file locking."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def _fresh_window(text: str, center_line: int | None = None, window: int = 20) -> str:
+    lines = text.splitlines()
+    rev = file_rev(text)
+    if not lines:
+        return f"rev:{rev} (empty file)"
+    half = max(7, window // 2)
+    anchor = max(1, min(len(lines), center_line or 1))
+    start = max(1, anchor - half)
+    end = min(len(lines), start + window - 1)
+    if end - start + 1 < min(15, len(lines)):
+        start = max(1, end - 14)
+    numbered = "\n".join(f"{n}|{lines[n - 1]}" for n in range(start, end + 1))
+    return f"rev:{rev} lines {start}-{end}:\n{numbered}"
+
+
+def _compact_diff(path: str, old: str, new: str) -> str:
+    old_lines = old.splitlines()
+    new_lines = new.splitlines()
+    diff_lines = list(
+        difflib.unified_diff(
+            old_lines,
+            new_lines,
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+            n=3,
+            lineterm="",
+        )
+    )
+    if not diff_lines:
+        return ""
+    if len(diff_lines) > 80:
+        diff_lines = [*diff_lines[:75], f"... ({len(diff_lines) - 75} more diff lines omitted)"]
+    return "\n".join(diff_lines)
+
+
+def _diff_line_ranges(old: str, new: str) -> list[tuple[int, int]]:
+    new_lines = new.splitlines()
+    if not new_lines:
+        return []
+    matcher = difflib.SequenceMatcher(None, old.splitlines(), new_lines)
+    ranges: list[tuple[int, int]] = []
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        start = max(1, j1 + 1 - 3)
+        end = min(len(new_lines), max(start, j2 + 3))
+        if ranges and start <= ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
+        else:
+            ranges.append((start, end))
+    return ranges or [(1, min(len(new_lines), 20))]
+
+
+def _has_new_placeholder(new_text: str, old_text: str) -> str | None:
+    for pattern in PLACEHOLDER_PATTERNS:
+        for match in pattern.finditer(new_text):
+            marker = match.group(0).strip()
+            if marker and marker not in old_text:
+                return marker
+    return None
+
+
+def _static_imported_modules(text: str) -> set[str]:
+    """Return dotted module names statically imported via ast.Import / ast.ImportFrom."""
+    modules: set[str] = set()
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return modules
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                modules.add(alias.name)
+                modules.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module)
+            modules.add(node.module.split(".")[0])
+    return modules
+
+
+def _module_candidates(rel_path: str) -> set[str]:
+    p = Path(rel_path)
+    if p.suffix != ".py":
+        return set()
+    parts = list(p.with_suffix("").parts)
+    if parts and parts[0] == "src":
+        parts = parts[1:]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    if not parts:
+        return set()
+    candidates = {".".join(parts), parts[-1]}
+    if len(parts) > 1:
+        candidates.add(".".join(parts[-2:]))
+    return candidates
+
+
+def _is_obs_archive_path(name: str) -> bool:
+    norm = name.replace("\\", "/").lstrip("./")
+    return norm == ".lowforge/obs_archive" or norm.startswith(".lowforge/obs_archive/")
+
+
+def _invalidate_workspace_cache(workspace: Workspace, name: str) -> None:
+    cache = getattr(workspace, "_text_cache", None)
+    if isinstance(cache, dict) and name in cache:
+        removed = cache.pop(name)
+        if hasattr(workspace, "_text_cache_bytes") and len(removed) >= 3:
+            workspace._text_cache_bytes = max(0, workspace._text_cache_bytes - int(removed[2]))
+
+
+def _fail_outcome(
+    *,
+    path: str,
+    code: str,
+    retryable: bool,
+    suggestion: str,
+    current_text: str,
+    center_line: int | None,
+    failure_counts: dict[str, int],
+    was_edit_op: bool,
+    registry: Any = None,
+    workspace_rev: str = "",
+    turn: int = 0,
+    epoch: int = 0,
+) -> FileOutcome:
+    count = failure_counts.get(path, 0) + 1
+    failure_counts[path] = count
+    if retryable and was_edit_op and count >= 2:
+        suggestion = (
+            f"{suggestion} Repeated edit failure ({count}x) on {path}; "
+            'switch to type="write" with the complete file content.'
+        ).strip()
+    window = _fresh_window(current_text, center_line=center_line) if current_text else ""
+    if registry is not None and current_text:
+        lines = current_text.splitlines()
+        half = 10
+        anchor = max(1, min(len(lines), center_line or 1))
+        start = max(1, anchor - half)
+        end = min(len(lines), start + 19)
+        registry.register_window(
+            path,
+            hashlib.sha256(current_text.encode("utf-8")).hexdigest(),
+            workspace_rev,
+            turn,
+            [(start, end)],
+            epoch,
+            current_text,
+        )
+    return FileOutcome(
+        path=path,
+        status="failed",
+        code=code,
+        retryable=retryable,
+        suggestion=suggestion,
+        fresh_window=window,
+    )
+
+
+def apply_batch(
+    workspace: Workspace,
+    actions: list[dict[str, Any]],
+    *,
+    guard: Callable[[list[dict[str, Any]]], Any] | None = None,
+    registry: Any = None,
+    failure_counts: dict[str, int] | None = None,
+    workspace_seq: int = 0,
+    workspace_rev: str = "",
+    turn: int = 0,
+    epoch: int = 0,
+    allow_spec_smoke: bool = False,
+) -> BatchResult:
+    """Apply actions atomically per file; commit valid files even when siblings fail."""
+    counts = failure_counts if failure_counts is not None else {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        path = str(action.get("path") or "")
+        grouped.setdefault(path, []).append(action)
+
+    advisory = ""
+    if len(grouped) > BATCH_SOFT_LIMIT:
+        advisory = (
+            f"Batch touched {len(grouped)} files (soft limit is {BATCH_SOFT_LIMIT}); "
+            "prefer 3-4 files per submit_actions call."
+        )
+
+    outcomes: list[FileOutcome] = []
+    committed: list[str] = []
+    failed: list[str] = []
+    committed_texts: dict[str, str] = {}
+
+    for path, file_actions in grouped.items():
+        if not path or _is_obs_archive_path(path):
+            outcomes.append(
+                FileOutcome(
+                    path=path or "<missing>",
+                    status="failed",
+                    code="E_PROTECTED",
+                    retryable=False,
+                    suggestion="Writes to .lowforge/obs_archive/* or empty paths are forbidden.",
+                )
+            )
+            failed.append(path or "<missing>")
+            continue
+
+        # Validate path & guard per file.
+        try:
+            target = safe(workspace.work, path)
+            if guard is not None:
+                guard(file_actions)
+        except ValueError as err:
+            outcomes.append(
+                FileOutcome(
+                    path=path,
+                    status="failed",
+                    code="E_PROTECTED",
+                    retryable=False,
+                    suggestion=str(err),
+                )
+            )
+            failed.append(path)
+            continue
+
+        old_text = ""
+        existed = target.is_file()
+        if existed:
+            try:
+                old_text = target.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as err:
+                outcomes.append(
+                    FileOutcome(
+                        path=path,
+                        status="failed",
+                        code="E_INVALID",
+                        retryable=False,
+                        suggestion=f"Cannot read existing file: {err}",
+                    )
+                )
+                failed.append(path)
+                continue
+
+        working: str | None = old_text if existed else None
+        file_failed: FileOutcome | None = None
+
+        for act in file_actions:
+            kind = act.get("type")
+            if kind == "write":
+                content = act.get("content")
+                if not isinstance(content, str):
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_INVALID",
+                        retryable=True,
+                        suggestion="write requires a string content field.",
+                        current_text=old_text,
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=False,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                    break
+                marker = _has_new_placeholder(content, old_text)
+                if marker:
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_PLACEHOLDER",
+                        retryable=True,
+                        suggestion=f"Rejected placeholder ellipsis marker ({marker}); provide complete code.",
+                        current_text=old_text,
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=False,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                    break
+                working = content
+            elif kind == "write_chunk":
+                content = act.get("content")
+                offset = act.get("offset_bytes")
+                if not isinstance(content, str) or type(offset) is not int or offset < 0:
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_INVALID",
+                        retryable=True,
+                        suggestion="write_chunk requires string content and non-negative int offset_bytes.",
+                        current_text=old_text,
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=False,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                    break
+                existing_chunk = (working or "") if offset else ""
+                if len(existing_chunk.encode("utf-8")) != offset:
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_STALE_CHECKSUM",
+                        retryable=True,
+                        suggestion=(
+                            f"write_chunk.offset_bytes ({offset}) != current size "
+                            f"({len(existing_chunk.encode('utf-8'))})."
+                        ),
+                        current_text=old_text,
+                        center_line=len(old_text.splitlines()) or 1,
+                        failure_counts=counts,
+                        was_edit_op=False,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                    break
+                working = existing_chunk + content
+            elif kind == "edit":
+                old_snip = act.get("old")
+                new_snip = act.get("new")
+                if working is None:
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_NO_MATCH",
+                        retryable=True,
+                        suggestion=f"Cannot edit non-existent file {path}; use write.",
+                        current_text="",
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=True,
+                    )
+                    break
+                if not isinstance(old_snip, str) or not old_snip or not isinstance(new_snip, str):
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_INVALID",
+                        retryable=True,
+                        suggestion="edit requires non-empty string old and string new.",
+                        current_text=old_text,
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=True,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                    break
+                matches = working.count(old_snip)
+                if matches != 1:
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_NO_MATCH",
+                        retryable=True,
+                        suggestion=(
+                            f"edit.old matched {matches} times in {path}; "
+                            "provide a unique exact old snippet from fresh_window."
+                        ),
+                        current_text=old_text,
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=True,
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                    break
+                working = working.replace(old_snip, new_snip, 1)
+            elif kind == "delete":
+                if working is None:
+                    file_failed = _fail_outcome(
+                        path=path,
+                        code="E_INVALID",
+                        retryable=False,
+                        suggestion=f"File to delete does not exist: {path}",
+                        current_text="",
+                        center_line=1,
+                        failure_counts=counts,
+                        was_edit_op=False,
+                    )
+                    break
+                working = None
+            else:
+                file_failed = _fail_outcome(
+                    path=path,
+                    code="E_INVALID",
+                    retryable=False,
+                    suggestion=f"Unsupported action type: {kind}",
+                    current_text=old_text,
+                    center_line=1,
+                    failure_counts=counts,
+                    was_edit_op=False,
+                )
+                break
+
+        if file_failed is not None:
+            outcomes.append(file_failed)
+            failed.append(path)
+            continue
+
+        if working is not None and len(working.encode("utf-8")) > MAX_FILE:
+            outcomes.append(
+                _fail_outcome(
+                    path=path,
+                    code="E_INVALID",
+                    retryable=False,
+                    suggestion=f"File exceeds MAX_FILE ({MAX_FILE} bytes): {path}",
+                    current_text=old_text,
+                    center_line=1,
+                    failure_counts=counts,
+                    was_edit_op=False,
+                )
+            )
+            failed.append(path)
+            continue
+
+        if working is not None:
+            syn_err = syntax_check(path, working)
+            if syn_err is not None:
+                outcomes.append(
+                    _fail_outcome(
+                        path=path,
+                        code="E_SYNTAX",
+                        retryable=True,
+                        suggestion=(
+                            f"SyntaxError at line {syn_err.get('line')}: {syn_err.get('error')}\n"
+                            f"{syn_err.get('context', '')}"
+                        ),
+                        current_text=old_text,
+                        center_line=syn_err.get("line") or 1,
+                        failure_counts=counts,
+                        was_edit_op=any(a.get("type") in ("edit", "edit_lines") for a in file_actions),
+                        registry=registry,
+                        workspace_rev=workspace_rev,
+                        turn=turn,
+                        epoch=epoch,
+                    )
+                )
+                failed.append(path)
+                continue
+
+        # Atomic disk commit for this file only.
+        if working is None:
+            if target.exists():
+                target.unlink()
+            _invalidate_workspace_cache(workspace, path)
+            counts[path] = 0
+            if registry is not None:
+                registry.invalidate(path)
+            outcomes.append(FileOutcome(path=path, status="ok", diff=f"--- a/{path}\n+++ /dev/null\n", file_rev="deleted"))
+            committed.append(path)
+        else:
+            atomic(target, working.encode("utf-8"))
+            _invalidate_workspace_cache(workspace, path)
+            counts[path] = 0
+            rev = file_rev(working)
+            diff_text = _compact_diff(path, old_text, working)
+            if registry is not None:
+                is_full_write = len(file_actions) == 1 and file_actions[0].get("type") == "write"
+                line_count = max(1, len(working.splitlines()))
+                ranges = [(1, line_count)] if is_full_write else _diff_line_ranges(old_text, working)
+                registry.register_window(
+                    path,
+                    hashlib.sha256(working.encode("utf-8")).hexdigest(),
+                    workspace_rev,
+                    turn,
+                    ranges,
+                    epoch,
+                    working,
+                )
+            outcomes.append(FileOutcome(path=path, status="ok", diff=diff_text, file_rev=rev))
+            committed.append(path)
+            committed_texts[path] = working
+
+    ruff_report: dict[str, Any] | None = None
+    if committed:
+        workspace_seq += 1
+        ruff_report = ruff_check(workspace.work, committed)
+        by_file: dict[str, list[dict[str, Any]]] = {}
+        for diag in ruff_report.get("diagnostics", []):
+            by_file.setdefault(diag.get("path", ""), []).append(diag)
+        for out in outcomes:
+            if out.status == "ok" and out.path.endswith(".py"):
+                file_diags = by_file.get(out.path, [])
+                if ruff_report.get("available"):
+                    out.ruff = {"ok": not file_diags, "diagnostics": file_diags}
+                else:
+                    out.ruff = {"ok": True, "status": "unavailable"}
+
+    if failed and committed_texts:
+        failed_module_map: dict[str, str] = {}
+        for fpath in failed:
+            for mod in _module_candidates(fpath):
+                failed_module_map.setdefault(mod, fpath)
+        for out in outcomes:
+            if out.status == "ok" and out.path in committed_texts:
+                imported = _static_imported_modules(committed_texts[out.path])
+                for mod in imported:
+                    if mod in failed_module_map:
+                        out.caused_by = failed_module_map[mod]
+                        break
+
+    return BatchResult(
+        outcomes=outcomes,
+        committed=committed,
+        failed=failed,
+        workspace_seq=workspace_seq,
+        advisory=advisory,
+        ruff_report=ruff_report,
+    )
+
+
+def render_envelope(result: BatchResult) -> str:
+    """Serialize BatchResult into a compact self-serving JSON envelope."""
+    payload: dict[str, Any] = {
+        "workspace_seq": result.workspace_seq,
+        "committed": result.committed,
+        "failed": result.failed,
+        "files": [item.to_dict() for item in result.outcomes],
+    }
+    if result.advisory:
+        payload["advisory"] = result.advisory
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
