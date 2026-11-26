@@ -536,3 +536,137 @@ class RepoGraph:
 def build_pagerank_repo_map(root: Path, target_tokens: int = 4000) -> str:
     """Build a deterministic, task-independent PageRank repo outline bounded to ~target_tokens."""
     return RepoGraph(root).render_outline(target_tokens=target_tokens)
+
+
+_IMPORT_GRAPH_EXCLUDED = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    "node_modules",
+}
+
+
+class ImportGraph:
+    """AST import graph for transitive affected-test selection (src/-layout aware)."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).resolve()
+        self._mod_to_path: dict[str, str] = {}
+        self._reverse_deps: dict[str, set[str]] = {}
+        self._all_files: set[str] = set()
+        self._build()
+
+    @staticmethod
+    def is_test_path(rel: str) -> bool:
+        norm = rel.replace("\\", "/").lstrip("./")
+        if norm == ".lowforge/spec_smoke_test.py":
+            return True
+        p = Path(norm)
+        name = p.name.lower()
+        parts = {part.lower() for part in p.parts[:-1]}
+        return (
+            name.startswith("test_")
+            or name.endswith("_test.py")
+            or bool(parts & {"test", "tests", "testing", "__tests__"})
+        )
+
+    def _register_module_aliases(self, rel: str) -> None:
+        p = Path(rel)
+        if p.suffix != ".py":
+            return
+        parts = list(p.with_suffix("").parts)
+        if not parts:
+            return
+
+        variants: list[list[str]] = [parts]
+        if parts[0] == "src" and len(parts) > 1:
+            variants.append(parts[1:])
+
+        for seq in variants:
+            self._mod_to_path.setdefault(".".join(seq), rel)
+            if seq[-1] == "__init__" and len(seq) > 1:
+                self._mod_to_path.setdefault(".".join(seq[:-1]), rel)
+
+    def _build(self) -> None:
+        candidates: list[tuple[str, Path]] = []
+        for path in sorted(self.root.rglob("*.py"), key=lambda item: item.relative_to(self.root).as_posix()):
+            rel_path = path.relative_to(self.root)
+            rel = rel_path.as_posix()
+            if path.is_symlink() or not path.is_file():
+                continue
+            if rel != ".lowforge/spec_smoke_test.py" and any(
+                part.lower() in _IMPORT_GRAPH_EXCLUDED or part.startswith(".")
+                for part in rel_path.parts
+            ):
+                continue
+            candidates.append((rel, path))
+            self._all_files.add(rel)
+            self._register_module_aliases(rel)
+
+        for rel, path in candidates:
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=rel)
+            except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
+                continue
+            pkg_parts = list(Path(rel).parent.parts)
+            for node in ast.walk(tree):
+                imported_names: list[str] = []
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        imported_names.append(alias.name)
+                elif isinstance(node, ast.ImportFrom):
+                    if node.level == 0 and node.module:
+                        imported_names.append(node.module)
+                        for alias in node.names:
+                            if alias.name != "*":
+                                imported_names.append(f"{node.module}.{alias.name}")
+                    elif node.level > 0:
+                        trim = node.level - 1
+                        if len(pkg_parts) >= trim:
+                            anchor = pkg_parts[: len(pkg_parts) - trim]
+                            base = [*anchor, *(node.module.split(".") if node.module else [])]
+                            if base:
+                                imported_names.append(".".join(base))
+                                for alias in node.names:
+                                    if alias.name != "*":
+                                        imported_names.append(".".join([*base, alias.name]))
+                for mod_name in imported_names:
+                    cur = mod_name
+                    while cur:
+                        target = self._mod_to_path.get(cur)
+                        if target and target != rel:
+                            self._reverse_deps.setdefault(target, set()).add(rel)
+                            break
+                        if "." not in cur:
+                            break
+                        cur = cur.rsplit(".", 1)[0]
+
+    def dependent_tests(self, modified_paths: list[str]) -> list[str]:
+        """Return sorted test files transitively depending on modified_paths."""
+        queue: list[str] = []
+        visited: set[str] = set()
+        for raw in modified_paths:
+            norm = raw.replace("\\", "/").lstrip("./")
+            if norm and norm not in visited:
+                visited.add(norm)
+                queue.append(norm)
+
+        tests: set[str] = set()
+        idx = 0
+        while idx < len(queue):
+            cur = queue[idx]
+            idx += 1
+            if self.is_test_path(cur) and cur in self._all_files:
+                tests.add(cur)
+            for dep in sorted(self._reverse_deps.get(cur, ())):
+                if dep not in visited:
+                    visited.add(dep)
+                    queue.append(dep)
+        return sorted(tests)

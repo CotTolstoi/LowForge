@@ -15,6 +15,7 @@ from xml.etree.ElementTree import ParseError
 
 from .blob_store import BlobStore
 from .pytest_digest import TestDigest, filter_pytest_log, parse_junit
+from .repo_index import ImportGraph
 
 
 class TestTools:
@@ -111,9 +112,13 @@ class TestTools:
         return int(match[1])
 
     def _run(self, targets: list[str] | None, k: str | None, maxfail: int, timeout: int,
-             revision: str, turn: str, cancelled: Event | None = None) -> TestDigest:
+             revision: str, turn: str, cancelled: Event | None = None,
+             *, scope: str = "all", modified: list[str] | None = None) -> TestDigest:
         if not 1 <= maxfail <= 50 or not 1 <= timeout <= 120:
             raise ValueError("Invalid pytest maxfail or timeout")
+        if scope not in ("all", "affected", "selected"):
+            raise ValueError(f"Unsupported pytest scope: {scope!r}")
+
         paths = []
         for target in targets or []:
             filename, _, _ = target.partition("::")
@@ -121,23 +126,46 @@ class TestTools:
             if not filename or filename.startswith("-") or not resolved.is_relative_to(self.workspace):
                 raise ValueError("pytest target must be a workspace path or node ID")
             paths.append(target)
-        xml = self.run_dir / (f"junit-{uuid4().hex}.xml" if cancelled else "junit.xml")
-        xml.unlink(missing_ok=True)
-        args = ["-q", "--tb=short", "-p", "no:cacheprovider", f"--maxfail={maxfail}", "-o",
-                f"cache_dir={self.run_dir / 'pytest_cache'}", f"--junitxml={xml}"]
-        if k:
-            args.extend(("-k", k))
-        run_targets = list(paths)
-        if not paths and (self.workspace / ".lowforge" / "spec_smoke_test.py").is_file():
-            args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
-            run_targets = [".", ".lowforge/spec_smoke_test.py"]
+
+        if scope == "affected":
+            dep_tests = ImportGraph(self.workspace).dependent_tests(list(modified or [])) if modified else []
+            run_targets = list(dict.fromkeys([*paths, *dep_tests]))
+            if not run_targets:
+                return TestDigest(revision, "affected", 0, 0, 0, 0, 0.0)
+            xml = self.run_dir / (f"junit-{uuid4().hex}.xml" if cancelled else "junit.xml")
+            xml.unlink(missing_ok=True)
+            cache_dir = self.run_dir / "pytest_cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            # --lf requires cacheprovider enabled; cache_dir points to writable run_dir so RO /workspace stays untouched.
+            args = ["--lf", "-x", "--tb=short", "-q", f"--maxfail={maxfail}",
+                    "-o", f"cache_dir={cache_dir}", f"--junitxml={xml}"]
+            if k:
+                args.extend(("-k", k))
+            if ".lowforge/spec_smoke_test.py" in run_targets:
+                args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
+            effective_scope = "affected"
+        else:
+            xml = self.run_dir / (f"junit-{uuid4().hex}.xml" if cancelled else "junit.xml")
+            xml.unlink(missing_ok=True)
+            args = ["-q", "--tb=short", "-p", "no:cacheprovider", f"--maxfail={maxfail}", "-o",
+                    f"cache_dir={self.run_dir / 'pytest_cache'}", f"--junitxml={xml}"]
+            if k:
+                args.extend(("-k", k))
+            run_targets = list(paths)
+            has_spec_smoke = (self.workspace / ".lowforge" / "spec_smoke_test.py").is_file()
+            if not paths and has_spec_smoke:
+                args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
+                run_targets = [".", ".lowforge/spec_smoke_test.py"]
+            elif ".lowforge/spec_smoke_test.py" in run_targets:
+                args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
+            effective_scope = "selected" if paths or k else "all"
+
         status, log, elapsed = self._command([*args, "--", *run_targets], timeout, cancelled=cancelled)
         blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status})
-        scope = "selected" if paths or k else "all"
         try:
-            digest = parse_junit(xml, revision, scope, elapsed, blob, self.workspace)
+            digest = parse_junit(xml, revision, effective_scope, elapsed, blob, self.workspace)
         except (OSError, ParseError):
-            digest = TestDigest(revision, scope, 0, 0, 1, 0, elapsed, full_log_blob_id=blob)
+            digest = TestDigest(revision, effective_scope, 0, 0, 1, 0, elapsed, full_log_blob_id=blob)
         finally:
             xml.unlink(missing_ok=True)
         if status not in (0, 1, 5) or (status == 1 and not (digest.failed or digest.errors)):
@@ -150,8 +178,10 @@ class TestTools:
         return digest
 
     def run(self, targets: list[str] | None = None, k: str | None = None,
-            maxfail: int = 5, timeout: int = 45) -> TestDigest:
-        result = self._run(targets, k, maxfail, timeout, self.revision, self.turn_id)
+            maxfail: int = 5, timeout: int = 45,
+            *, scope: str = "all", modified: list[str] | None = None) -> TestDigest:
+        result = self._run(targets, k, maxfail, timeout, self.revision, self.turn_id,
+                           scope=scope, modified=modified)
         self.completed.append(result)
         return result
 
