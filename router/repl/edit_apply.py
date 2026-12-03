@@ -339,6 +339,7 @@ def apply_batch(
     turn: int = 0,
     epoch: int = 0,
     allow_spec_smoke: bool = False,
+    batch_soft_limit: int = BATCH_SOFT_LIMIT,
 ) -> BatchResult:
     """Apply actions atomically per file; commit valid files even when siblings fail."""
     counts = failure_counts if failure_counts is not None else {}
@@ -350,9 +351,9 @@ def apply_batch(
         grouped.setdefault(path, []).append(action)
 
     advisory = ""
-    if len(grouped) > BATCH_SOFT_LIMIT:
+    if len(grouped) > batch_soft_limit:
         advisory = (
-            f"Batch touched {len(grouped)} files (soft limit is {BATCH_SOFT_LIMIT}); "
+            f"Batch touched {len(grouped)} files (soft limit is {batch_soft_limit}); "
             "prefer 3-4 files per submit_actions call."
         )
 

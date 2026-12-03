@@ -42,6 +42,81 @@ class ExecutionProfile:
     escalated_turn: int | None = None
 
 
+@dataclass(frozen=True)
+class ModelCapabilityProfile:
+    """Declarative cross-model capability profile (preserves fixed 4-tool surface)."""
+
+    name: Literal['small_local_14_32b', 'fast_low_reasoning', 'frontier_reasoning']
+    primary_edit_op: Literal['edit_lines', 'replace']
+    batch_soft_limit: int
+    parallel_tool_calls: bool
+    done_guard_strictness: Literal['mandatory', 'standard', 'soft']
+    audit_policy: Literal['always', 'standard', 'selective']
+    reasoning_escalation: Literal['external', 'configuration_update', 'fixed']
+    t_high: int
+    k: int
+    keep_recent: int
+    line_hashes: bool = False
+
+
+PROFILES: dict[str, ModelCapabilityProfile] = {
+    'small_local_14_32b': ModelCapabilityProfile(
+        name='small_local_14_32b',
+        primary_edit_op='edit_lines',
+        batch_soft_limit=3,
+        parallel_tool_calls=False,
+        done_guard_strictness='mandatory',
+        audit_policy='always',
+        reasoning_escalation='external',
+        t_high=20_000,
+        k=15,
+        keep_recent=6,
+        line_hashes=True,
+    ),
+    'fast_low_reasoning': ModelCapabilityProfile(
+        name='fast_low_reasoning',
+        primary_edit_op='edit_lines',
+        batch_soft_limit=4,
+        parallel_tool_calls=True,
+        done_guard_strictness='mandatory',
+        audit_policy='standard',
+        reasoning_escalation='configuration_update',
+        t_high=95_000,
+        k=15,
+        keep_recent=6,
+        line_hashes=False,
+    ),
+    'frontier_reasoning': ModelCapabilityProfile(
+        name='frontier_reasoning',
+        primary_edit_op='replace',
+        batch_soft_limit=6,
+        parallel_tool_calls=True,
+        done_guard_strictness='soft',
+        audit_policy='selective',
+        reasoning_escalation='fixed',
+        t_high=120_000,
+        k=20,
+        keep_recent=8,
+        line_hashes=False,
+    ),
+}
+
+
+def resolve_capability_profile(model_name: str, explicit: str = '') -> ModelCapabilityProfile:
+    """Resolve a ModelCapabilityProfile from explicit config or model-name heuristic."""
+    chosen = (explicit or '').strip()
+    if chosen:
+        if chosen not in PROFILES:
+            raise ValueError(f'Unknown capability_profile: {chosen!r}')
+        return PROFILES[chosen]
+    lowered = (model_name or '').lower()
+    if any(tok in lowered for tok in ('14b', '30b', '32b', 'qwen2.5-coder', 'qwen3-coder', 'devstral', 'ollama')):
+        return PROFILES['small_local_14_32b']
+    if any(tok in lowered for tok in ('sonnet', 'opus', 'gpt-6.1', 'frontier')):
+        return PROFILES['frontier_reasoning']
+    return PROFILES['fast_low_reasoning']
+
+
 def object_schema(properties, required=()):
     return {'type':'object','properties':properties,'required':list(required),'additionalProperties':False}
 

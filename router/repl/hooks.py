@@ -53,6 +53,8 @@ class Progress:
     repl_turns_since_patch: int = 0
     patches_applied: int = 0
     tests_run_since_patch: int = 0
+    consecutive_identical_failures: int = 0
+    _last_failure_sig: tuple[int, frozenset[str]] | None = None
     _failures: deque[tuple[int, int, frozenset[str]]] = field(default_factory=lambda: deque(maxlen=3))
 
     def turn(self, *, repl: bool = False) -> None:
@@ -68,10 +70,19 @@ class Progress:
         self.tests_run_since_patch += 1
         if not failed and not error_hashes:
             self._failures.clear()
-        elif self._failures and self._failures[-1][0] == self.patches_applied:
-            self._failures[-1] = (self.patches_applied, failed, error_hashes)
+            self.consecutive_identical_failures = 0
+            self._last_failure_sig = None
         else:
-            self._failures.append((self.patches_applied, failed, error_hashes))
+            sig = (failed, error_hashes)
+            if sig == self._last_failure_sig:
+                self.consecutive_identical_failures += 1
+            else:
+                self.consecutive_identical_failures = 1
+                self._last_failure_sig = sig
+            if self._failures and self._failures[-1][0] == self.patches_applied:
+                self._failures[-1] = (self.patches_applied, failed, error_hashes)
+            else:
+                self._failures.append((self.patches_applied, failed, error_hashes))
 
     def notices(self) -> list[str]:
         notices: list[str] = []

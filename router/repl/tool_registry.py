@@ -175,6 +175,9 @@ class ToolHistory:
         self.tool_digest: str | None = None
         self.cache_key: str = str(uuid.uuid4())
         self.parallel_tool_calls: bool | None = None
+        self.capability_profile: str | None = None
+        self.config_update_disabled: bool = False
+        self.reasoning_escalated: bool = False
         self.compact_epoch: int = 0
         self.last_compaction_turn: int = 0
         self.last_epoch_boundary_index: int | None = None
@@ -210,6 +213,33 @@ class ToolHistory:
 
     def retry(self, guidance: str) -> None:
         self._retry = guidance
+
+    def append_configuration_update(self, effort: str = "medium") -> bool:
+        """Append a tail-only GPT-6 configuration_update item without mutating prefix."""
+        if self.config_update_disabled or self.reasoning_escalated or not self._messages:
+            return False
+        self._messages.append({
+            "role": "developer",
+            "type": "configuration_update",
+            "configuration": {"reasoning": {"effort": effort}},
+        })
+        self._meta.append({
+            "turn": self._turn_counter,
+            "tool_name": "configuration_update",
+            "protected": True,
+            "masked": False,
+        })
+        self.reasoning_escalated = True
+        return True
+
+    def strip_last_configuration_update(self) -> bool:
+        """Remove trailing configuration_update item after unsupported-capability rejection."""
+        if self._messages and self._messages[-1].get("type") == "configuration_update":
+            self._messages.pop()
+            if len(self._meta) > len(self._messages):
+                self._meta.pop()
+            return True
+        return False
 
     def commit(self, messages: list[dict[str, Any]], assistant: dict[str, Any],
                result: str | list[tuple[str, str]],
@@ -292,6 +322,66 @@ def render_result(result: dict[str, Any]) -> str:
     return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
 
+def _passive_recover_tool_call(
+    content: str,
+    parse_object: Callable[..., dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Recover an inline tool call (e.g. [TOOL_CALLS] or fenced JSON) when tool_calls == []."""
+    from ..protocol import decode_answer
+
+    stripped = content.strip()
+    if not stripped:
+        return None
+    if stripped.startswith("[TOOL_CALLS]"):
+        stripped = stripped[len("[TOOL_CALLS]"):].strip()
+        if not stripped:
+            return None
+
+    candidate_text = stripped
+    if candidate_text.startswith("[") and candidate_text.endswith("]"):
+        try:
+            arr = json.loads(candidate_text)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(arr, list) and len(arr) == 1 and isinstance(arr[0], dict):
+            obj = arr[0]
+        else:
+            return None
+    else:
+        try:
+            obj = parse_object(candidate_text)
+        except (ValueError, TypeError):
+            return None
+
+    if not isinstance(obj, dict):
+        return None
+    name = obj.get("name") or obj.get("tool")
+    if isinstance(name, str) and name in ("read_files", "py_repl", "py_poll", "submit_actions"):
+        raw_args = obj.get("arguments", obj.get("args"))
+        if isinstance(raw_args, str):
+            try:
+                raw_args = parse_object(raw_args)
+            except (ValueError, TypeError):
+                return None
+        if not isinstance(raw_args, dict):
+            return None
+        if name == "submit_actions":
+            try:
+                return cast(dict[str, Any], decode_answer(json.dumps(raw_args), parse_object))
+            except (ValueError, TypeError):
+                return None
+        try:
+            return {"_repl_tool": name, "_repl_args": validate(name, raw_args)}
+        except ValueError:
+            return None
+    if "actions" in obj and isinstance(obj.get("actions"), list):
+        try:
+            return cast(dict[str, Any], decode_answer(json.dumps(obj), parse_object))
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
 def decode_tool_turn(assistant: dict[str, Any], parse_object: Callable[..., dict[str, Any]],
                      *, native: bool) -> dict[str, Any]:
     from ..protocol import decode_answer
@@ -301,6 +391,9 @@ def decode_tool_turn(assistant: dict[str, Any], parse_object: Callable[..., dict
         if not calls:
             content = assistant.get("content")
             if isinstance(content, str) and content.strip():
+                recovered = _passive_recover_tool_call(content, parse_object)
+                if recovered is not None:
+                    return recovered
                 return {"summary":content.strip(), "actions":[], "finish":True, "_repl_plain":True}
             return {"_repl_empty":True}
         if len(calls) > 1:

@@ -29,7 +29,7 @@ from .compaction import (
 from .container import LazyReplProxy, ReplContainer
 from .fast_gate import check_syntax
 from .hooks import CompletionLoop, Progress
-from .host_checks import ruff_check
+from .host_checks import pyrefly_check, ruff_check
 from .host_rpc import HostRpcServer
 from .ingress import admit
 from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log
@@ -38,7 +38,7 @@ from .skills import SAFE_STEM, Skills
 from .test_tools import TestTools
 from .tool_registry import ToolHistory, render_result
 from ..redaction import redact
-from ..schemas import ExecutionProfile, flag_enabled
+from ..schemas import PROFILES, ExecutionProfile, ModelCapabilityProfile, flag_enabled
 from ..verification import fingerprint
 from ..workspace import SPEC_SMOKE_PATH, files as workspace_files
 from .verification_state import RequirementsMatrix, VerificationState, LowCoverageGuard, validate_spec_smoke_file
@@ -336,7 +336,8 @@ class Session:
                  max_turns: int, exploration_limit: int = 5,
                  active_skills: list[str] | None = None,
                  profile: ExecutionProfile | None = None,
-                 preload_paths: list[str] | None = None):
+                 preload_paths: list[str] | None = None,
+                 capability_profile: ModelCapabilityProfile | None = None):
         if os.name != "posix":
             raise RuntimeError("LowForge REPL requires a Linux host process and a shared Unix socket filesystem")
         if not 1 <= exploration_limit <= 200:
@@ -362,6 +363,7 @@ class Session:
         active_set = set(active_names)
         self.active_skills = [item for item in self.available_skills if item["name"] in active_set]
         self.profile = profile or ExecutionProfile(mode="standard", reason="default")
+        self.capability_profile = capability_profile or PROFILES["fast_low_reasoning"]
         self.lite_preload_paths: list[str] = list(preload_paths or [])
         self.lite_extra_reads: set[str] = set()
         self.lite_edited_lines: int = 0
@@ -380,6 +382,7 @@ class Session:
         self.max_turns = max_turns
         self.exploration_limit = exploration_limit
         self.history = ToolHistory()
+        self.history.capability_profile = self.capability_profile.name
         self.progress = Progress(max_turns, exploration_limit)
         self.verification = VerificationState()
         self.low_coverage = LowCoverageGuard()
@@ -387,7 +390,7 @@ class Session:
         self.workspace_seq: int = 0
         self.edit_failure_counts: dict[str, int] = {}
         self.current_epoch: int = 0
-        self.line_style: str = "plain"
+        self.line_style: str = "hash" if self.capability_profile.line_hashes else "plain"
         self.served = ServedFileRegistry()
         self._served_lock = threading.Lock()
         self.obs_archive_dir = self.container.artifacts / "obs_archive"
@@ -626,6 +629,9 @@ class Session:
         else:
             report = check_syntax(self.workspace, changed)
             report["ruff"] = ruff_check(self.workspace, changed)
+        pyrefly = pyrefly_check(self.workspace, changed)
+        if pyrefly.get("status") != "skipped_untyped":
+            report["pyrefly"] = pyrefly
         if flag_enabled("LOWFORGE_PATCH_LSP"):
             try:
                 report["lsp"] = self.rpc.dispatch("lsp.diagnostics", {"paths": changed}, revision)
@@ -731,27 +737,42 @@ class Session:
         self,
         prompt_tokens: int,
         *,
-        t_high: int = DEFAULT_T_HIGH,
-        k: int = DEFAULT_K,
-        keep_recent: int = DEFAULT_KEEP_RECENT,
+        t_high: int | None = None,
+        k: int | None = None,
+        keep_recent: int | None = None,
         exclude_mask: set[int] | None = None,
     ) -> dict[str, Any] | None:
         """Run Tier-1 epochal compaction when token pressure and cadence criteria hold."""
         obs_dir = getattr(self, "obs_archive_dir", None)
         if obs_dir is None or not getattr(self.history, "has_entries", False):
             return None
+        cap = getattr(self, "capability_profile", None)
+        eff_t_high = t_high if t_high is not None else (cap.t_high if cap is not None else DEFAULT_T_HIGH)
+        eff_k = k if k is not None else (cap.k if cap is not None else DEFAULT_K)
+        eff_keep = keep_recent if keep_recent is not None else (cap.keep_recent if cap is not None else DEFAULT_KEEP_RECENT)
         turns_since = max(0, self.progress.turns_used - self.history.last_compaction_turn)
-        if not should_compact_tier1(prompt_tokens, turns_since, t_high=t_high, k=k):
+        if not should_compact_tier1(prompt_tokens, turns_since, t_high=eff_t_high, k=eff_k):
             return None
         report = compact_tier1(
             self.history,
             obs_dir,
             current_turn=self.progress.turns_used,
-            keep_recent=keep_recent,
+            keep_recent=eff_keep,
             exclude_mask=exclude_mask,
         )
         self.current_epoch = self.history.compact_epoch
         return report
+
+    def maybe_escalate_reasoning(self) -> bool:
+        """Append tail-only configuration_update (low -> medium) after 2 identical test failures."""
+        if not flag_enabled("LOWFORGE_GPT6_CONFIG_UPDATE"):
+            return False
+        cap = getattr(self, "capability_profile", None)
+        if cap is not None and cap.reasoning_escalation != "configuration_update":
+            return False
+        if getattr(self.progress, "consecutive_identical_failures", 0) < 2:
+            return False
+        return self.history.append_configuration_update("medium")
 
     def maybe_tier2_handoff(
         self,

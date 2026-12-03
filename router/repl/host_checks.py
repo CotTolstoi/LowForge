@@ -130,3 +130,65 @@ def ruff_check(root: Path, paths: list[str], timeout: float = 5.0) -> dict[str, 
         "status": "ok",
         "diagnostics": diagnostics,
     }
+
+
+def is_typed_project(root: Path) -> bool:
+    """Return True when root shows explicit type-checking configuration or py.typed markers."""
+    resolved = Path(root).resolve()
+    if (resolved / "py.typed").is_file() or (resolved / "pyrefly.toml").is_file() or (resolved / "mypy.ini").is_file() or (resolved / ".mypy.ini").is_file():
+        return True
+    src = resolved / "src"
+    if src.is_dir():
+        for child in src.iterdir():
+            if child.is_dir() and (child / "py.typed").is_file():
+                return True
+    pyproject = resolved / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            text = pyproject.read_text(encoding="utf-8", errors="replace")
+            if "[tool.pyrefly]" in text or "[tool.mypy]" in text:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def pyrefly_check(root: Path, paths: list[str], timeout: float = 0.3) -> dict[str, Any]:
+    """Optional non-blocking pyrefly basic check (300 ms timeout) on typed Python projects."""
+    resolved_root = Path(root).resolve()
+    py_paths = [rel for rel in paths if rel.endswith(".py") and (resolved_root / rel).is_file()]
+    pyrefly_bin = shutil.which("pyrefly")
+    if not is_typed_project(resolved_root):
+        return {"ok": True, "available": bool(pyrefly_bin), "status": "skipped_untyped", "diagnostics": []}
+    if not py_paths:
+        return {"ok": True, "available": bool(pyrefly_bin), "status": "ok", "diagnostics": []}
+    if not pyrefly_bin:
+        return {"ok": True, "available": False, "status": "unavailable", "diagnostics": []}
+
+    cmd = [pyrefly_bin, "check", "--mode", "basic", "--output-format", "json", *py_paths]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=resolved_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": True, "available": True, "status": "timeout", "diagnostics": []}
+    except OSError:
+        return {"ok": True, "available": True, "status": "error", "diagnostics": []}
+
+    raw_output = (proc.stdout or "").strip()
+    if not raw_output:
+        return {"ok": True, "available": True, "status": "ok" if proc.returncode == 0 else "error", "diagnostics": []}
+    try:
+        parsed = json.loads(raw_output)
+    except json.JSONDecodeError:
+        return {"ok": True, "available": True, "status": "error", "diagnostics": []}
+    errors = parsed.get("errors", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    diags = [item for item in errors if isinstance(item, dict)][:32]
+    return {"ok": not diags, "available": True, "status": "ok", "diagnostics": diags}

@@ -1,4 +1,5 @@
 """Small OpenAI-compatible transport; local servers need no API key."""
+import copy
 import json
 import math
 import hashlib
@@ -222,6 +223,19 @@ def validate_model(data):
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f'{key}: ціле число від {low} до {high}')
         result[key] = value
+    from .schemas import resolve_capability_profile
+    explicit_profile = str(data.get('capability_profile') or '').strip()
+    result['capability_profile'] = resolve_capability_profile(model, explicit_profile).name
+    extra_body = data.get('extra_body')
+    if extra_body is not None and not isinstance(extra_body, dict):
+        raise ValueError('extra_body must be a JSON object')
+    if extra_body is not None:
+        result['extra_body'] = copy.deepcopy(extra_body)
+    options = data.get('options')
+    if options is not None and not isinstance(options, dict):
+        raise ValueError('options must be a JSON object')
+    if options is not None:
+        result['options'] = copy.deepcopy(options)
     return result
 
 
@@ -667,6 +681,12 @@ class Router:
             if model['stream']:body['stream_options']={'include_usage':True}
             if model['reasoning_effort']:body['reasoning_effort']=model['reasoning_effort']
             if tool_history is not None:
+                from .schemas import PROFILES, resolve_capability_profile
+                if tool_history.capability_profile is None:
+                    tool_history.capability_profile = (
+                        model.get('capability_profile') or resolve_capability_profile(model['model']).name
+                    )
+                locked_profile = PROFILES.get(tool_history.capability_profile) or PROFILES['fast_low_reasoning']
                 body['prompt_cache_key'] = tool_history.cache_key
                 if model.get('supports_prompt_cache_options', False):
                     body['prompt_cache_options'] = {'mode': 'explicit', 'ttl': '30m'}
@@ -693,7 +713,9 @@ class Router:
                     body['tool_choice']='auto'
                     if tool_history.parallel_tool_calls is None:
                         tool_history.parallel_tool_calls = bool(
-                            flag_enabled('LOWFORGE_PARALLEL_TOOLS') and model.get('supports_parallel_tool_calls', True)
+                            flag_enabled('LOWFORGE_PARALLEL_TOOLS')
+                            and model.get('supports_parallel_tool_calls', True)
+                            and locked_profile.parallel_tool_calls
                         )
                     body['parallel_tool_calls']=tool_history.parallel_tool_calls
                 else:
@@ -701,6 +723,19 @@ class Router:
                         'description':'Submit the next batch of project actions and verification flags to the host.',
                         'parameters':response_schema('code')['json_schema']['schema']}}]
                     body['tool_choice']={'type':'function','function':{'name':'submit_actions'}}
+            is_ollama = (
+                'ollama' in model.get('base', '').lower()
+                or ':11434' in model.get('base', '').lower()
+                or 'ollama' in model.get('model', '').lower()
+            )
+            if is_ollama or isinstance(model.get('options'), dict):
+                opts = dict(model.get('options') or {})
+                num_ctx = opts.get('num_ctx', 0)
+                if type(num_ctx) is not int or num_ctx < 32768:
+                    opts['num_ctx'] = 32768
+                body['options'] = opts
+            if isinstance(model.get('extra_body'), dict) and model['extra_body']:
+                body['extra_body'] = copy.deepcopy(model['extra_body'])
             self.calls += 1
             if self.json_diagnostics and self.calls == 1:
                 self._json_trace('system_prompt', call=self.calls, protocol=protocol,
@@ -802,11 +837,23 @@ class Router:
                                     if tool_history is not None and responses else model)
                     response=self._dispatch(dispatch_model,key,body,metric,role)
                 except ProviderError as transport_error:
-                    is_structured_failure=(transport_error.kind=='structured_output_limit' or
-                        'structured_output_failed' in str(transport_error).lower())
-                    if not is_structured_failure:raise
-                    answer,response,text=fallback_text(transport_error)
-                    protocol_fallback_done=True
+                    if ('subscription_sharing_unsupported_capability' in str(transport_error).lower()
+                            and tool_history is not None):
+                        tool_history.config_update_disabled = True
+                        if tool_history.strip_last_configuration_update() and self.calls < self.limit:
+                            retry_body = dict(body)
+                            retry_body['messages'] = tool_history.request(prompt, user)
+                            self.calls += 1
+                            response = self._dispatch(dispatch_model, key, retry_body, metric, role)
+                            protocol_fallback_done = False
+                        else:
+                            raise
+                    else:
+                        is_structured_failure=(transport_error.kind=='structured_output_limit' or
+                            'structured_output_failed' in str(transport_error).lower())
+                        if not is_structured_failure:raise
+                        answer,response,text=fallback_text(transport_error)
+                        protocol_fallback_done=True
                 else:protocol_fallback_done=False
                 if not protocol_fallback_done:metric.update(response_fields(response))
                 if metric.get('image_generation_detected') or metric.get('image_content_detected'):

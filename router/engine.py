@@ -693,6 +693,7 @@ class Engine:
                     if command[0]=='{python}': command[0]=sys.executable
                     language_servers[language]=command
             from .repl.session import ensure_container_readable, resolve_ext4_run_dir
+            repl_image=os.environ.get('LOWFORGE_REPL_IMAGE')
             staged_ext4 = False
             if resume:
                 run_folder = Path(run['staged_run_dir']) if run.get('staged_run_dir') else (self.store.folder / 'runs' / run['id'])
@@ -700,11 +701,14 @@ class Engine:
                 workspace = Workspace.resume(project['root'], run_folder, language_servers,
                                              project.get('mcp_servers', []))
             else:
-                run_folder, staged_ext4 = resolve_ext4_run_dir(
-                    Path(project['root']),
-                    self.store.folder / 'runs' / run['id'],
-                    run['id'],
-                )
+                if repl_image:
+                    run_folder, staged_ext4 = resolve_ext4_run_dir(
+                        Path(project['root']),
+                        self.store.folder / 'runs' / run['id'],
+                        run['id'],
+                    )
+                else:
+                    run_folder, staged_ext4 = self.store.folder / 'runs' / run['id'], False
                 if staged_ext4:
                     run['staged_run_dir'] = str(run_folder)
                 workspace = Workspace(project['root'], run_folder, language_servers,
@@ -717,8 +721,13 @@ class Engine:
             observations = initial_observations(workspace)
             project['editable_test_files']=sorted(set(project.get('editable_test_files',[]))|
                 set(task_editable_tests(project.get('goal',''),workspace.before)))
-            repl_image=os.environ.get('LOWFORGE_REPL_IMAGE')
             executor_prompt=code_prompt(project,repl=bool(repl_image))
+            from .schemas import PROFILES, resolve_capability_profile
+            code_models = [m for m in getattr(router, 'models', []) if 'code' in m.get('roles', [])]
+            cap_profile = (
+                PROFILES.get(code_models[0].get('capability_profile', ''))
+                or resolve_capability_profile(code_models[0].get('model', ''))
+            ) if code_models else PROFILES['fast_low_reasoning']
             if repl_image:
                 import inspect
                 from .repl.lite import classify as classify_lite
@@ -732,6 +741,8 @@ class Engine:
                 session_params = inspect.signature(Session).parameters
                 session_kwargs = ({'profile': exec_profile, 'preload_paths': preload_paths}
                                   if 'profile' in session_params and 'preload_paths' in session_params else {})
+                if 'capability_profile' in session_params:
+                    session_kwargs['capability_profile'] = cap_profile
                 repl_session=Session(workspace.work,workspace.work.parent / 'repl',repl_image,
                                      catalog, project.get('mcp_servers',[]),
                                      language_servers,project['max_calls'],
@@ -793,6 +804,8 @@ class Engine:
                     vpath = repl_session.maybe_tier2_handoff(post_tokens, _summarize)
                     if vpath:
                         repl_completion_event('compaction_tier2', revision, archive=vpath)
+                if getattr(repl_session, 'maybe_escalate_reasoning', None) and repl_session.maybe_escalate_reasoning():
+                    repl_completion_event('reasoning_escalated', revision, effort='medium')
 
             def repl_guard(revision, *, plain=False):
                 from .repl.verification_state import VERIFY_WITH_REPL
@@ -847,7 +860,8 @@ class Engine:
                     from .audit import (audit_model_available, build_clean_diff,
                                         format_audit_blocker_feedback, run_diff_audit, should_audit)
                     if (getattr(repl_session, 'audit_rounds', 0) < 1
-                            and should_audit(len(production), changed_lines, len(task_prompt))):
+                            and should_audit(len(production), changed_lines, len(task_prompt),
+                                             policy=cap_profile.audit_policy)):
                         if audit_model_available(router):
                             repl_session.audit_rounds += 1
                             clean_diff = build_clean_diff(workspace)
@@ -1346,6 +1360,7 @@ class Engine:
                                     turn=repl_session.progress.turns_used,
                                     epoch=getattr(repl_session, 'current_epoch', 0),
                                     allow_spec_smoke=True,
+                                    batch_soft_limit=cap_profile.batch_soft_limit,
                                 )
                                 repl_session.workspace_seq = batch.workspace_seq
                                 current_rev = _repl_rev(workspace.work)
@@ -1575,6 +1590,7 @@ class Engine:
                                 turn=repl_session.progress.turns_used,
                                 epoch=getattr(repl_session, 'current_epoch', 0),
                                 allow_spec_smoke=True,
+                                batch_soft_limit=cap_profile.batch_soft_limit,
                             )
                             repl_session.workspace_seq=batch.workspace_seq
                             changed=batch.committed

@@ -33,8 +33,18 @@ class AuditResult:
     usage: dict[str, Any] = field(default_factory=dict)
 
 
-def should_audit(changed_files: int, changed_lines: int, prompt_len: int) -> bool:
-    """Trigger Level C audit only for non-trivial changes."""
+def should_audit(
+    changed_files: int,
+    changed_lines: int,
+    prompt_len: int,
+    *,
+    policy: str = "standard",
+) -> bool:
+    """Trigger Level C audit according to the active capability profile policy."""
+    if policy == "always":
+        return int(changed_files) >= 1 or int(changed_lines) >= 1
+    if policy == "selective":
+        return int(changed_files) > 5 or int(changed_lines) > 150
     return int(changed_files) >= 2 or int(changed_lines) >= 40 or int(prompt_len) > 1500
 
 
