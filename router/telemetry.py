@@ -1,6 +1,8 @@
 """Content-free request/response measurements shared by providers and benchmarks."""
 import hashlib
 import json
+from pathlib import Path
+from typing import Any
 
 
 def image_marker_evidence(value):
@@ -104,3 +106,122 @@ def response_fields(body):
             'output_tokens': usage.get('completion_tokens', usage.get('output_tokens')),
             'reasoning_tokens': details.get('reasoning_tokens'), 'cached_input_tokens': cached.get('cached_tokens'),
             'finish_reason': choices[0].get('finish_reason'), **markers}
+
+
+def otel_request_record(
+    run_id: str,
+    request_metric: dict[str, Any],
+    *,
+    agent_name: str = 'executor',
+    provider: str = 'openai_compatible',
+) -> dict[str, Any]:
+    """Build one OpenTelemetry GenAI semantic-convention JSONL record for a request."""
+    input_tokens = int(request_metric.get('input_tokens') or 0)
+    output_tokens = int(request_metric.get('output_tokens') or 0)
+    cached_tokens = int(request_metric.get('cached_input_tokens') or 0)
+    cached_ratio = round(cached_tokens / input_tokens, 4) if input_tokens > 0 else 0.0
+    rid = str(run_id or '')
+    return {
+        'gen_ai.operation.name': 'chat',
+        'gen_ai.provider.name': provider,
+        'gen_ai.agent.name': agent_name,
+        'gen_ai.conversation.id': rid,
+        'gen_ai.request.model': str(request_metric.get('model') or ''),
+        'gen_ai.usage.input_tokens': input_tokens,
+        'gen_ai.usage.output_tokens': output_tokens,
+        'gen_ai.usage.cache_read.input_tokens': cached_tokens,
+        'gen_ai.server.time_to_first_token': float(request_metric.get('wait_seconds') or 0.0),
+        'lowforge.run_id': rid,
+        'lowforge.call': int(request_metric.get('call') or 0),
+        'lowforge.cached_tokens_ratio': cached_ratio,
+    }
+
+
+def compute_run_kpis(run: dict[str, Any]) -> dict[str, Any]:
+    """Compute Release 1.6 KPI metrics from a finished or in-progress run record."""
+    model_metrics = run.get('model_metrics') or {}
+    requests = model_metrics.get('requests') or []
+    total_input = sum(int(r.get('input_tokens') or 0) for r in requests)
+    total_output = sum(int(r.get('output_tokens') or 0) for r in requests)
+    total_cached = sum(int(r.get('cached_input_tokens') or 0) for r in requests)
+    cache_hit_ratio = round(total_cached / total_input, 4) if total_input > 0 else 0.0
+
+    tool_metrics = run.get('tool_metrics') or []
+    batch_rows = [m for m in tool_metrics if m.get('name') == 'apply_batch']
+    if batch_rows:
+        total_actions = sum(int(m.get('actions') or 0) for m in batch_rows)
+        failed_actions = sum(int(m.get('failed') or 0) for m in batch_rows)
+    else:
+        ws_rows = [m for m in tool_metrics if m.get('name') == 'workspace.apply']
+        total_actions = len(ws_rows)
+        failed_actions = sum(1 for m in ws_rows if m.get('status') == 'error')
+    edit_apply_fail_rate = round(failed_actions / total_actions, 4) if total_actions > 0 else 0.0
+
+    calls = int(run.get('calls') or len(requests) or 0)
+    events = run.get('repl_completion_events') or []
+    milestone_calls = [
+        int(e.get('call') or 0)
+        for e in events
+        if e.get('event') in ('patch_applied', 'verify_passed') and e.get('call') is not None
+    ]
+    termination_lag_steps = max(0, calls - max(milestone_calls)) if milestone_calls else 0
+
+    audit_events = [e for e in events if e.get('event') == 'diff_audit_completed']
+    if audit_events:
+        false_blockers = sum(
+            1
+            for e in audit_events
+            if (
+                bool(e.get('false_blocker'))
+                if 'false_blocker' in e
+                else (run.get('status') == 'done' and int(e.get('blockers') or 0) > 0)
+            )
+        )
+        audit_false_blocker_rate = round(false_blockers / len(audit_events), 4)
+    else:
+        audit_false_blocker_rate = 0.0
+
+    return {
+        'status': str(run.get('status') or ''),
+        'calls': calls,
+        'requests': len(requests),
+        'total_input_tokens': total_input,
+        'total_output_tokens': total_output,
+        'total_cached_input_tokens': total_cached,
+        'cache_hit_ratio': cache_hit_ratio,
+        'edit_apply_fail_rate': edit_apply_fail_rate,
+        'termination_lag_steps': termination_lag_steps,
+        'audit_false_blocker_rate': audit_false_blocker_rate,
+    }
+
+
+def export_otel_jsonl(
+    path: Path | str,
+    run: dict[str, Any],
+    *,
+    agent_name: str = 'executor',
+    provider: str = 'openai_compatible',
+) -> Path:
+    """Write per-request OTel GenAI records and a KPI summary line as JSONL."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    run_id = str(run.get('id') or '')
+    requests = (run.get('model_metrics') or {}).get('requests') or []
+    lines = [
+        json.dumps(
+            otel_request_record(run_id, req, agent_name=agent_name, provider=provider),
+            ensure_ascii=False,
+        )
+        for req in requests
+    ]
+    summary_record = {
+        'gen_ai.operation.name': 'run_summary',
+        'gen_ai.provider.name': provider,
+        'gen_ai.agent.name': agent_name,
+        'gen_ai.conversation.id': run_id,
+        'lowforge.run_id': run_id,
+        'lowforge.kpis': compute_run_kpis(run),
+    }
+    lines.append(json.dumps(summary_record, ensure_ascii=False))
+    target.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return target

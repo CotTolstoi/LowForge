@@ -2067,6 +2067,14 @@ class Engine:
                     repl_session.close()
                 except (OSError,subprocess.SubprocessError) as error:
                     log('REPL cleanup failed: ' + redact(error))
+            try:
+                from .telemetry import compute_run_kpis, export_otel_jsonl
+                telemetry_dir = Path(run['staged_run_dir']) if run.get('staged_run_dir') else (self.store.folder / 'runs' / run['id'])
+                otel_path = export_otel_jsonl(telemetry_dir / 'otel_genai.jsonl', run)
+                run['otel_telemetry_path'] = str(otel_path)
+                run['kpis'] = compute_run_kpis(run)
+            except OSError as error:
+                log('OTel telemetry export failed: ' + redact(error))
             save()
             with self.lock:
                 self.active = None
