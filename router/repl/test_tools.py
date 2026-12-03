@@ -24,6 +24,8 @@ SPEC_SMOKE_NORECURSEDIRS = (
 
 
 class TestTools:
+    __test__ = False
+
     def __init__(self, workspace: Path, run_dir: Path, blobs: BlobStore,
                  obs_archive_dir: Path | None = None):
         self.workspace = workspace.resolve()

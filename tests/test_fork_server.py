@@ -60,8 +60,8 @@ def test_fork_server_50_runs_zero_sys_modules_leaks_and_zero_fd_leaks(tmp_path: 
         server.handle_request({"op": "reset_rev"})
         assert count_fds() == baseline_fds
     finally:
-        _enable_child_subreaper(False)
         server.close()
+        _enable_child_subreaper(False)
         ctrl_p.close()
         ctrl_c.close()
 

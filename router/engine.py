@@ -723,7 +723,7 @@ class Engine:
                 set(task_editable_tests(project.get('goal',''),workspace.before)))
             executor_prompt=code_prompt(project,repl=bool(repl_image))
             from .schemas import PROFILES, resolve_capability_profile
-            code_models = [m for m in getattr(router, 'models', []) if 'code' in m.get('roles', [])]
+            code_models = [m for m in getattr(router, 'models', []) if m.get('enabled', True) and 'code' in m.get('roles', [])]
             cap_profile = (
                 PROFILES.get(code_models[0].get('capability_profile', ''))
                 or resolve_capability_profile(code_models[0].get('model', ''))
