@@ -17,6 +17,11 @@ from .blob_store import BlobStore
 from .pytest_digest import TestDigest, filter_pytest_log, parse_junit
 from .repo_index import ImportGraph
 
+SPEC_SMOKE_NORECURSEDIRS = (
+    ".git .hg .svn .venv venv __pycache__ node_modules "
+    ".tox .nox .mypy_cache .pytest_cache .ruff_cache .eggs"
+)
+
 
 class TestTools:
     def __init__(self, workspace: Path, run_dir: Path, blobs: BlobStore,
@@ -142,7 +147,7 @@ class TestTools:
             if k:
                 args.extend(("-k", k))
             if ".lowforge/spec_smoke_test.py" in run_targets:
-                args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
+                args.extend(["-o", f"norecursedirs={SPEC_SMOKE_NORECURSEDIRS}"])
             effective_scope = "affected"
         else:
             xml = self.run_dir / (f"junit-{uuid4().hex}.xml" if cancelled else "junit.xml")
@@ -154,10 +159,10 @@ class TestTools:
             run_targets = list(paths)
             has_spec_smoke = (self.workspace / ".lowforge" / "spec_smoke_test.py").is_file()
             if not paths and has_spec_smoke:
-                args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
+                args.extend(["-o", f"norecursedirs={SPEC_SMOKE_NORECURSEDIRS}"])
                 run_targets = ["."]
             elif ".lowforge/spec_smoke_test.py" in run_targets:
-                args.extend(["-o", "norecursedirs=.git .hg .svn .venv venv __pycache__ node_modules"])
+                args.extend(["-o", f"norecursedirs={SPEC_SMOKE_NORECURSEDIRS}"])
             effective_scope = "selected" if paths or k else "all"
 
         status, log, elapsed = self._command([*args, "--", *run_targets], timeout, cancelled=cancelled)

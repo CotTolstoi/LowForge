@@ -11,9 +11,11 @@ from uuid import uuid4
 
 from .client import ReplClient
 
+DEFAULT_REPL_IMAGE = "lowforge-repl:1.6-wsl"
+
 
 class ReplContainer:
-    def __init__(self, workspace: Path, skills: Path, session: Path, image: str):
+    def __init__(self, workspace: Path, skills: Path, session: Path, image: str = DEFAULT_REPL_IMAGE):
         self.workspace = workspace.resolve(strict=True)
         self.skills = skills.resolve(strict=True)
         self.session = session.resolve()

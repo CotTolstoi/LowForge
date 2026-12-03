@@ -14,7 +14,7 @@ from router.repl.session import Session
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="lowforge-repl:1.5-wsl")
+    parser.add_argument("--image", default="lowforge-repl:1.6-wsl")
     parser.add_argument("--skills", type=Path, required=True)
     parser.add_argument("--raw-output", type=Path, required=True)
     args = parser.parse_args()

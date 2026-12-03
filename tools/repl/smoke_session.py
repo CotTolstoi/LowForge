@@ -4,13 +4,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
-from router.repl.session import Session
+from router.repl.session import Session, resolve_ext4_run_dir
 from router.engine import Engine, validate_project
 from router.providers import Router, validate_model
 from router.store import Store
@@ -74,7 +75,7 @@ def exercise_engine(root: Path, image: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="lowforge-repl:1.5-dev")
+    parser.add_argument("--image", default="lowforge-repl:1.6-wsl")
     parser.add_argument("--directory", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="lf-smoke-", dir=args.directory) as temporary:
@@ -85,7 +86,8 @@ def main() -> None:
         skills.mkdir()
         (workspace / "test_sample.py").write_text("def test_ready():\n    assert True\n", encoding="utf-8")
         (skills / "review.md").write_text("# Review instructions\n", encoding="utf-8")
-        session = Session(workspace, root / "run", args.image, skills,
+        run_dir, staged_smoke = resolve_ext4_run_dir(workspace, root / "run", f"smoke-{os.getpid()}")
+        session = Session(workspace, run_dir, args.image, skills,
                           [mcp_config(LEGACY_SERVER)],
                           {"python": [sys.executable, "-u", "-c", RICH_SERVER]}, 10)
         try:
@@ -122,6 +124,8 @@ def main() -> None:
             assert "Smoke imports failed" in (session.finish_blocker("c", ["sample.py"]) or "")
         finally:
             session.close()
+            if staged_smoke and run_dir.exists():
+                shutil.rmtree(run_dir, ignore_errors=True)
         exercise_engine(root, args.image)
     print("PASS: readonly mounts, non-root UID, both Unix sockets, pytest, and blob persistence after restart")
     print("PASS: Engine append-only messages, Progress Hook, Fast Gate, Phase Done Guard, and verified publication")
