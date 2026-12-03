@@ -57,12 +57,12 @@ MAX_FRAME_BYTES = 16 * 1024 * 1024
 _PR_SET_CHILD_SUBREAPER = 36
 
 
-def _enable_child_subreaper() -> None:
+def _enable_child_subreaper(enabled: bool = True) -> None:
     if sys.platform != "linux":
         return
     try:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+        libc.prctl(_PR_SET_CHILD_SUBREAPER, 1 if enabled else 0, 0, 0, 0)
     except OSError:
         pass
 
