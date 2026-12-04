@@ -778,6 +778,18 @@ class Engine:
                 rows = run.setdefault('repl_completion_events', [])
                 rows.append(state)
 
+            def record_matrix(answer, revision):
+                if answer.get('requirements_matrix') is None:
+                    return None, False
+                try:
+                    return repl_session.record_requirements_matrix(answer['requirements_matrix']), False
+                except ValueError as error:
+                    retry_metrics['protocol'] += 1
+                    feedback = json.dumps({'ok': False, 'error': 'invalid_requirements_matrix',
+                                           'recoverable': True, 'message': redact(error)[:500]})
+                    repl_completion_event('requirements_matrix_rejected', revision)
+                    return feedback, True
+
             def stop_repl_loop(reason):
                 raise ProviderError('Completion loop detected: '+reason, False, kind='loop_detected')
 
@@ -1332,11 +1344,9 @@ class Engine:
                         def _run_submit(call: dict[str, Any]) -> tuple[str, bool, dict[str, Any]]:
                             nonlocal current_rev, finish_payload
                             payload = call['payload']
-                            matrix_msg = (
-                                repl_session.record_requirements_matrix(payload['requirements_matrix'])
-                                if payload.get('requirements_matrix') is not None
-                                else None
-                            )
+                            matrix_msg, invalid_matrix = record_matrix(payload, current_rev)
+                            if invalid_matrix:
+                                return matrix_msg, True, {'committed': [], 'failed': []}
                             acts = payload.get('actions', [])
                             if acts:
                                 safe_actions = []
@@ -1557,8 +1567,15 @@ class Engine:
                 summary=redact(summary)
                 log(summary[:3000])
                 matrix_notice = None
-                if repl_session and answer.get('requirements_matrix') is not None:
-                    matrix_notice = repl_session.record_requirements_matrix(answer['requirements_matrix'])
+                if repl_session:
+                    matrix_notice, invalid_matrix = record_matrix(answer, revision)
+                    if invalid_matrix:
+                        feedback = matrix_notice
+                        repl_session.commit(feedback)
+                        run['feedback'] = feedback
+                        deferred_steps += 1
+                        save()
+                        continue
                 actions = answer.get('actions', [])
                 before=fingerprint(files(workspace.work));fresh_reads=False
                 try:

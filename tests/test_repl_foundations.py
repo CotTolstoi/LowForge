@@ -123,7 +123,8 @@ def test_prompt_symbol_check_recognizes_class_and_instance_fields(tmp_path):
     ]
 
 
-def test_first_repl_blocker_bounces_and_repeat_is_classified(tmp_path, monkeypatch):
+@pytest.mark.parametrize("invalid_matrix", [None, [{"id": "DOMAIN"}], {"id": "R1"}, [{"id": "R13"}]])
+def test_first_repl_blocker_bounces_and_repeat_is_classified(tmp_path, monkeypatch, invalid_matrix):
     from router.engine import Engine, MODEL_BLOCKER_HOOK, validate_project
     from router.providers import Router
     from router.repl import session
@@ -168,10 +169,13 @@ def test_first_repl_blocker_bounces_and_repeat_is_classified(tmp_path, monkeypat
 
     def transport(base, route, key, body, timeout):
         requests.append(body)
+        payload = {"summary": "Blocked", "actions": [], "finish": True, "verify": False, "blocked": blocker}
+        if invalid_matrix is not None and len(requests) == 1:
+            payload = {"summary": "Invalid matrix", "finish": True, "requirements_matrix": invalid_matrix,
+                       "actions": [{"type": "write", "path": "unexpected.py", "content": "value = 1\n"}]}
         return {"choices": [{"message": {"role": "assistant", "tool_calls": [{
             "id": f"call-{len(requests)}", "type": "function", "function": {
-                "name": "submit_actions", "arguments": json.dumps({"summary": "Blocked", "actions": [],
-                    "finish": True, "verify": False, "blocked": blocker}),
+                "name": "submit_actions", "arguments": json.dumps(payload),
             },
         }]}}]}
 
@@ -181,9 +185,17 @@ def test_first_repl_blocker_bounces_and_repeat_is_classified(tmp_path, monkeypat
         engine.thread.join(10)
         assert not engine.thread.is_alive()
         saved = store.get("run", run["id"])
-        assert len(requests) == 2, (saved.get("error"), saved.get("traceback"))
-        assert MODEL_BLOCKER_HOOK in requests[1]["messages"][-1]["content"]
-        assert [event["event"] for event in saved["repl_completion_events"]] == ["model_blocker_bounced"]
+        expected_events = ["model_blocker_bounced"]
+        if invalid_matrix is not None:
+            feedback = json.JSONDecoder().raw_decode(requests[1]["messages"][-1]["content"])[0]
+            assert feedback["error"] == "invalid_requirements_matrix" and feedback["recoverable"]
+            if isinstance(invalid_matrix, list):
+                assert f"Invalid requirement id {invalid_matrix[0]['id']!r}; expected R1..R12" in feedback["message"]
+            assert not (Path(saved["work_dir"]) / "unexpected.py").exists()
+            expected_events.insert(0, "requirements_matrix_rejected")
+        assert len(requests) == len(expected_events) + 1, (saved.get("error"), saved.get("traceback"))
+        assert MODEL_BLOCKER_HOOK in requests[-1]["messages"][-1]["content"]
+        assert [event["event"] for event in saved["repl_completion_events"]] == expected_events
         assert saved["status"] == "failed" and saved["termination_kind"] == "model_blocker"
         assert saved["error"] == "Model reported a blocker: " + blocker
         assert saved["error_type"] == "ModelBlocker" and saved["traceback"] is None

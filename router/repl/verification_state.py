@@ -22,7 +22,7 @@ CONTRACT_SMOKE_HOOK = (
     "and re-run lf.test.run(); otherwise finish."
 )
 
-_REQ_ID_PATTERN = re.compile(r"^R(\d+)$")
+_REQ_ID_PATTERN = re.compile(r"R(?:[1-9]|1[0-2])")
 _TEST_FN_REQ_PATTERN = re.compile(r"^test_(r\d+)(?:_|$)", re.IGNORECASE)
 _MARKER_REQ_PATTERN = re.compile(r"\b(R\d+)\b")
 _NON_PROJECT_CALLS = {
@@ -62,6 +62,9 @@ class RequirementsMatrix:
         for item in entries:
             if not isinstance(item, dict):
                 raise ValueError("Each requirements_matrix entry must be an object")
+            fields = ("id", "clause", "symbol", "edge_case", "expected_outcome")
+            if any(not isinstance(item.get(name, ""), str) for name in fields):
+                raise ValueError("requirements_matrix entry fields must be strings")
             req_id = str(item.get("id") or "").strip().upper()
             if not _REQ_ID_PATTERN.fullmatch(req_id):
                 raise ValueError(f"Invalid requirement id {req_id!r}; expected R1..R12")
