@@ -2091,6 +2091,8 @@ class Engine:
                        error_type=type(error).__name__, traceback=redact(trace)[:2000])
             log(run['error'])
         finally:
+            if router and getattr(router, 'close', None):
+                router.close()
             if repl_session:
                 try:
                     repl_session.commit(run.get('feedback') or run.get('report') or run.get('status',''))

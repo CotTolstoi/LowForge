@@ -42,13 +42,16 @@ def wait_for_engine(engine, deadline=None, clock=time.monotonic, sleep=time.slee
 
 def model_profile(model_id, base_url, timeout=240, key_env='', max_input_tokens=16000,
                   max_output_tokens=4096, roles=('plan','code'), structured_output=False,
-                  allow_insecure_http=False):
+                  allow_insecure_http=False, model_options=None):
     """Build a validated, secret-free provider profile for a benchmark run."""
-    return validate_model({'id': ident(), 'name': f'{model_id} benchmark', 'model': model_id,
+    record = {'id': ident(), 'name': f'{model_id} benchmark', 'model': model_id,
         'base': base_url, 'roles': list(roles), 'enabled': True, 'key_env': key_env,
         'timeout': timeout, 'max_output': max_output_tokens, 'context_chars': 48000,
         'max_input_tokens': max_input_tokens, 'structured_output': structured_output,
-        'allow_insecure_http': allow_insecure_http})
+        'allow_insecure_http': allow_insecure_http}
+    if model_options:
+        record.update({k: v for k, v in model_options.items() if v not in ('', None)})
+    return validate_model(record)
 
 
 def select_route(gateway_base,direct_base,bypass_gateway):
@@ -114,16 +117,24 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
         direct_base_url='',direct_key_env='',bypass_gateway=False,model_options=None,editable_test_files=(),
         output_tail_limit=12000,fast_path=False,sandbox_image='',
         runtime_root=None, candidate_snapshot=None, sandbox_preflight=False, verify_on_interruption=False, implementation_stages=(), benchmark_read_recovery=False,
-        host_final_verifier=None, host_final_verifier_sha256=''):
+        host_final_verifier=None, host_final_verifier_sha256='', v16_micro=False, otel_output=None,
+        lite_host_checks=False, audit_model='', audit_base_url='', audit_key_env='',
+        audit_reasoning_effort='', audit_api_protocol=''):
     if host_final_verifier is not None:
         if not callable(host_final_verifier) or not isinstance(host_final_verifier_sha256, str) or len(host_final_verifier_sha256) != 64 or any(
                 c not in '0123456789abcdef' for c in host_final_verifier_sha256):
             raise ValueError('A host final verifier requires a callable and its registered SHA-256')
     elif host_final_verifier_sha256:
         raise ValueError('Host final verifier SHA-256 supplied without a verifier')
-    catalog = json.loads((ROOT / 'tasks.json').read_text(encoding='utf-8'))
-    task = next((row for row in catalog['tasks'] if row['id'] == task_id), None)
     folder = Path(workspace).resolve()
+    if v16_micro:
+        manifest = json.loads((folder.parent / 'manifest.json').read_text(encoding='utf-8'))
+        if not any(row['id'] == task_id and Path(row['path']).resolve() == folder for row in manifest):
+            raise ValueError('workspace does not match the generated v1.6 micro fixture manifest')
+        task = {'task_file': 'task.md', 'acceptance_command': '{python} -m pytest -q -p no:cacheprovider'}
+    else:
+        catalog = json.loads((ROOT / 'tasks.json').read_text(encoding='utf-8'))
+        task = next((row for row in catalog['tasks'] if row['id'] == task_id), None)
     if task is None or not task.get('task_file') or not (folder / 'task.md').is_file():
         raise ValueError('workspace must be a prepared fixture containing task.md')
     goal = (folder / 'task.md').read_text(encoding='utf-8')
@@ -159,19 +170,38 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
         raise ValueError('resource_profile must be low, balanced, or deep')
     roles=('plan','code') if planner else ('code',)
     profile = model_profile(model_id, effective_base, timeout, effective_key_env,
-                            max_input_tokens, max_output_tokens, roles, structured_output,allow_insecure_http)
-    if model_options:profile=validate_model({**profile,**model_options})
+                            max_input_tokens, max_output_tokens, roles, structured_output,
+                            allow_insecure_http, model_options=model_options)
     project = validate_project({'id': ident(), 'name': 'Benchmark ' + task_id,
         'goal': goal, 'root': str(folder), 'commands': task.get('acceptance_command', ''),
         'max_steps': max_steps, 'max_calls': max_calls, 'check_timeout': 120,
         'review': False, 'publish_approval': False, 'model_preflight': False,
-        'resource_profile': resource_profile,
+        'resource_profile': resource_profile, 'lite_host_checks': bool(lite_host_checks),
         **verification_sandbox(sandbox_image),
         'fast_path':fast_path,
         'benchmark_stages': list(implementation_stages),
         'benchmark_read_recovery': benchmark_read_recovery,
         'editable_test_files':list(editable_test_files)}, data_dir)
     store.put('model', profile)
+    if audit_model:
+        audit_opts = {
+            'api_protocol': audit_api_protocol or profile.get('api_protocol', 'chat_completions'),
+        }
+        if audit_reasoning_effort:
+            audit_opts['reasoning_effort'] = audit_reasoning_effort
+        audit_profile = model_profile(
+            audit_model,
+            audit_base_url or effective_base,
+            timeout,
+            audit_key_env or effective_key_env,
+            max_input_tokens,
+            max_output_tokens,
+            roles=('audit',),
+            structured_output=structured_output,
+            allow_insecure_http=allow_insecure_http,
+            model_options=audit_opts,
+        )
+        store.put('model', audit_profile)
     store.put('project', project)
     try:
         if sandbox_preflight:
@@ -223,13 +253,15 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
                   'max_output': profile['max_output'], 'command_sandbox': project['command_sandbox'],
                   'sandbox_image':project['sandbox_image'],'sandbox_network':project['sandbox_network'],'review': False,
                   'resource_profile':resource_profile,'planner_enabled':planner,
+                  'lite_host_checks':project['lite_host_checks'],
                   'structured_output':profile['structured_output'],
                   'response_protocol':profile.get('response_protocol','text'),
                   'editable_test_files':project.get('editable_test_files',[]),
                   'allow_insecure_http':profile['allow_insecure_http'],
                   'stream':profile['stream'],
                   'reasoning_effort':profile['reasoning_effort'],'idle_timeout':profile['idle_timeout'],
-                  'key_env_configured': bool(key_env),'fast_path':fast_path}
+                  'audit_model': audit_model or None,
+                  'key_env_configured': bool(effective_key_env),'fast_path':fast_path}
         if host_final_verifier is not None:
             config['host_final_verifier_sha256'] = host_final_verifier_sha256
         if strata_chat_bridge:
@@ -272,12 +304,22 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             'context_policy_events':run_record.get('context_policy_events',[]),
             'max_tool_calls': max_calls, 'max_steps': max_steps,
             'resource_profile':resource_profile,'planner_enabled':planner,
+            'lite_host_checks':project['lite_host_checks'],
             'structured_output':profile['structured_output'],
             'response_protocol':profile.get('response_protocol','text'),
             'editable_test_files':project.get('editable_test_files',[]),
             'allow_insecure_http':profile['allow_insecure_http'],
             'fast_path':fast_path,
+            'audit_model': audit_model or None,
+            'kpis': run_record.get('kpis'),
+            'otel_telemetry_path': str(otel_output) if otel_output else run_record.get('otel_telemetry_path'),
             'output_tail': log[-max(12000,min(int(output_tail_limit),300000)):]}
+        if otel_output is not None:
+            otel_src = run_record.get('otel_telemetry_path')
+            if otel_src and Path(otel_src).is_file():
+                otel_dest = Path(otel_output)
+                otel_dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(otel_src, otel_dest)
         if candidate_snapshot is not None:
             check_dir = data_dir / 'runs' / run_record['id'] / 'checks'
             if not engine.thread.is_alive():
@@ -315,6 +357,8 @@ def main(argv=None):
                         help='optional whole-agent timeout in seconds; omitted means no whole-run timeout')
     parser.add_argument('--resource-profile',choices=('low','balanced','deep'),default='balanced')
     parser.add_argument('--no-planner',action='store_true',help='skip the separate planning model call')
+    parser.add_argument('--lite-host-checks', action='store_true', help='allow LITE host checks for a trusted workspace')
+    parser.add_argument('--v16-micro', action='store_true', help='load task from generated v1.6 micro fixture manifest')
     parser.add_argument('--fast-path',action='store_true',
                         help='enable the one-request LowForge fast-path treatment')
     parser.add_argument('--structured-output',action='store_true',
@@ -324,6 +368,16 @@ def main(argv=None):
     parser.add_argument('--max-calls', type=int, default=12)
     parser.add_argument('--max-steps', type=int, default=5)
     parser.add_argument('--key-env', default='', help='environment variable holding the provider API key')
+    parser.add_argument('--api-key-env', default='', help='alias for --key-env')
+    parser.add_argument('--api-protocol', choices=('chat_completions', 'responses'), default='',
+                        help='override provider wire protocol')
+    parser.add_argument('--reasoning-effort', default='', help='override model reasoning effort')
+    parser.add_argument('--audit-model', default='', help='optional isolated role=audit model run after green tests')
+    parser.add_argument('--audit-base-url', default='', help='optional base URL for the isolated audit model')
+    parser.add_argument('--audit-key-env', default='', help='optional API key env var for the isolated audit model')
+    parser.add_argument('--audit-reasoning-effort', default='', help='optional reasoning effort for role=audit')
+    parser.add_argument('--audit-api-protocol', choices=('chat_completions', 'responses'), default='',
+                        help='optional API protocol for role=audit')
     parser.add_argument('--max-input-tokens', type=int, default=16000)
     parser.add_argument('--max-output-tokens', type=int, default=4096)
     parser.add_argument('--strata-chat-bridge',action='store_true',help='route requests through a loopback Strata budget proxy')
@@ -333,8 +387,10 @@ def main(argv=None):
     parser.add_argument('--direct-key-env',default='',help='key environment variable for direct endpoint; defaults to --key-env')
     parser.add_argument('--bridge-max-requests',type=int,default=12)
     parser.add_argument('--bridge-max-tool-calls',type=int,default=12)
+    parser.add_argument('--otel-output', type=Path, default=None, help='optional path to copy otel_genai.jsonl')
     parser.add_argument('--output', type=Path, required=True); parser.add_argument('--raw-log', type=Path, required=True)
     args = parser.parse_args(argv)
+    effective_cli_key_env = args.key_env or args.api_key_env
     if min(args.timeout, args.max_calls, args.max_steps, args.max_input_tokens, args.max_output_tokens) < 1:
         parser.error('timeouts and call/step/token budgets must be positive')
     if args.run_timeout is not None and args.run_timeout < 1:
@@ -348,13 +404,24 @@ def main(argv=None):
         parser.error('--max-input-tokens must be between 256 and 500000')
     if args.max_output_tokens < 256 or args.max_output_tokens > 32768:
         parser.error('--max-output-tokens must be between 256 and 32768')
+    cli_model_options = {}
+    if args.api_protocol:
+        cli_model_options['api_protocol'] = args.api_protocol
+    if args.reasoning_effort:
+        cli_model_options['reasoning_effort'] = args.reasoning_effort
     try:
         result = run(args.task_id, args.workspace, args.base_url, args.model,
-                     args.timeout, args.max_calls, args.max_steps, args.key_env,
+                     args.timeout, args.max_calls, args.max_steps, effective_cli_key_env,
                      args.max_input_tokens, args.max_output_tokens,args.strata_chat_bridge,
                      args.bridge_max_requests,args.bridge_max_tool_calls,args.run_timeout,
                      args.resource_profile,not args.no_planner,args.structured_output,args.allow_insecure_http,
-                     args.direct_base_url,args.direct_key_env,args.bypass_gateway,fast_path=args.fast_path)
+                     args.direct_base_url,args.direct_key_env,args.bypass_gateway,
+                     model_options=cli_model_options or None, fast_path=args.fast_path,
+                     v16_micro=args.v16_micro, otel_output=args.otel_output,
+                     lite_host_checks=args.lite_host_checks, audit_model=args.audit_model,
+                     audit_base_url=args.audit_base_url, audit_key_env=args.audit_key_env,
+                     audit_reasoning_effort=args.audit_reasoning_effort,
+                     audit_api_protocol=args.audit_api_protocol)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f'LowForge run failed: {error}', file=sys.stderr); return 2
     args.output.parent.mkdir(parents=True, exist_ok=True); args.raw_log.parent.mkdir(parents=True, exist_ok=True)

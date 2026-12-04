@@ -1,10 +1,12 @@
 """Small OpenAI-compatible transport; local servers need no API key."""
+from contextlib import contextmanager
 import copy
 import json
 import math
 import hashlib
 import email.utils
 import http.client
+import io
 import os
 import re
 import socket
@@ -129,6 +131,100 @@ class _TimedHTTPSHandler(urllib.request.HTTPSHandler):
                             context=self._context)
 
 
+class _PersistentHTTPPool:
+    """Serialized keep-alive HTTP/HTTPS connection owned by a Router, scoped per origin."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._origin = None
+        self._connection = None
+        self._closed = False
+
+    @contextmanager
+    def open(self, req, deadline, read_budget, connect_timeout, measured, stop):
+        url = urllib.parse.urlsplit(req.full_url)
+        port = url.port or (443 if url.scheme == 'https' else 80)
+        origin = (url.scheme, url.hostname, port)
+        target = (url.path or '/') + (f'?{url.query}' if url.query else '')
+        while not self._lock.acquire(timeout=max(0, min(.1, deadline - time.monotonic()))):
+            if stop is not None and stop.is_set():
+                raise Cancelled()
+            if time.monotonic() >= deadline:
+                raise TimeoutError()
+        try:
+            if self._closed or (stop is not None and stop.is_set()):
+                raise Cancelled()
+            if self._connection and self._origin != origin:
+                self._connection.close()
+                self._connection = None
+                self._origin = None
+            headers = {k: v for k, v in req.header_items()}
+            headers.setdefault('Connection', 'keep-alive')
+            connection = None
+            response = None
+            for attempt in range(2):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                timeout = max(.05, min(read_budget, remaining))
+                if self._connection is None:
+                    cls = _TimedHTTPSConnection if url.scheme == 'https' else _TimedHTTPConnection
+                    self._connection = cls(url.hostname, port, timeout=timeout, connect_timeout=connect_timeout)
+                    self._origin = origin
+                connection = self._connection
+                reused = connection.sock is not None
+                connection.timeout = timeout
+                if reused:
+                    connection.sock.settimeout(timeout)
+                try:
+                    connection.request(req.get_method(), target, body=req.data, headers=headers)
+                    response = connection.getresponse()
+                except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+                    connection.close()
+                    self._connection = None
+                    if not reused or attempt:
+                        raise
+                    continue
+                except (OSError, http.client.HTTPException):
+                    connection.close()
+                    self._connection = None
+                    raise
+                measured['http_client_reused'] = reused
+                break
+            keep = False
+            try:
+                if not (200 <= response.status < 300):
+                    raw_err = response.read(8192)
+                    raise urllib.error.HTTPError(
+                        req.full_url, response.status, response.reason, response.headers, io.BytesIO(raw_err),
+                    )
+                yield response
+                conn_hdr = (response.getheader('Connection') or '').lower()
+                keep = (
+                    not self._closed
+                    and not response.will_close
+                    and 'close' not in conn_hdr
+                    and response.isclosed()
+                )
+            finally:
+                if response is not None:
+                    response.close()
+                if not keep and self._connection is connection and connection is not None:
+                    connection.close()
+                    self._connection = None
+                    self._origin = None
+        finally:
+            self._lock.release()
+
+    def close(self):
+        self._closed = True
+        with self._lock:
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
+            self._origin = None
+
+
 def _retry_after_seconds(value):
     value=str(value or '').strip()
     if value.isdigit():return min(86400,int(value))
@@ -246,7 +342,8 @@ MAX_CODING_OUTPUT_TOKENS=32768
 
 def request(base, route, key='', body=None, timeout=10, allow_insecure_http=False,
             connect_timeout=CONNECT_TIMEOUT_SECONDS, telemetry=None, idle_timeout=45,
-            on_event=None, stop=None, response_capture=None, response_limit_bytes=8*1024*1024):
+            on_event=None, stop=None, response_capture=None, response_limit_bytes=8*1024*1024,
+            http_pool=None):
     started=time.monotonic()
     deadline=started+timeout
     measured=telemetry if telemetry is not None else {}
@@ -273,9 +370,13 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
     capture=None
     try:
         if response_capture:capture=open(response_capture,'wb')
-        opener=urllib.request.build_opener(NoRedirect(),_TimedHTTPHandler(connect_timeout),
-                                           _TimedHTTPSHandler(connect_timeout))
-        with opener.open(req, timeout=max(.05,min(read_budget,deadline-time.monotonic()))) as response:
+        if http_pool is not None and not urllib.request.getproxies():
+            ctx_mgr = http_pool.open(req, deadline, read_budget, connect_timeout, measured, stop)
+        else:
+            opener=urllib.request.build_opener(NoRedirect(),_TimedHTTPHandler(connect_timeout),
+                                               _TimedHTTPSHandler(connect_timeout))
+            ctx_mgr = opener.open(req, timeout=max(.05,min(read_budget,deadline-time.monotonic())))
+        with ctx_mgr as response:
             measured.update(http_status=response.status,content_type=response.headers.get('Content-Type'))
             if streaming and 'text/event-stream' not in (response.headers.get('Content-Type') or ''):
                 raise ProviderError('Provider did not return SSE for stream=true',False,kind='invalid_stream')
@@ -442,7 +543,7 @@ def json_object(text,allow_action_array=False):
 
 
 def profile_request(model, key, body, *, timeout=None, telemetry=None, stop=None,
-                    response_limit_bytes=1024*1024, transport=None):
+                    response_limit_bytes=1024*1024, transport=None, http_pool=None):
     """Use only the explicitly selected endpoint, preserving the shared guards."""
     if stop is not None and stop.is_set():raise Cancelled()
     measured=telemetry if telemetry is not None else {}
@@ -460,7 +561,7 @@ def profile_request(model, key, body, *, timeout=None, telemetry=None, stop=None
     if call is request:
         value=call(model['base'],route,key,payload,deadline,model.get('allow_insecure_http',False),
                    telemetry=measured,idle_timeout=model.get('idle_timeout',45),stop=stop,
-                   response_limit_bytes=response_limit_bytes)
+                   response_limit_bytes=response_limit_bytes,http_pool=http_pool)
     else:value=call(model['base'],route,key,payload,deadline)
     if native:
         measured['response_output_shapes']=phase_metadata(value)
@@ -484,6 +585,10 @@ class Router:
         self.complexity='standard'
         self.json_diagnostics = os.environ.get('LOWFORGE_JSON_DIAGNOSTICS')
         self.last_repl_native = False
+        self._http_pool = _PersistentHTTPPool()
+
+    def close(self):
+        self._http_pool.close()
 
     def _json_trace(self, event, **fields):
         if not self.json_diagnostics:
@@ -522,7 +627,7 @@ class Router:
             try:
                 result['value']=profile_request(model,key,payload,telemetry=metric,stop=self.stop,
                     response_limit_bytes=1024*1024 if role=='code' and not payload.get('stream') else 8*1024*1024,
-                    transport=self.transport)
+                    transport=self.transport,http_pool=self._http_pool)
             except Exception as error:result['error']=error
             finally:done.set()
         threading.Thread(target=send,daemon=True).start()
