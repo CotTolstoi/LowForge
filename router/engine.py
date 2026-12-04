@@ -605,10 +605,13 @@ class Engine:
         queued_at=run.get('queued_at',run.get('created'))
         if queued_at:
             run['timings']={**run.get('timings',{}),'queue_seconds':round(max(0,time.time()-queued_at),3)}
-        def save():
-            run.update(updated=time.time())
+        def sync_model_metrics():
             if router:
                 run.update(calls=router.calls, usage=router.usage, model_metrics=router.metrics)
+
+        def save():
+            run.update(updated=time.time())
+            sync_model_metrics()
             if verification:
                 run['check_metrics']=dict(verification.metrics)
             requests=(router.metrics.get('requests',[]) if router else [])
@@ -2086,6 +2089,7 @@ class Engine:
                     log('REPL cleanup failed: ' + redact(error))
             try:
                 from .telemetry import compute_run_kpis, export_otel_jsonl
+                sync_model_metrics()
                 telemetry_dir = Path(run['staged_run_dir']) if run.get('staged_run_dir') else (self.store.folder / 'runs' / run['id'])
                 otel_path = export_otel_jsonl(telemetry_dir / 'otel_genai.jsonl', run)
                 run['otel_telemetry_path'] = str(otel_path)

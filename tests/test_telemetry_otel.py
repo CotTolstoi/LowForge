@@ -4,9 +4,11 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from benchmarks.release_1_6 import EXPECTED_TOOL_SURFACE_DIGEST, run_release_validation
 from router.engine import Engine
-from router.providers import Router
+from router.providers import ProviderError, Router
 from router.store import Store
 from router.telemetry import compute_run_kpis, export_otel_jsonl, otel_request_record
 
@@ -53,7 +55,8 @@ def test_otel_record_kpis_and_export(tmp_path: Path) -> None:
     assert lines[-1]["lowforge.kpis"] == kpis
 
 
-def test_engine_live_exports_otel_genai_jsonl(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_engine_live_exports_otel_genai_jsonl(tmp_path: Path, fail_second: bool) -> None:
     project_root = tmp_path / "proj"
     project_root.mkdir()
     (project_root / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
@@ -80,14 +83,22 @@ def test_engine_live_exports_otel_genai_jsonl(tmp_path: Path) -> None:
         "enabled": True,
     })
 
+    calls = 0
+
     def transport(base, route, key, body, timeout):
+        nonlocal calls
+        calls += 1
+        if fail_second and calls == 2:
+            raise ProviderError("Mock terminal error", False, kind="invalid_prompt")
+        action = ({"type": "read", "path": "calc.py"} if fail_second else
+                  {"type": "edit", "path": "calc.py", "old": "return a - b", "new": "return a + b"})
         return {
             "choices": [{
                 "message": {
                     "content": json.dumps({
                         "summary": "Fix add",
-                        "finish": True,
-                        "actions": [{"type": "edit", "path": "calc.py", "old": "return a - b", "new": "return a + b"}],
+                        "finish": not fail_second,
+                        "actions": [action],
                     }),
                 },
                 "finish_reason": "stop",
@@ -115,13 +126,16 @@ def test_engine_live_exports_otel_genai_jsonl(tmp_path: Path) -> None:
     finally:
         engine.close()
 
-    assert run["status"] == "done", run.get("error")
+    assert run["status"] == ("failed" if fail_second else "done"), run.get("error")
+    assert calls == run["calls"] == (2 if fail_second else 1)
     otel_path = Path(run["otel_telemetry_path"])
     assert otel_path.is_file()
     rows = [json.loads(line) for line in otel_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert any(r.get("gen_ai.operation.name") == "chat" for r in rows)
     assert rows[-1]["gen_ai.operation.name"] == "run_summary"
     assert rows[-1]["lowforge.kpis"]["cache_hit_ratio"] == 0.8
+    assert rows[-1]["lowforge.kpis"]["calls"] == run["calls"]
+    assert rows[-1]["lowforge.kpis"]["requests"] == len(rows) - 1 == calls
 
 
 def test_release_1_6_dry_run_and_cli(tmp_path: Path) -> None:

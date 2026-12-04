@@ -157,7 +157,7 @@ def compute_run_kpis(run: dict[str, Any]) -> dict[str, Any]:
         failed_actions = sum(1 for m in ws_rows if m.get('status') == 'error')
     edit_apply_fail_rate = round(failed_actions / total_actions, 4) if total_actions > 0 else 0.0
 
-    calls = int(run.get('calls') or len(requests) or 0)
+    calls = int(run['calls']) if run.get('calls') is not None else len(requests)
     events = run.get('repl_completion_events') or []
     milestone_calls = [
         int(e.get('call') or 0)
