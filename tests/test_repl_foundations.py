@@ -204,6 +204,88 @@ def test_first_repl_blocker_bounces_and_repeat_is_classified(tmp_path, monkeypat
         store.close()
 
 
+def test_two_spec_smoke_rejections_then_empty_batch_still_allow_recovery(tmp_path, monkeypatch):
+    from router import engine as engine_mod
+    from router.providers import Router
+    from router.repl import session
+    from router.repl.hooks import CompletionLoop
+    from router.repl.pytest_digest import TestDigest
+    from router.store import Store
+    from tests.test_router import model
+
+    class LocalSession(session.Session):
+        maybe_compact = None
+
+        def __init__(self, workspace, run_dir, *args):
+            self.workspace = workspace
+            self.blobs = BlobStore(run_dir / "blobs.db")
+            self.history = ToolHistory()
+            self.repository_ast_index = "app.py:"
+            digest = TestDigest(session.repl_revision(workspace), "all", 24, 0, 0, 0, 0.1)
+            self.verification = VerificationState(collected=24, digest=digest)
+            self.completion_loop = CompletionLoop()
+            self.progress = Progress(max_turns=8)
+            self.active_skills = []
+            self.pending = None
+            self.phase = 0
+            self.patch_notice = self.batch_reads = self.collection_notice = ""
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def enter_phase(self, *args):
+            pass
+
+    monkeypatch.setattr(session, "Session", LocalSession)
+    monkeypatch.setattr(engine_mod, "run_checks", lambda *args, **kwargs: (True, "24 passed"))
+    monkeypatch.setenv("LOWFORGE_REPL_IMAGE", "test-repl")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("value = 0\n")
+    store = Store(tmp_path / "store")
+    store.put("model", model(code_protocol="native"))
+    store.put("project", engine_mod.validate_project({
+        "id": "p", "name": "Spec smoke recovery", "root": str(repo), "goal": "Check the value.",
+        "max_calls": 8, "max_steps": 8, "review": False, "model_preflight": False,
+        "commands": "{python} -m pytest -q",
+    }, store.folder))
+    requirements = [
+        {"id": "R1", "clause": "check a typical case", "symbol": "app.value", "expected_outcome": "zero"},
+        {"id": "R2", "clause": "check an edge case", "symbol": "app.value", "expected_outcome": "int"},
+    ]
+    replies = [{"verify": True, "requirements_matrix": requirements}, {"verify": True},
+               {"finish": True}, {"finish": True}, {}, {"blocked": "test stop"}, {"blocked": "test stop"}]
+    requests = []
+
+    def transport(base, route, key, body, timeout):
+        payload = {"summary": "Check", "actions": [], **replies[len(requests)]}
+        requests.append(body)
+        return {"choices": [{"message": {"role": "assistant", "tool_calls": [{
+            "id": f"call-{len(requests)}", "type": "function",
+            "function": {"name": "submit_actions", "arguments": json.dumps(payload)},
+        }]}}]}
+
+    engine = engine_mod.Engine(store, lambda models, stop, log, keys: Router(models, stop, log, transport))
+    try:
+        run = engine.start("p")
+        engine.thread.join(10)
+        assert not engine.thread.is_alive()
+        saved = store.get("run", run["id"])
+        assert len(requests) == 7, (saved.get("error"), saved.get("traceback"))
+        for index in (3, 4, 5):
+            feedback = requests[index]["messages"][-1]["content"]
+            assert "submit_actions" in feedback and "write action" in feedback
+            assert ".lowforge/spec_smoke_test.py" in feedback and "verify=true" in feedback
+        assert "Action failed:" in requests[5]["messages"][-1]["content"]
+        assert saved["termination_kind"] == "model_blocker"
+    finally:
+        engine.close()
+        store.close()
+
+
 def test_prompt_symbol_check_uses_uncapped_production_ast(tmp_path):
     from router.repl.repo_index import unmatched_prompt_symbols
 

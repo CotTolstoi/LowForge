@@ -41,6 +41,22 @@ class Requirement:
     expected_outcome: str
 
 
+def spec_smoke_repair(requirements: list[Requirement] | None = None) -> str:
+    guidance = (
+        ' Next call submit_actions with a write action whose path is ".lowforge/spec_smoke_test.py" '
+        'and whose content is a complete pytest file. Set verify=true and finish=false. '
+        'Import the actual workspace API and assert concrete expected results and edge cases. '
+        'Name each linked test test_r<k>_* or mark it with # R<k>. '
+        'After the write succeeds, call py_repl with print(lf.test.run()) to record passing evidence before finishing.'
+    )
+    if requirements:
+        guidance += ' Cover these locked requirements: ' + '; '.join(
+            f'{req.id}: {req.symbol} {req.clause} / {req.edge_case} -> {req.expected_outcome}'[:300]
+            for req in requirements
+        )
+    return guidance
+
+
 class RequirementsMatrix:
     """Turn 1-2 locked contract of behavioral requirements (immutable once locked)."""
 
@@ -298,10 +314,7 @@ class LowCoverageGuard:
             changed_file_list=paths,
         )
         if needs_spec_smoke:
-            message += (
-                " Also write .lowforge/spec_smoke_test.py with >=1 non-trivial assert per locked "
-                "requirement (named test_r<k>_* or annotated with # R<k>) and run lf.test.run()."
-            )
+            message += spec_smoke_repair()
         if workspace_root is not None:
             self.unmatched_prompt_symbols = unmatched_prompt_symbols(workspace_root, task_prompt)
         if self.unmatched_prompt_symbols:
@@ -335,7 +348,7 @@ class VerificationState:
             smoke_path = workspace_root / ".lowforge" / "spec_smoke_test.py"
             smoke_res = validate_spec_smoke_file(smoke_path, workspace_root, self.matrix.requirements)
             if not smoke_res["ok"]:
-                return "Spec Smoke Gate: " + "; ".join(smoke_res["errors"])
+                return "Spec Smoke Gate: " + "; ".join(smoke_res["errors"]) + spec_smoke_repair(self.matrix.requirements)
             passed_tails = {nid.split("::")[-1] for nid in digest.passed_nodeids}
             unverified = []
             for req in self.matrix.requirements:
@@ -346,7 +359,7 @@ class VerificationState:
                 return (
                     "Requirements not verified by a passing test on the latest revision: "
                     + ", ".join(unverified)
-                    + ". Ensure .lowforge/spec_smoke_test.py passes in lf.test.run()."
+                    + "." + spec_smoke_repair(self.matrix.requirements)
                 )
         return None
 

@@ -911,6 +911,7 @@ class Engine:
             failures = {}
             escalated_models=set(run.get('escalated_models',[]))
             recent_steps=run.get('recent_steps',[]);stagnant=int(run.get('stagnant_steps',0));response_failures=0
+            invalid_action_attempts = 0
             stagnant_cycles={}
             edit_recovery_granted=set()
             visible_observations={}
@@ -1741,6 +1742,7 @@ class Engine:
                     if matrix_notice and not actions:
                         feedback = matrix_notice
                 except (ValueError, OSError, UnicodeError) as error:
+                    previous_feedback = feedback
                     feedback = redact('Action failed: ' + str(error))
                     if isinstance(error,EditMatchError):
                         recovery_key = fingerprint({'source':before,'error':str(error)})
@@ -1749,6 +1751,11 @@ class Engine:
                             stagnant = 0
                             feedback += (' Re-read the relevant line range and retry with a unique exact old string; '
                                          'preserve unrelated content.')
+                    if repl_session:
+                        invalid_action_attempts += 1
+                        if previous_feedback.startswith('Phase Done Guard: Spec Smoke Gate:'):
+                            feedback += '\n' + previous_feedback
+                        deferred_steps += 1
                     run['feedback']=feedback
                     run['history_digest']=compress_history(run.get('history_digest',''),{
                         'step':step,'summary':summary,'actions':[(a.get('type','?'),a.get('path',a.get('query',''))) for a in actions if isinstance(a,dict)],
@@ -1757,9 +1764,15 @@ class Engine:
                         workspace.checkpoint(run.get('step',0),feedback)
                     save()
                     log(feedback)
-                    stagnant+=1
-                    if stagnant>=4:raise ValueError('Повторні некоректні дії без прогресу: '+str(error))
+                    if repl_session:
+                        if invalid_action_attempts >= 4:
+                            raise ProviderError('Repeated invalid actions without a valid submission: ' + redact(error),
+                                                False, kind='action_validation')
+                    else:
+                        stagnant+=1
+                        if stagnant>=4:raise ValueError('Повторні некоректні дії без прогресу: '+str(error))
                     continue
+                invalid_action_attempts = 0
                 if project.get('fast_path'):
                     answer['finish']=True
                     run['fast_path_response_count']=1
