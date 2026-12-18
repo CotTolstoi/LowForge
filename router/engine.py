@@ -1770,7 +1770,9 @@ class Engine:
                                                 False, kind='action_validation')
                     else:
                         stagnant+=1
-                        if stagnant>=4:raise ValueError('Повторні некоректні дії без прогресу: '+str(error))
+                        if stagnant>=4:
+                            run['termination_kind'] = 'no_progress'
+                            raise ValueError('Повторні некоректні дії без прогресу: '+str(error))
                     continue
                 invalid_action_attempts = 0
                 if project.get('fast_path'):
@@ -1864,6 +1866,7 @@ class Engine:
                         save()
                     if stage_index < len(stages):
                         if stagnant >= 4:
+                            run['termination_kind'] = 'no_progress'
                             raise ValueError('Implementation stage stopped after four steps without progress.')
                         continue
                     answer['finish'] = True
@@ -1886,6 +1889,7 @@ class Engine:
                         'source_changed':actual_change,'feedback':feedback,'verification':verification.evidence()})
                     save()
                     if stagnant>=4:
+                        run['termination_kind'] = 'no_progress'
                         raise ValueError('Чотири кроки без змін або нових прочитаних даних. Зупинено повторення без прогресу.\n'+run.get('report','')[-5000:])
                     continue
                 progress_metrics.setdefault('first_check_call', router.calls)
@@ -1945,7 +1949,9 @@ class Engine:
                         publish_unverified_candidate(run,workspace,summary,log)
                         save()
                         return
-                    if stagnant>=4:raise ValueError('Повторні завершення без виправлення помилок.\n'+report[-5000:])
+                    if stagnant>=4:
+                        run['termination_kind'] = 'no_progress'
+                        raise ValueError('Повторні завершення без виправлення помилок.\n'+report[-5000:])
                     retry_metrics['verification']+=1
                     feedback = 'Verification FAILED. Fix the actual implementation and preserve existing tests:\n' + failure_feedback(report)
                     failures[model_id] = failures.get(model_id, 0) + 1
@@ -2003,7 +2009,9 @@ class Engine:
                     run['fast_path_outcome']='first_patch_accepted'
                 verified_signature=fingerprint(files(workspace.work))
                 if project['review']:
-                    if stagnant>=4:raise ValueError('Повторні завершення без виправлення зауважень рев’ю.')
+                    if stagnant>=4:
+                        run['termination_kind'] = 'no_progress'
+                        raise ValueError('Повторні завершення без виправлення зауважень рев’ю.')
                     feedback = 'Review the complete implementation against the user goal.'
                     review={};review_errors=0
                     for round_ in range(4):
@@ -2082,7 +2090,7 @@ class Engine:
         except Exception as error:
             from traceback import extract_tb
 
-            run['termination_kind'] = (error.kind if isinstance(error, ProviderError) else None) or 'internal_error'
+            run['termination_kind'] = (error.kind if isinstance(error, ProviderError) else None) or run.get('termination_kind') or 'internal_error'
             frames = extract_tb(error.__traceback__, limit=-8)
             # Omit source lines and locals, which can contain credentials.
             trace = '\n'.join(f'{Path(frame.filename).name}:{frame.lineno} in {frame.name}' for frame in frames)

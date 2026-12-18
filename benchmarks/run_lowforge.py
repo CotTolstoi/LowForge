@@ -119,7 +119,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
         runtime_root=None, candidate_snapshot=None, sandbox_preflight=False, verify_on_interruption=False, implementation_stages=(), benchmark_read_recovery=False,
         host_final_verifier=None, host_final_verifier_sha256='', v16_micro=False, otel_output=None,
         lite_host_checks=False, audit_model='', audit_base_url='', audit_key_env='',
-        audit_reasoning_effort='', audit_api_protocol=''):
+        audit_reasoning_effort='', audit_api_protocol='', task_file=None):
     if host_final_verifier is not None:
         if not callable(host_final_verifier) or not isinstance(host_final_verifier_sha256, str) or len(host_final_verifier_sha256) != 64 or any(
                 c not in '0123456789abcdef' for c in host_final_verifier_sha256):
@@ -127,17 +127,27 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
     elif host_final_verifier_sha256:
         raise ValueError('Host final verifier SHA-256 supplied without a verifier')
     folder = Path(workspace).resolve()
+    explicit_task_path = Path(task_file).resolve() if task_file is not None else None
+    if explicit_task_path is not None and not explicit_task_path.is_file():
+        raise ValueError(f'task_file does not exist: {explicit_task_path}')
     if v16_micro:
         manifest = json.loads((folder.parent / 'manifest.json').read_text(encoding='utf-8'))
-        if not any(row['id'] == task_id and Path(row['path']).resolve() == folder for row in manifest):
+        matched = next((row for row in manifest if row['id'] == task_id and Path(row['path']).resolve() == folder), None)
+        if matched is None:
             raise ValueError('workspace does not match the generated v1.6 micro fixture manifest')
-        task = {'task_file': 'task.md', 'acceptance_command': '{python} -m pytest -q -p no:cacheprovider'}
+        task = {
+            'task_file': str(explicit_task_path) if explicit_task_path is not None else 'task.md',
+            'acceptance_command': matched.get('acceptance_command') or '{python} -m pytest -q -p no:cacheprovider',
+            'editable_test_files': matched.get('editable_test_files') or [],
+        }
     else:
         catalog = json.loads((ROOT / 'tasks.json').read_text(encoding='utf-8'))
         task = next((row for row in catalog['tasks'] if row['id'] == task_id), None)
-    if task is None or not task.get('task_file') or not (folder / 'task.md').is_file():
-        raise ValueError('workspace must be a prepared fixture containing task.md')
-    goal = (folder / 'task.md').read_text(encoding='utf-8')
+    task_prompt_path = explicit_task_path if explicit_task_path is not None else (folder / 'task.md')
+    if task is None or not task.get('task_file') or not task_prompt_path.is_file():
+        raise ValueError('workspace must be a prepared fixture containing task.md or a valid --task-file')
+    goal = task_prompt_path.read_text(encoding='utf-8')
+    merged_editable_tests = list(dict.fromkeys([*(task.get('editable_test_files') or []), *editable_test_files]))
     source_hash=hashlib.sha256()
     import router.engine as engine_module
     hashed_sources=sorted(Path(engine_module.__file__).parent.glob('*.py'))
@@ -181,7 +191,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
         'fast_path':fast_path,
         'benchmark_stages': list(implementation_stages),
         'benchmark_read_recovery': benchmark_read_recovery,
-        'editable_test_files':list(editable_test_files)}, data_dir)
+        'editable_test_files': merged_editable_tests}, data_dir)
     store.put('model', profile)
     if audit_model:
         audit_opts = {
@@ -388,6 +398,7 @@ def main(argv=None):
     parser.add_argument('--bridge-max-requests',type=int,default=12)
     parser.add_argument('--bridge-max-tool-calls',type=int,default=12)
     parser.add_argument('--otel-output', type=Path, default=None, help='optional path to copy otel_genai.jsonl')
+    parser.add_argument('--task-file', type=Path, default=None, help='optional external task prompt path (avoids copying task.md into workspace)')
     parser.add_argument('--output', type=Path, required=True); parser.add_argument('--raw-log', type=Path, required=True)
     args = parser.parse_args(argv)
     effective_cli_key_env = args.key_env or args.api_key_env
@@ -421,7 +432,8 @@ def main(argv=None):
                      lite_host_checks=args.lite_host_checks, audit_model=args.audit_model,
                      audit_base_url=args.audit_base_url, audit_key_env=args.audit_key_env,
                      audit_reasoning_effort=args.audit_reasoning_effort,
-                     audit_api_protocol=args.audit_api_protocol)
+                     audit_api_protocol=args.audit_api_protocol,
+                     task_file=args.task_file)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f'LowForge run failed: {error}', file=sys.stderr); return 2
     args.output.parent.mkdir(parents=True, exist_ok=True); args.raw_log.parent.mkdir(parents=True, exist_ok=True)

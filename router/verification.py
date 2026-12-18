@@ -239,18 +239,25 @@ def task_editable_tests(goal, paths):
     result=set()
     for line in str(goal).splitlines():
         if re.search(r"\b(?:do not|don't|never|must not|without)\s+(?:\w+\s+){0,2}"
-                     r'(?:modify|change|update|edit|adjust|rename)\b[^.;\n]*\btests?\b|'
+                     r'(?:modify|change|update|edit|adjust|rename|write|author|populate)\b[^.;\n]*'
+                     r'(?:\btests?\b|\btest_[A-Za-z0-9_./-]+\b|[A-Za-z0-9_./-]+_test\.py)|'
                      r'не\s+(?:змін|оновл|редаг)',line,re.I):
             continue
-        if not re.search(r'\b(?:update|modify|adjust|change|rename|edit)\b|онов\w*|змін\w*|редаг\w*',line,re.I):
-            continue
-        if not re.search(r'\btests?\b|тест\w*',line,re.I):continue
-        named={p.replace('\\','/') for p in re.findall(r'`([^`\n]+)`',line)}
-        named_tests={p for p in paths if is_test(p) and p in named}
-        if named_tests:
-            result.update(named_tests)
-        elif re.search(r'\b(?:existing|project|current)\s+tests\b|наявн\w*\s+тест\w*',line,re.I):
-            result.update(p for p in paths if is_test(p))
+        if re.search(r'\b(?:update|modify|adjust|change|rename|edit)\b|онов\w*|змін\w*|редаг\w*',line,re.I):
+            if re.search(r'\btests?\b|тест\w*',line,re.I):
+                named={p.replace('\\','/') for p in re.findall(r'`([^`\n]+)`',line)}
+                named_tests={p for p in paths if is_test(p) and (
+                    p in named or re.search(rf'(?<![A-Za-z0-9_./-]){re.escape(p)}(?![A-Za-z0-9_./-])', line)
+                )}
+                if named_tests:
+                    result.update(named_tests)
+                elif re.search(r'\b(?:existing|project|current)\s+tests\b|наявн\w*\s+тест\w*',line,re.I):
+                    result.update(p for p in paths if is_test(p))
+        for p in paths:
+            if not is_test(p):
+                continue
+            if re.search(rf'\b(?:write|author|populate)\b(?:\s+\w+){{0,4}}\s+`?{re.escape(p)}`?(?![A-Za-z0-9_./-])', line, re.I):
+                result.add(p)
     return sorted(result)
 
 
@@ -285,9 +292,15 @@ class Verification:
 
     def guard_actions(self, actions):
         if not isinstance(actions,list):raise ValueError('actions має бути масивом')
+        allowed = ', '.join(self.project.get('editable_test_files') or []) or 'none'
         for action in actions:
             if isinstance(action,dict) and action.get('type')!='read' and str(action.get('path','')).casefold() in {n.casefold() for n in self.pinned}:
-                raise ValueError('Зміна початкового тесту заборонена: '+action['path']+'. Додайте окремий тест або вимкніть захист у налаштуваннях.')
+                raise ValueError(
+                    f"Зміна початкового тесту заборонена: {action['path']}. "
+                    f"Додайте окремий тест або вимкніть захист у налаштуваннях. "
+                    f"(Protected test file policy blocked editing '{action['path']}'; "
+                    f"editable_test_files=[{allowed}]. Do not retry editing this file.)"
+                )
 
     def guard_tests(self):
         current=files(self.workspace.work)

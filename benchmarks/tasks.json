@@ -135,6 +135,9 @@
       "weight": 1,
       "fixture": "fixtures/add-parameter",
       "task_file": "task.md",
+      "editable_test_files": [
+        "test_names.py"
+      ],
       "acceptance_command": "{python} -m unittest discover -p test_names.py -v",
       "acceptance": [
         "Independent hidden acceptance tests must pass."
@@ -195,6 +198,9 @@
       "weight": 1,
       "fixture": "fixtures/holdout-intervals",
       "task_file": "task.md",
+      "editable_test_files": [
+        "test_authored.py"
+      ],
       "acceptance_command": "{python} -m unittest discover -p test_authored.py -v",
       "acceptance": [
         "independent hidden behavior and authored tests"
@@ -207,6 +213,9 @@
       "weight": 1,
       "fixture": "fixtures/holdout-ttl-cache",
       "task_file": "task.md",
+      "editable_test_files": [
+        "test_authored.py"
+      ],
       "acceptance_command": "{python} -m unittest discover -p test_authored.py -v",
       "acceptance": [
         "independent hidden behavior and authored tests"
@@ -219,6 +228,9 @@
       "weight": 1,
       "fixture": "fixtures/holdout-csv-ledger",
       "task_file": "task.md",
+      "editable_test_files": [
+        "test_authored.py"
+      ],
       "acceptance_command": "{python} -m unittest discover -p test_authored.py -v",
       "acceptance": [
         "independent hidden behavior and authored tests"

@@ -483,3 +483,206 @@ def test_telemetry_reasoning_tokens_and_prompt_cache_hit_fallback(tmp_path: Path
     rows = [json.loads(line) for line in otel_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert rows[0]["gen_ai.usage.reasoning_tokens"] == 120
     assert rows[-1]["lowforge.kpis"]["total_reasoning_tokens"] == 120
+
+
+def test_holdout_tasks_allow_authored_tests_without_weakening_pinned_tests() -> None:
+    from types import SimpleNamespace
+    from router.verification import Verification, task_editable_tests
+
+    catalog = json.loads((Path(__file__).resolve().parents[1] / "benchmarks" / "tasks.json").read_text(encoding="utf-8"))
+    by_id = {row["id"]: row for row in catalog["tasks"]}
+    for tid in ("holdout-csv-ledger", "holdout-intervals", "holdout-ttl-cache"):
+        assert by_id[tid]["editable_test_files"] == ["test_authored.py"]
+    assert by_id["add-parameter"]["editable_test_files"] == ["test_names.py"]
+
+    paths = {"test_authored.py": "h1", "test_hidden_other.py": "h2", "ledger.py": "h3"}
+    assert task_editable_tests("Write test_authored.py and run it.", paths) == ["test_authored.py"]
+    assert task_editable_tests("Do not write test_authored.py.", paths) == []
+    assert task_editable_tests(
+        "Update the unit tests in test_names.py to cover the default.",
+        {"test_names.py": "a", "test_other.py": "b"},
+    ) == ["test_names.py"]
+
+    verifier = Verification(
+        SimpleNamespace(before=paths),
+        {"commands": "", "goal": "Write test_authored.py and run it.", "editable_test_files": ["test_authored.py"]},
+        Event(),
+        lambda _: None,
+    )
+    verifier.guard_actions([{"type": "write", "path": "test_authored.py", "content": "pass\n"}])
+    with pytest.raises(ValueError) as exc_info:
+        verifier.guard_actions([{"type": "write", "path": "test_hidden_other.py", "content": "pass\n"}])
+    msg = str(exc_info.value)
+    assert "Зміна початкового тесту заборонена: test_hidden_other.py" in msg
+    assert "Protected test file policy blocked editing 'test_hidden_other.py'" in msg
+    assert "editable_test_files=[test_authored.py]" in msg
+
+
+def test_run_lowforge_external_task_file_does_not_require_workspace_task_md(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEST_TASK_FILE_KEY", "sk-task-file-test-never-log")
+    monkeypatch.setenv("LOWFORGE_REPL_IMAGE", "lowforge-repl:1.6-wsl")
+    monkeypatch.setenv("LOWFORGE_FEATURE_LITE", "1")
+
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    (workspace / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (workspace / "test_calc.py").write_text(
+        "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+        encoding="utf-8",
+    )
+    external_prompt = tmp_path / "external_prompt.md"
+    external_prompt.write_text("Fix add(a, b) in calc.py.\n", encoding="utf-8")
+    (tmp_path / "manifest.json").write_text(
+        json.dumps([{"id": "ext_task", "path": str(workspace)}]),
+        encoding="utf-8",
+    )
+
+    class MockHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            payload = json.dumps({
+                "choices": [{
+                    "message": {
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "submit_actions",
+                                "arguments": json.dumps({
+                                    "summary": "Fix add",
+                                    "verify": True,
+                                    "finish": True,
+                                    "actions": [{"type": "edit", "path": "calc.py", "old": "return a - b", "new": "return a + b"}],
+                                }),
+                            },
+                        }],
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 20},
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 10013:
+            pytest.skip("Environment denies loopback sockets")
+        raise
+
+    Thread(target=server.serve_forever, daemon=True).start()
+    out_json = tmp_path / "out" / "run.json"
+    raw_log = tmp_path / "out" / "raw.log"
+    try:
+        rc = run_lowforge.main([
+            "ext_task", str(workspace),
+            "--v16-micro",
+            "--task-file", str(external_prompt),
+            "--no-planner",
+            "--lite-host-checks",
+            "--base-url", f"http://127.0.0.1:{server.server_port}/v1",
+            "--allow-insecure-http",
+            "--api-key-env", "TEST_TASK_FILE_KEY",
+            "--api-protocol", "chat_completions",
+            "--model", "deepseek-flash",
+            "--output", str(out_json),
+            "--raw-log", str(raw_log),
+        ])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert rc == 0
+    assert not (workspace / "task.md").exists()
+    assert json.loads(out_json.read_text(encoding="utf-8"))["status"] == "complete"
+
+
+def test_chat_stream_accumulates_reasoning_content_with_tool_calls() -> None:
+    import time as _time
+    from router.streaming import ChatStream
+
+    metric: dict = {}
+    stream = ChatStream(metric, _time.monotonic(), max_tokens=1024)
+    chunks = [
+        b'data: {"model":"deepseek-flash","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"think 1 "}}]}\n\n',
+        b'data: {"choices":[{"index":0,"delta":{"reasoning_content":"think 2","tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_files","arguments":"{\\"paths\\":[\\"a.py\\"]}"}}]}}]}\n\n',
+        b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":30,"completion_tokens_details":{"reasoning_tokens":12}}}\n\n',
+        b'data: [DONE]\n\n',
+    ]
+    for chunk in chunks:
+        stream.feed(chunk)
+    res = stream.result()
+    msg = res["choices"][0]["message"]
+    assert msg["reasoning_content"] == "think 1 think 2"
+    assert msg["tool_calls"][0]["id"] == "call_1"
+    assert msg["tool_calls"][0]["function"]["name"] == "read_files"
+
+
+def test_engine_preserves_no_progress_termination_kind(tmp_path: Path) -> None:
+    import time as _time
+    from router.engine import Engine
+    from router.store import Store
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (proj / "test_app.py").write_text(
+        "import unittest\n\nclass T(unittest.TestCase):\n    def test_fail(self):\n        self.fail('pending')\n",
+        encoding="utf-8",
+    )
+
+    store = Store(tmp_path / "data")
+    store.put("project", {
+        "id": "p-noprog",
+        "name": "p-noprog",
+        "goal": "Fix app.py",
+        "root": str(proj),
+        "commands": "{python} -m unittest discover -s . -p test_*.py",
+        "max_steps": 10,
+        "max_calls": 10,
+    })
+    store.put("model", {
+        "id": "m1",
+        "name": "mock-code",
+        "model": "deepseek-flash",
+        "base": "http://127.0.0.1:9/v1",
+        "roles": ["code"],
+        "enabled": True,
+        "response_protocol": "text",
+    })
+
+    def transport(base, route, key, body, timeout):
+        return {
+            "choices": [{
+                "message": {"content": json.dumps({"summary": "noop", "actions": [], "verify": False, "finish": False})},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+        }
+
+    engine = Engine(store, lambda models, stop, log, keys: Router(models, stop, log, transport=transport))
+    try:
+        run = engine.start("p-noprog")
+        deadline = _time.time() + 15
+        while _time.time() < deadline:
+            cur = store.get("run", run["id"])
+            if cur.get("status") not in ("queued", "running", "publishing"):
+                run = cur
+                break
+            _time.sleep(0.05)
+    finally:
+        engine.close()
+
+    assert run["status"] == "failed"
+    assert run["termination_kind"] == "no_progress"
