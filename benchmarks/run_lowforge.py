@@ -46,7 +46,7 @@ def model_profile(model_id, base_url, timeout=240, key_env='', max_input_tokens=
     """Build a validated, secret-free provider profile for a benchmark run."""
     record = {'id': ident(), 'name': f'{model_id} benchmark', 'model': model_id,
         'base': base_url, 'roles': list(roles), 'enabled': True, 'key_env': key_env,
-        'timeout': timeout, 'max_output': max_output_tokens, 'context_chars': 48000,
+        'timeout': timeout, 'max_output': max_output_tokens, 'context_chars': min(500000, max(48000, max_input_tokens * 3)),
         'max_input_tokens': max_input_tokens, 'structured_output': structured_output,
         'allow_insecure_http': allow_insecure_http}
     if model_options:

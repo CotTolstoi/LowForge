@@ -265,9 +265,13 @@ class ToolHistory:
         if native:
             calls = assistant.get("tool_calls")
             if calls:
+                reasoning_content = assistant.get("reasoning_content")
                 if isinstance(result, list):
                     by_id = dict(result)
-                    self._messages.append({"role": "assistant", "content": None, "tool_calls": deepcopy(calls)})
+                    assistant_msg: dict[str, Any] = {"role": "assistant", "content": None, "tool_calls": deepcopy(calls)}
+                    if isinstance(reasoning_content, str) and reasoning_content:
+                        assistant_msg["reasoning_content"] = reasoning_content
+                    self._messages.append(assistant_msg)
                     self._meta.append({"turn": effective_turn, "tool_name": "parallel_batch", "protected": True, "masked": False})
                     # Strictly append in exact tool_call_id order returned by the model.
                     for call in calls:
@@ -291,7 +295,10 @@ class ToolHistory:
                         or "Phase Done Guard" in result
                         or (resolved_tool != "read_files" and "Traceback (most recent call last)" in result)
                     )
-                    self._messages.append({"role": "assistant", "content": None, "tool_calls": [deepcopy(call)]})
+                    assistant_msg = {"role": "assistant", "content": None, "tool_calls": [deepcopy(call)]}
+                    if isinstance(reasoning_content, str) and reasoning_content:
+                        assistant_msg["reasoning_content"] = reasoning_content
+                    self._messages.append(assistant_msg)
                     self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": True, "masked": False})
                     self._messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                     self._meta.append({"turn": effective_turn, "tool_name": resolved_tool, "protected": is_protected, "masked": False})

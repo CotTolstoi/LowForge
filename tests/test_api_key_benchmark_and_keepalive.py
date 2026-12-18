@@ -13,6 +13,7 @@ from router.providers import Router, validate_model
 from router.repl.tool_registry import ToolHistory
 from router.responses import responses_payload
 from router.schemas import repl_tool_surface, tool_surface_digest
+from router.telemetry import compute_run_kpis, export_otel_jsonl, otel_request_record, response_fields
 
 
 def test_kv_prefix_stays_byte_identical_across_turns() -> None:
@@ -265,3 +266,220 @@ def test_benchmark_cli_api_key_isolated_audit_and_otel(tmp_path: Path, monkeypat
         assert "sk-secret-value-never-log" not in artifact.read_text(encoding="utf-8")
 
     assert tool_surface_digest() == "3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9"
+
+
+def test_deepseek_reasoning_content_roundtrip_and_kv_prefix() -> None:
+    history = ToolHistory()
+    model = validate_model({
+        "id": "m-ds",
+        "name": "deepseek-low",
+        "model": "deepseek-flash",
+        "base": "https://api.deepseek.com",
+        "roles": ["code"],
+        "api_protocol": "chat_completions",
+        "response_protocol": "native",
+        "reasoning_effort": "low",
+    })
+    seen_bodies: list[dict] = []
+
+    def chat_transport(base, route, key, body, timeout):
+        assert base == "https://api.deepseek.com/v1"
+        assert route == "/chat/completions"
+        seen_bodies.append(json.loads(json.dumps(body)))
+        call_n = len(seen_bodies)
+        if call_n == 1:
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "reasoning_content": "step 1 thought",
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "read_files", "arguments": json.dumps({"paths": ["a.py"]})},
+                        }],
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+            }
+        if call_n == 2:
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "reasoning_content": "step 2 parallel thought",
+                        "tool_calls": [
+                            {"id": "call_2", "type": "function", "function": {"name": "read_files", "arguments": json.dumps({"paths": ["b.py"]})}},
+                            {"id": "call_3", "type": "function", "function": {"name": "read_files", "arguments": json.dumps({"paths": ["c.py"]})}},
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+            }
+        return {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "reasoning_content": "step 3 finish",
+                    "tool_calls": [{
+                        "id": "call_4",
+                        "type": "function",
+                        "function": {"name": "submit_actions", "arguments": json.dumps({"summary": "done", "actions": [], "finish": True})},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+        }
+
+    router = Router([model], Event(), lambda _: None, transport=chat_transport)
+    try:
+        ans1, _ = router.complete("code", "SYS_PROMPT", lambda _: "USER_TASK", tool_history=history)
+        msgs1, exch1, nat1, resp1 = ans1["_tool_exchange"]
+        history.commit(msgs1, exch1, '{"ok":true,"files":{"a.py":"x = 1\\n"}}', native=nat1, responses=resp1)
+
+        ans2, _ = router.complete("code", "SYS_PROMPT", lambda _: "USER_TASK", tool_history=history)
+        msgs2, exch2, nat2, resp2 = ans2["_tool_exchange"]
+        history.commit(
+            msgs2,
+            exch2,
+            [("call_2", '{"ok":true,"files":{"b.py":"y = 2\\n"}}'), ("call_3", '{"ok":true,"files":{"c.py":"z = 3\\n"}}')],
+            native=nat2,
+            responses=resp2,
+        )
+
+        router.complete("code", "SYS_PROMPT", lambda _: "USER_TASK", tool_history=history)
+    finally:
+        router.close()
+
+    assert len(seen_bodies) == 3
+    for body in seen_bodies:
+        assert body["tool_choice"] == "auto"
+        assert "prompt_cache_key" not in body
+
+    # Turn 2 echoes Turn 1 reasoning_content and keeps initial KV prefix byte-identical.
+    assert seen_bodies[1]["messages"][:2] == seen_bodies[0]["messages"]
+    assert seen_bodies[1]["messages"][2]["reasoning_content"] == "step 1 thought"
+    assert seen_bodies[1]["messages"][3]["role"] == "tool"
+
+    # Turn 3 echoes Turn 2 parallel reasoning_content and keeps Turn 2 prefix byte-identical.
+    assert seen_bodies[2]["messages"][:4] == seen_bodies[1]["messages"]
+    assert seen_bodies[2]["messages"][4]["reasoning_content"] == "step 2 parallel thought"
+    assert seen_bodies[2]["messages"][5]["tool_call_id"] == "call_2"
+    assert seen_bodies[2]["messages"][6]["tool_call_id"] == "call_3"
+
+
+def test_thinking_mode_never_sends_named_or_required_tool_choice() -> None:
+    model = validate_model({
+        "id": "m-ds-nonrepl",
+        "name": "deepseek-nonrepl",
+        "model": "deepseek-flash",
+        "base": "https://api.deepseek.com/v1",
+        "roles": ["code"],
+        "api_protocol": "chat_completions",
+        "response_protocol": "native",
+        "reasoning_effort": "low",
+    })
+    seen: list[dict] = []
+
+    def chat_transport(base, route, key, body, timeout):
+        seen.append(json.loads(json.dumps(body)))
+        return {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_sub_1",
+                        "type": "function",
+                        "function": {"name": "submit_actions", "arguments": json.dumps({"summary": "ok", "actions": [], "finish": True})},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+        }
+
+    router = Router([model], Event(), lambda _: None, transport=chat_transport)
+    try:
+        router.complete("code", "SYS", lambda _: "USER")
+    finally:
+        router.close()
+
+    assert len(seen) == 1
+    assert seen[0]["tool_choice"] == "auto"
+
+
+def test_non_deepseek_without_reasoning_content_unchanged() -> None:
+    for extra in ({}, {"reasoning_content": None}, {"reasoning_content": ""}):
+        history = ToolHistory()
+        base_msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}]
+        assistant = {
+            "role": "assistant",
+            "content": None,
+            **extra,
+            "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "read_files", "arguments": '{"paths":["a.py"]}'},
+            }],
+        }
+        history.commit(base_msgs, assistant, '{"ok":true}', native=True, responses=False)
+        req_msgs = history.request("sys", "usr")
+        assert "reasoning_content" not in req_msgs[2]
+
+
+def test_telemetry_reasoning_tokens_and_prompt_cache_hit_fallback(tmp_path: Path) -> None:
+    fields_std = response_fields({
+        "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 250,
+            "prompt_tokens_details": {"cached_tokens": 700},
+            "completion_tokens_details": {"reasoning_tokens": 180},
+        },
+    })
+    assert fields_std["reasoning_tokens"] == 180
+    assert fields_std["cached_input_tokens"] == 700
+
+    fields_fallback = response_fields({
+        "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 250,
+            "prompt_cache_hit_tokens": 640,
+            "completion_tokens_details": {"reasoning_tokens": 120},
+        },
+    })
+    assert fields_fallback["reasoning_tokens"] == 120
+    assert fields_fallback["cached_input_tokens"] == 640
+
+    run = {
+        "id": "ds-run-1",
+        "status": "done",
+        "calls": 1,
+        "model_metrics": {
+            "requests": [{
+                "call": 1,
+                "model": "deepseek-flash",
+                "input_tokens": 1000,
+                "output_tokens": 250,
+                "cached_input_tokens": 640,
+                "reasoning_tokens": 120,
+                "wait_seconds": 0.5,
+            }],
+        },
+    }
+    rec = otel_request_record(run["id"], run["model_metrics"]["requests"][0])
+    assert rec["gen_ai.usage.reasoning_tokens"] == 120
+    assert rec["gen_ai.usage.cache_read.input_tokens"] == 640
+
+    kpis = compute_run_kpis(run)
+    assert kpis["total_reasoning_tokens"] == 120
+    assert kpis["total_cached_input_tokens"] == 640
+
+    otel_path = export_otel_jsonl(tmp_path / "otel.jsonl", run)
+    rows = [json.loads(line) for line in otel_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert rows[0]["gen_ai.usage.reasoning_tokens"] == 120
+    assert rows[-1]["lowforge.kpis"]["total_reasoning_tokens"] == 120

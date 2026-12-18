@@ -245,6 +245,12 @@ def _network_error_kind(error):
     return type(error).__name__.lower()
 
 
+def _is_deepseek(model):
+    base = str(model.get('base') or '').lower()
+    name = str(model.get('model') or '').lower()
+    return 'deepseek.com' in base or name.startswith('deepseek')
+
+
 def normalize_base(value, allow_insecure_http=False):
     value = str(value).strip().rstrip('/')
     url = urllib.parse.urlsplit(value)
@@ -792,7 +798,8 @@ class Router:
                         model.get('capability_profile') or resolve_capability_profile(model['model']).name
                     )
                 locked_profile = PROFILES.get(tool_history.capability_profile) or PROFILES['fast_low_reasoning']
-                body['prompt_cache_key'] = tool_history.cache_key
+                if not _is_deepseek(model):
+                    body['prompt_cache_key'] = tool_history.cache_key
                 if model.get('supports_prompt_cache_options', False):
                     body['prompt_cache_options'] = {'mode': 'explicit', 'ttl': '30m'}
                 if model.get('supports_cache_breakpoints', False):
@@ -827,7 +834,10 @@ class Router:
                     body['tools']=[{'type':'function','function':{'name':'submit_actions',
                         'description':'Submit the next batch of project actions and verification flags to the host.',
                         'parameters':response_schema('code')['json_schema']['schema']}}]
-                    body['tool_choice']={'type':'function','function':{'name':'submit_actions'}}
+                    if model.get('reasoning_effort') in ('low', 'medium', 'high', 'xhigh', 'max'):
+                        body['tool_choice']='auto'
+                    else:
+                        body['tool_choice']={'type':'function','function':{'name':'submit_actions'}}
             is_ollama = (
                 'ollama' in model.get('base', '').lower()
                 or ':11434' in model.get('base', '').lower()
@@ -863,7 +873,7 @@ class Router:
                     'parallel_tool_calls':body.get('parallel_tool_calls'), 'stream':body.get('stream',False),
                     'time_to_first_token_seconds':None,
                     'structured_output':model['structured_output'],'status':'pending',
-                    'input_tokens':None,'cached_input_tokens':None,'output_tokens':None}
+                    'input_tokens':None,'cached_input_tokens':None,'output_tokens':None,'reasoning_tokens':None}
             metric.update(request_fields(body))
             self.metrics['requests']=(self.metrics['requests']+[metric])[-100:]
             if metric.get('image_generation_detected') or metric.get('image_content_detected'):
@@ -983,6 +993,8 @@ class Router:
                             metric[name]=value
                     details=usage.get('prompt_tokens_details') or usage.get('input_tokens_details') or {}
                     cached=details.get('cached_tokens') if isinstance(details,dict) else None
+                    if cached is None:
+                        cached=usage.get('prompt_cache_hit_tokens')
                     if type(cached) is int and cached>=0:metric['cached_input_tokens']=cached
                 if not protocol_fallback_done:
                     text = None

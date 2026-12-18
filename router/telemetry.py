@@ -99,12 +99,15 @@ def response_fields(body):
     usage = body.get('usage') or {}
     details = usage.get('completion_tokens_details') or usage.get('output_tokens_details') or {}
     cached = usage.get('prompt_tokens_details') or usage.get('input_tokens_details') or {}
+    cached_tokens = cached.get('cached_tokens') if isinstance(cached, dict) else None
+    if cached_tokens is None:
+        cached_tokens = usage.get('prompt_cache_hit_tokens')
     choices = body.get('choices') or [{}]
     markers,evidence=image_marker_evidence(body)
     return {'image_marker_evidence':evidence,
             'input_tokens': usage.get('prompt_tokens', usage.get('input_tokens')),
             'output_tokens': usage.get('completion_tokens', usage.get('output_tokens')),
-            'reasoning_tokens': details.get('reasoning_tokens'), 'cached_input_tokens': cached.get('cached_tokens'),
+            'reasoning_tokens': details.get('reasoning_tokens'), 'cached_input_tokens': cached_tokens,
             'finish_reason': choices[0].get('finish_reason'), **markers}
 
 
@@ -119,6 +122,7 @@ def otel_request_record(
     input_tokens = int(request_metric.get('input_tokens') or 0)
     output_tokens = int(request_metric.get('output_tokens') or 0)
     cached_tokens = int(request_metric.get('cached_input_tokens') or 0)
+    reasoning_tokens = int(request_metric.get('reasoning_tokens') or 0)
     cached_ratio = round(cached_tokens / input_tokens, 4) if input_tokens > 0 else 0.0
     rid = str(run_id or '')
     return {
@@ -129,6 +133,7 @@ def otel_request_record(
         'gen_ai.request.model': str(request_metric.get('model') or ''),
         'gen_ai.usage.input_tokens': input_tokens,
         'gen_ai.usage.output_tokens': output_tokens,
+        'gen_ai.usage.reasoning_tokens': reasoning_tokens,
         'gen_ai.usage.cache_read.input_tokens': cached_tokens,
         'gen_ai.server.time_to_first_token': float(request_metric.get('wait_seconds') or 0.0),
         'lowforge.run_id': rid,
@@ -144,6 +149,7 @@ def compute_run_kpis(run: dict[str, Any]) -> dict[str, Any]:
     total_input = sum(int(r.get('input_tokens') or 0) for r in requests)
     total_output = sum(int(r.get('output_tokens') or 0) for r in requests)
     total_cached = sum(int(r.get('cached_input_tokens') or 0) for r in requests)
+    total_reasoning = sum(int(r.get('reasoning_tokens') or 0) for r in requests)
     cache_hit_ratio = round(total_cached / total_input, 4) if total_input > 0 else 0.0
 
     tool_metrics = run.get('tool_metrics') or []
@@ -188,6 +194,7 @@ def compute_run_kpis(run: dict[str, Any]) -> dict[str, Any]:
         'total_input_tokens': total_input,
         'total_output_tokens': total_output,
         'total_cached_input_tokens': total_cached,
+        'total_reasoning_tokens': total_reasoning,
         'cache_hit_ratio': cache_hit_ratio,
         'edit_apply_fail_rate': edit_apply_fail_rate,
         'termination_lag_steps': termination_lag_steps,
