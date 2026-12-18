@@ -686,3 +686,112 @@ def test_engine_preserves_no_progress_termination_kind(tmp_path: Path) -> None:
 
     assert run["status"] == "failed"
     assert run["termination_kind"] == "no_progress"
+
+
+def test_diff_audit_output_limit_does_not_abort_verified_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEST_AUDIT_LIMIT_KEY", "sk-audit-limit-never-log")
+    monkeypatch.setenv("LOWFORGE_REPL_IMAGE", "lowforge-repl:1.6-wsl")
+    monkeypatch.setenv("LOWFORGE_FEATURE_LITE", "1")
+    monkeypatch.setenv("LOWFORGE_AUDIT_THRESHOLD", "1")
+
+    workspace = tmp_path / "fixture"
+    workspace.mkdir()
+    (workspace / "task.md").write_text("Fix add(a, b) in calc.py and mul(a, b) in helper.py.\n", encoding="utf-8")
+    (workspace / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (workspace / "helper.py").write_text("def mul(a, b):\n    return a + b\n", encoding="utf-8")
+    (workspace / "test_calc.py").write_text(
+        "from calc import add\nfrom helper import mul\n\n\ndef test_calc():\n    assert add(2, 3) == 5\n    assert mul(2, 3) == 6\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "manifest.json").write_text(
+        json.dumps([{"id": "bench_audit_limit", "path": str(workspace)}]),
+        encoding="utf-8",
+    )
+
+    class MockAuditLimitHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if body.get("model") == "audit-reviewer":
+                payload = json.dumps({
+                    "choices": [{"message": {"content": None, "reasoning_content": "long thought"}, "finish_reason": "length"}],
+                    "usage": {
+                        "prompt_tokens": 500,
+                        "completion_tokens": 16384,
+                        "completion_tokens_details": {"reasoning_tokens": 16384},
+                    },
+                }).encode("utf-8")
+            else:
+                payload = json.dumps({
+                    "choices": [{
+                        "message": {
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "call_submit_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "submit_actions",
+                                    "arguments": json.dumps({
+                                        "summary": "Fix add and mul",
+                                        "verify": True,
+                                        "finish": True,
+                                        "actions": [
+                                            {"type": "edit", "path": "calc.py", "old": "return a - b", "new": "return a + b"},
+                                            {"type": "edit", "path": "helper.py", "old": "return a + b", "new": "return a * b"},
+                                        ],
+                                    }),
+                                },
+                            }],
+                        },
+                        "finish_reason": "tool_calls",
+                    }],
+                    "usage": {"prompt_tokens": 800, "completion_tokens": 35},
+                }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), MockAuditLimitHandler)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 10013:
+            pytest.skip("Environment denies loopback sockets")
+        raise
+
+    Thread(target=server.serve_forever, daemon=True).start()
+    out_json = tmp_path / "out" / "run.json"
+    raw_log = tmp_path / "out" / "raw.log"
+    try:
+        rc = run_lowforge.main([
+            "bench_audit_limit", str(workspace),
+            "--v16-micro",
+            "--no-planner",
+            "--lite-host-checks",
+            "--base-url", f"http://127.0.0.1:{server.server_port}/v1",
+            "--allow-insecure-http",
+            "--api-key-env", "TEST_AUDIT_LIMIT_KEY",
+            "--api-protocol", "chat_completions",
+            "--reasoning-effort", "low",
+            "--model", "deepseek-flash",
+            "--audit-model", "audit-reviewer",
+            "--audit-reasoning-effort", "high",
+            "--output", str(out_json),
+            "--raw-log", str(raw_log),
+        ])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert rc == 0
+    result = json.loads(out_json.read_text(encoding="utf-8"))
+    assert result["status"] == "complete"
+    assert result["verification_passed"] is True
+    assert "return a + b" in (workspace / "calc.py").read_text(encoding="utf-8")
+    assert "Diff audit failed (output_limit)" in raw_log.read_text(encoding="utf-8")

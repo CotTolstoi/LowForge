@@ -880,14 +880,20 @@ class Engine:
                         if audit_model_available(router):
                             repl_session.audit_rounds += 1
                             clean_diff = build_clean_diff(workspace)
-                            audit_result = run_diff_audit(router, task_prompt, clean_diff)
-                            if audit_result.notes:
-                                run.setdefault('audit_notes', []).extend(audit_result.notes)
-                            repl_completion_event('diff_audit_completed', revision,
-                                                  blockers=len(audit_result.executable_blockers),
-                                                  notes=len(audit_result.notes))
-                            if audit_result.executable_blockers:
-                                return format_audit_blocker_feedback(audit_result.executable_blockers)
+                            try:
+                                audit_result = run_diff_audit(router, task_prompt, clean_diff)
+                            except (ProviderError, ValueError, KeyError, TypeError) as audit_error:
+                                error_kind = getattr(audit_error, 'kind', None) or type(audit_error).__name__
+                                log(f'Diff audit failed ({error_kind}); continuing with verified candidate: {redact(audit_error)[:500]}')
+                                repl_completion_event('diff_audit_failed', revision, error_kind=error_kind)
+                            else:
+                                if audit_result.notes:
+                                    run.setdefault('audit_notes', []).extend(audit_result.notes)
+                                repl_completion_event('diff_audit_completed', revision,
+                                                      blockers=len(audit_result.executable_blockers),
+                                                      notes=len(audit_result.notes))
+                                if audit_result.executable_blockers:
+                                    return format_audit_blocker_feedback(audit_result.executable_blockers)
                         else:
                             log('Diff audit skipped: no model with role=audit configured.')
                     repl_completion_event('guard_pass',revision,plain=plain)
