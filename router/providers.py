@@ -1008,7 +1008,11 @@ class Router:
                             raise
                     try:
                         if choice.get('finish_reason') in ('length', 'max_tokens'):
-                            raise ProviderError('Відповідь обрізано: збільште max_output або зменште розмір однієї зміни',False,kind='output_limit')
+                            raise ProviderError(
+                                'Відповідь обрізано: збільште max_output або зменште розмір однієї зміни',
+                                retryable=tool_history is not None,
+                                kind='output_limit',
+                            )
                         text = choice['message'].get('content')
                         from .protocol import decode_answer,decode_fast_path,native_answer
                         if tool_history is not None:

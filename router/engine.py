@@ -1252,7 +1252,13 @@ class Engine:
                             and router.calls < router.limit):
                         retry_metrics['protocol']+=1
                         feedback = 'The last API response failed: ' + str(error)
-                        if repl_session and error.kind in ('json_format','response_format','provider'):
+                        if repl_session and error.kind == 'output_limit':
+                            feedback += (
+                                '. Your response hit the output token limit before completing a tool call. '
+                                'Keep reasoning brief and emit a smaller batch (2-4 file edits) or one targeted tool call.'
+                            )
+                            repl_session.history.retry(feedback)
+                        elif repl_session and error.kind in ('json_format','response_format','provider'):
                             from .repl.tool_registry import retry_guidance
                             feedback += '. ' + retry_guidance(router.last_repl_native)
                             repl_session.history.retry(feedback)
