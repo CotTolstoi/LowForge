@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import posixpath
 import re
+import shutil
 import tempfile
 import time
 from urllib.parse import urlsplit, unquote
@@ -311,6 +312,8 @@ class Verification:
         problems=[];ast_findings=[];ast_warnings=[];root=self.workspace.work
         self.last_ast_guard_events=[]
         names=files(root) if final else self.workspace.changes()
+        changed_set=set(self.workspace.changes())
+        skip_untouched_js=(self.project.get('command_sandbox','none')=='none' and shutil.which('node') is None)
         scripts=[]
         for name in names:
             path=safe(root,name)
@@ -322,7 +325,7 @@ class Verification:
                     if suffix=='.json':json.loads(text)
                     else:ast.parse(text,filename=name)
                 except (ValueError,SyntaxError,UnicodeError) as error:problems.append(name+': '+str(error))
-            if suffix in ('.js','.mjs','.cjs'):scripts.append(['node','--check',name])
+            if suffix in ('.js','.mjs','.cjs') and not (skip_untouched_js and name not in changed_set):scripts.append(['node','--check',name])
             if suffix=='.html':
                 parser=Assets();parser.feed(self.workspace.text(name))
                 for value in parser.paths:

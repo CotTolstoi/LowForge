@@ -189,7 +189,7 @@ class EditRecoveryTests(Base):
             payload = json.loads(body['messages'][1]['content'])
             calls.append(payload)
             diagnostics = payload.get('current_failure_diagnostics', '')
-            self.assertIn('Application exception: re.error:', diagnostics)
+            self.assertRegex(diagnostics, r'Application exception: re\.(?:error|PatternError):')
             self.assertIn('RemoteDisconnected', diagnostics)
             if len(calls) == 1:
                 return completion({'summary':'Inspect source', 'actions':[{'type':'read','path':'app.py'}]})
