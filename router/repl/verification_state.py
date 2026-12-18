@@ -15,11 +15,12 @@ CONTRACT_SMOKE_HOOK = (
     "[HARNESS HOOK] Pre-existing tests passed ({total_tests_run}); {test_addition_summary}, "
     "and only {changed_files_count} production file(s) changed ({changed_file_list}). Before "
     "finishing, audit EVERY requirement, phase, signature, return type, and error case in the "
-    "user prompt against your diff, and run ONE py_repl behavioral check using Python assert "
-    "statements (plain print does not count) to verify public symbols, signatures, return "
-    "shapes, error cases, and every "
-    "new/changed requirement not covered by existing tests. Patch any missing requirements "
-    "and re-run lf.test.run(); otherwise finish."
+    "user prompt against your diff, and run ONE concise py_repl behavioral check (<= 40-50 lines) "
+    "using Python assert statements over project calls (plain print does not count) to verify public "
+    "symbols, signatures, return shapes, error cases, and every new/changed requirement not covered "
+    "by existing tests. py_repl preserves state across turns, so if one assertion needs adjustment, "
+    "re-run only that targeted check instead of re-emitting the whole script. Patch any missing "
+    "requirements and re-run lf.test.run(); otherwise finish."
 )
 
 _REQ_ID_PATTERN = re.compile(r"R(?:[1-9]|1[0-2])")
@@ -272,17 +273,24 @@ class LowCoverageGuard:
         task_prompt: str = "",
         requirements_count: int = 0,
         spec_smoke_ok: bool = True,
+        editable_test_files: bool = True,
     ) -> str | None:
         self.unmatched_prompt_symbols = []
         changed_prod_files = int(changed_files)
         changed_prod_lines = int(changed_lines)
         has_production_edits = changed_prod_files >= 1 and changed_prod_lines >= 1
         nontrivial_scope = int(repo_prod_files) >= 4 or changed_prod_lines >= 20 or int(task_prompt_chars) >= 600
-        thin_test_evidence = total_tests_run <= 2 or added_test_functions == 0
+        thin_test_evidence = total_tests_run <= 2 or (bool(editable_test_files) and added_test_functions == 0)
         needs_spec_smoke = requirements_count >= 2 and not spec_smoke_ok
         if not has_production_edits or not tests_passed:
             return None
-        if not needs_spec_smoke and (not nontrivial_scope or not thin_test_evidence):
+        unmatched = (
+            unmatched_prompt_symbols(workspace_root, task_prompt)
+            if workspace_root is not None and task_prompt
+            else []
+        )
+        has_unmatched_symbols = bool(unmatched)
+        if not needs_spec_smoke and not has_unmatched_symbols and (not nontrivial_scope or not thin_test_evidence):
             return None
         if not needs_spec_smoke and (behavioral_smoke_passed or added_test_functions > 0):
             self.pending_revisions.discard(workspace_rev)
@@ -315,8 +323,7 @@ class LowCoverageGuard:
         )
         if needs_spec_smoke:
             message += spec_smoke_repair()
-        if workspace_root is not None:
-            self.unmatched_prompt_symbols = unmatched_prompt_symbols(workspace_root, task_prompt)
+        self.unmatched_prompt_symbols = unmatched
         if self.unmatched_prompt_symbols:
             symbols = ", ".join(self.unmatched_prompt_symbols)
             message += (
@@ -334,6 +341,33 @@ class VerificationState:
     fast_revision: str | None = None
     smoke_revision: str | None = None
     matrix: RequirementsMatrix | None = None
+
+    def record_host_pass(self, workspace_rev: str, report: str) -> TestDigest:
+        """Credit a passing host test run for the exact workspace revision."""
+        text = str(report or "")
+        passed = 0
+        skipped = 0
+        if match := re.search(r"\b(\d+)\s+passed\b", text):
+            passed = int(match.group(1))
+        elif match := re.search(r"\bRan\s+(\d+)\s+tests?\b", text):
+            passed = int(match.group(1))
+        elif match := re.search(r"(?m)^#\s*pass\s+(\d+)\b", text):
+            passed = int(match.group(1))
+        if match := re.search(r"\b(\d+)\s+skipped\b", text):
+            skipped = int(match.group(1))
+        if passed <= 0:
+            passed = max(1, int(self.collected or 1))
+        digest = TestDigest(
+            workspace_rev=workspace_rev,
+            scope="all",
+            passed=passed,
+            failed=0,
+            errors=0,
+            skipped=skipped,
+            duration_sec=0.0,
+        )
+        self.digest = digest
+        return digest
 
     def requirements_blocker(self, workspace_rev: str, workspace_root: Path | None = None) -> str | None:
         if self.matrix is None or not self.matrix.requirements:

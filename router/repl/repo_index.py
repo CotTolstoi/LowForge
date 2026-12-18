@@ -8,6 +8,7 @@ import keyword
 import math
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 MAX_REPO_INDEX_CHARS = 4000
@@ -20,7 +21,11 @@ _FUNCTION_REFERENCE = re.compile(r"(?:(?:[a-z_][a-z0-9_]*\.)+([a-z_][a-z0-9_]*)(
 _PLAIN_REFERENCE = re.compile(
     r"(?<![\w.])(?:(?:[a-z_][a-z0-9_]*\.)*([A-Z][A-Za-z0-9]*)\.([a-z_][a-z0-9_]*)\b(?!\.\w)"
     r"|(?:[a-z_][a-z0-9_]*\.)*([a-z_][a-z0-9_]*)(?=\())")
-_IGNORED_FUNCTIONS = set(dir(builtins)) | set(keyword.kwlist) | {"pytest"}
+_IGNORED_FUNCTIONS = set(dir(builtins)) | set(keyword.kwlist) | {
+    "pytest", "dumps", "loads", "sleep", "monotonic", "fromtimestamp", "isoformat", "strftime", "strptime",
+}
+_IGNORED_QUALIFIERS = {"self", "cls", "super"}
+_STDLIB_MODULES = set(getattr(sys, "stdlib_module_names", ()))
 
 
 def _excluded(path: Path) -> bool:
@@ -131,45 +136,71 @@ def _class_attributes(node: ast.ClassDef) -> set[str]:
     return names
 
 
-def _prompt_references(task_prompt: str) -> dict[str, tuple[str | None, str]]:
-    references: dict[str, tuple[str | None, str]] = {}
+def _prompt_reference_details(task_prompt: str) -> dict[str, tuple[str | None, str, str | None, bool]]:
+    references: dict[str, tuple[str | None, str, str | None, bool]] = {}
 
-    def record(owner: str | None, name: str) -> None:
+    def record(owner: str | None, name: str, qualifier: str | None = None, has_parens: bool = False) -> None:
+        if qualifier and (qualifier in _STDLIB_MODULES or qualifier in _IGNORED_QUALIFIERS):
+            return
         if name not in _IGNORED_FUNCTIONS and not name.startswith(("test_", "__")):
-            references[f"{owner}.{name}" if owner else name] = (owner, name)
+            references[f"{owner}.{name}" if owner else name] = (owner, name, qualifier, has_parens)
 
     def scan_plain(start: int, end: int) -> None:
         for owner, method, function in _PLAIN_REFERENCE.findall(task_prompt, start, end):
-            record(owner or None, method or function)
+            record(owner or None, method or function, has_parens=True)
 
     cursor = 0
     for span in _CODE_SPAN.finditer(task_prompt):
         scan_plain(cursor, span.start())
         cursor = span.end()
         code = span[1].strip()
+        has_parens = "(" in code
         if method := _METHOD_REFERENCE.fullmatch(code):
-            record(*method.groups())
+            record(*method.groups(), has_parens=has_parens)
         elif function := _FUNCTION_REFERENCE.fullmatch(code):
-            record(None, function[1] or function[2])
+            if function[1]:
+                prefix = code.split("(", 1)[0].rsplit(".", 1)[0]
+                qualifier = prefix.split(".")[0] if prefix else None
+                record(None, function[1], qualifier=qualifier, has_parens=has_parens)
+            else:
+                record(None, function[2], has_parens=has_parens)
     scan_plain(cursor, len(task_prompt))
     return references
 
 
+def _prompt_references(task_prompt: str) -> dict[str, tuple[str | None, str]]:
+    return {
+        symbol: (owner, name)
+        for symbol, (owner, name, _qual, _parens) in _prompt_reference_details(task_prompt).items()
+    }
+
+
 def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
     """Check quoted and plain code references against the uncapped production AST."""
-    references = _prompt_references(task_prompt)
+    references = _prompt_reference_details(task_prompt)
     if not references:
         return []
 
     functions: set[str] = set()
     attributes: dict[str, set[str]] = {}
     bases: dict[str, set[str]] = {}
-    for _, tree in _production_trees(root):
+    param_names: set[str] = set()
+    module_names: set[str] = set()
+    for rel, tree in _production_trees(root):
+        rel_path = Path(rel)
+        module_names.add(rel_path.stem)
+        module_names.update(rel_path.parts[:-1])
         if tree is None:
             continue
         for node in ast.walk(tree):
             if isinstance(node, _FUNCTIONS):
                 functions.add(node.name)
+                for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                    param_names.add(arg.arg)
+                if node.args.vararg is not None:
+                    param_names.add(node.args.vararg.arg)
+                if node.args.kwarg is not None:
+                    param_names.add(node.args.kwarg.arg)
             elif isinstance(node, ast.ClassDef):
                 attributes.setdefault(node.name, set()).update(_class_attributes(node))
                 bases.setdefault(node.name, set()).update(
@@ -189,9 +220,16 @@ def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
         return False
 
     missing = []
-    for symbol, (owner, name) in references.items():
-        if (owner is None and name not in functions
-                or owner in attributes and not has_attribute(owner, name)):
+    for symbol, (owner, name, qualifier, has_parens) in references.items():
+        if owner is None:
+            if name in functions or name in param_names:
+                continue
+            if qualifier is not None and not has_parens and qualifier not in module_names:
+                continue
+            missing.append(symbol)
+            if len(missing) == 8:
+                break
+        elif owner in attributes and not has_attribute(owner, name):
             missing.append(symbol)
             if len(missing) == 8:
                 break

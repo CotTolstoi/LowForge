@@ -621,6 +621,8 @@ class Session:
                     batch_report: dict[str, Any] | None = None) -> None:
         # A smoke check is evidence only for the exact workspace state it inspected.
         self._reset_behavioral_smoke()
+        if changed:
+            self.verification.digest = None
         self.progress.patch_applied()
         if getattr(self, "repo_graph", None) is not None:
             self.repo_graph.update(changed)

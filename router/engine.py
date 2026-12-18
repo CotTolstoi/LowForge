@@ -148,12 +148,14 @@ Continue implementing and verifying until all requirements are complete.
 1. Use the host repository AST outline in the initial context to choose relevant modules and signatures.
 2. Batch related source reads. Use py_repl for targeted searches and checks.
 3. Batch independent edits across 3–4 files per submit_actions call, up to 12 actions. Fix Auto Fast Gate errors.
-4. Run print(lf.test.run()) after edits. Passing existing tests confirms only that
-   those tests found no regression; it does NOT prove the user's request is complete.
-   Before finishing, audit EVERY requested feature, phase, signature, return shape,
-   default, and error/edge case in the user's prompt against the implementation and
-   current diff. Run a behavioral check for requested behavior not covered by tests.
-   If the phase collected zero tests, follow the host's Fast Gate and smoke import checks.
+4. If host Auto Fast Gate already passed all tests on the current revision and every
+   requirement in the prompt is covered, finish directly without re-running lf.test.run().
+   Otherwise run print(lf.test.run()) after edits. Passing existing tests confirms only
+   no regression; if any requested feature, signature, return shape, default, or error
+   case is uncovered by tests, run ONE concise py_repl check (<= 40-50 lines) using
+   Python assert statements over project calls (plain print does not qualify). py_repl
+   preserves state across turns, so re-run only a failing assertion rather than re-emitting
+   the whole script. If the phase collected zero tests, follow Fast Gate and smoke checks.
 '''
 
 
@@ -849,7 +851,8 @@ class Engine:
                         changed_file_list=production,
                         repo_prod_files=repo_prod_files, task_prompt_chars=len(task_prompt),
                         workspace_root=repl_session.workspace, task_prompt=task_prompt,
-                        requirements_count=req_count, spec_smoke_ok=smoke_ok)
+                        requirements_count=req_count, spec_smoke_ok=smoke_ok,
+                        editable_test_files=bool(project.get('editable_test_files')))
                     repl_completion_event('contract_smoke_gate_evaluated', revision,
                                           changed_prod_files=len(production), changed_prod_lines=changed_lines,
                                           changed_file_list=production, total_tests_run=total_tests,
@@ -1895,7 +1898,15 @@ class Engine:
                             ok,report=verification.run_all(selection=names,force=answer.get('verify',False))
                             run['report']=report;run['verification']=verification.evidence();save()
                             if not ok:retry_metrics['verification']+=1
-                            feedback=('Intermediate checks PASSED. Continue remaining requirements.' if ok else 'Intermediate checks FAILED or pending. Fix actual defects:\n'+failure_feedback(report))
+                            if ok and repl_session and has_current_test_evidence(verification, workspace):
+                                from .repl.session import repl_revision as _repl_rev
+                                host_digest = repl_session.verification.record_host_pass(_repl_rev(workspace.work), report)
+                                feedback = (
+                                    f'Intermediate checks PASSED ({host_digest.passed} test(s) passed on current revision; '
+                                    'verification recorded). If all requirements are complete, finish directly without re-running lf.test.run().'
+                                )
+                            else:
+                                feedback=('Intermediate checks PASSED. Continue remaining requirements.' if ok else 'Intermediate checks FAILED or pending. Fix actual defects:\n'+failure_feedback(report))
                     run['history_digest']=compress_history(run.get('history_digest',''),{
                         'step':step,'summary':summary,'actions':[(a['type'],a.get('path',a.get('query',''))) for a in actions],
                         'source_changed':actual_change,'feedback':feedback,'verification':verification.evidence()})
