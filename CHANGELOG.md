@@ -2,6 +2,33 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.6.1] - 2026-12-19
+
+Release `v1.6.1` hardens repository staging, JS/Node.js syntax & test handling, `LowCoverageGuard`, Python 3.13+ regex compatibility, and REPL container Node.js support on top of `v1.6.0` (`f55aced`).
+
+### Fixed
+- **Preserve source-bearing `bin/` entrypoints & detect `node --test` (`5ae4072`):** Stopped ignoring non-binary/source-bearing `bin/` entrypoints during workspace staging (`router/workspace.py`) and recognized `node --test` runs as test executions (`router/checks.py`).
+- **Tighten `LowCoverageGuard`, credit Auto Fast Gate, align `py_repl` checks (`3b24526`):** Tightened `LowCoverageGuard` enforcement, credited Auto Fast Gate checks properly, and aligned `py_repl` verification tracking across `router/engine.py`, `router/repl/repo_index.py`, `router/repl/session.py`, and `router/repl/verification_state.py`.
+- **Skip `node --check` on untouched JS without Node & accept `re.PatternError` on Python 3.13+ (`37860d7`):** Avoided running `node --check` on unmodified JS files when Node.js is absent (`router/verification.py`) and accepted `re.PatternError` alongside `re.error` in `tests/test_edit_recovery.py`.
+
+### Changed
+- **Node.js 22 LTS in REPL container (`tools/repl/Dockerfile`, `REPL_SETUP.md`):** Added a multi-stage `node:22-slim` copy (`ARG NODE_IMAGE=node:22-slim`) alongside Python 3.12 + `pytest==8.4.2` so JS/Node.js verification runs inside the REPL image without external host tooling.
+- **Version bump:** Updated `router/__init__.py` (`VERSION = '1.6.1'`) and `benchmarks/run_lowforge.py` (`tool_version = '1.6.1'`), preserving `schema_version: 1`.
+
+### Benchmark Verification (`deepseek-flash`, `--reasoning-effort low`, WSL2 `ext4`, off-peak)
+- **4-task frozen control suite (`37860d7`, `lowforge-repl:1.6.1-wsl`):** **`4/4` (`100%`, `132/132` tests)** in `295.14 s` total (`42` calls, `$0.07080` off-peak):
+  - `bench_ledgerflow_v2`: `48/48` (`15` calls, `135.79 s`, `93.0%` cache hit, `$0.03545`)
+  - `task_js_config_engine`: `28/28` (`6` calls, `57.62 s`, `92.4%` cache hit, `$0.01228`)
+  - `task_sqlite_jobqueue`: `28/28` (`12` calls, `39.59 s`, `92.8%` cache hit, `$0.01031`)
+  - `task_py_schedule_cache`: `28/28` (`9` calls, `62.14 s`, `92.8%` cache hit, `$0.01275`)
+- **Head-to-Head Pilot (`n=1`, 4 frozen tasks, off-peak):** LowForge `v1.6.1` `4/4` (`132/132`, `295.14 s`, `42` calls, `$0.07080`) vs OpenCode `4/4` (`132/132`, `333.25 s`, `42` calls, `$0.05426`) vs Aider `3/4` (`131/132`, `402.87 s`, `22` calls, `$0.11157`).
+- **4-task unseen generalization gate (`37860d7`, `lowforge-repl:1.6.1-wsl`):** **`4/4` (`100%` external pass, `0` unauthorized test tampering)** in `54.12 s` total (`27` calls, `$0.00882` off-peak; `$0.01067` combined Phase 2 spend including `$0.00185` initial screening):
+  - `add-parameter`: PASS (`score_task` + `hidden_acceptance` `1.0`), `3` calls, `4.01 s`, `70.6%` cache hit, `$0.00080`.
+  - `sqlite-app`: PASS (`score_task`), `4` calls, `7.52 s`, `77.7%` cache hit, `$0.00125`.
+  - `web-ui`: PASS (`score_task` via Node.js `v22.24.0`), `16` calls, `33.07 s`, `93.8%` cache hit, `$0.00522`.
+  - `holdout-csv-ledger`: PASS (`score_task` + `holdout_protocol_20261021` `1.0`), `4` calls, `9.52 s`, `92.5%` cache hit, `$0.00155`.
+- *Screening note:* `holdout-ttl-cache` scored `3/4` (`0.75`) in initial unseen screening due to an underspecified `TypeError` vs `ValueError` fixture prompt (`bool` input handling) rather than a harness failure.
+
 ## [1.6.0] - 2026-12-18
 
 Release `v1.6.0` advances `main` (`5b35ce7`) beyond `v1.5-rc1` (annotated tag `a996246` -> commit `cc20f97`) and `v1.6.0-rc1` (`2f432e6` -> commit `bb6a680`).

@@ -1,4 +1,4 @@
-# LowForge v1.6.0
+# LowForge v1.6.1
 
 Local, test-driven coding router with isolated workspace execution, canonical 4-tool REPL surface (`read_files`, `py_repl`, `py_poll`, `submit_actions`), persistent HTTP/1.1 keep-alive transport, DeepSeek thinking-mode (`reasoning_content`) round-tripping, and OpenTelemetry GenAI JSONL telemetry.
 
@@ -8,7 +8,7 @@ Run from the repository root inside your Python environment (WSL2 `ext4` recomme
 
 ```bash
 export LOWFORGE_API_KEY="your-provider-key"   # e.g., DEEPSEEK_API_KEY
-export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6-wsl"
+export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.1-wsl"
 
 python -m benchmarks.run_lowforge \
   <task_id> <workspace_dir> \
@@ -33,6 +33,27 @@ Optional isolated Level-C diff audit (`role="audit"`, opt-in):
 - Pass `--audit-model`, `--audit-base-url`, `--audit-key-env`, `--audit-reasoning-effort`, and `--audit-api-protocol`.
 - When using `deepseek-flash` for `role="audit"`, note that `high` (and DeepSeek's `medium` alias) can exhaust `16,384` reasoning tokens on large diffs (`diff_audit_failed` degrades gracefully without aborting verified runs); use `low` effort or a higher `max_output_tokens` ceiling when enabling live audit.
 
+## Head-to-Head Comparisons (Pilot, n=1)
+
+Measured across the 4 frozen benchmark tasks on WSL2 `ext4` (`deepseek-flash`, off-peak DeepSeek rates, `2026-12-18`, auxiliary `role="audit"` disabled):
+
+| Task | LowForge `v1.6.1` (`37860d7`) | OpenCode | Aider |
+|---|---|---|---|
+| `bench_ledgerflow_v2` | **`48/48`** (`135.79 s`, `15` calls, `$0.03545`) | `48/48` (`130.80 s`, `18` calls, `$0.03417`) | `48/48` (`176.88 s`, `7` calls, `$0.05532`) |
+| `task_js_config_engine` | **`28/28`** (`57.62 s`, `6` calls, `$0.01228`) | `28/28` (`26.56 s`, `7` calls, `$0.00670`) | `27/28` (`135.79 s`, `7` calls, `$0.03395`) |
+| `task_sqlite_jobqueue` | **`28/28`** (`39.59 s`, `12` calls, `$0.01031`) | `28/28` (`147.33 s`, `10` calls, `$0.00709`) | `28/28` (`42.09 s`, `4` calls, `$0.01137`) |
+| `task_py_schedule_cache` | **`28/28`** (`62.14 s`, `9` calls, `$0.01275`) | `28/28` (`28.56 s`, `7` calls, `$0.00631`) | `28/28` (`48.11 s`, `4` calls, `$0.01093`) |
+| **Total (`n=1` pilot)** | **`4/4` (`132/132`)** · `295.14 s` · `42` calls · `$0.07080` | **`4/4` (`132/132`)** · `333.25 s` · `42` calls · `$0.05426` | `3/4` (`131/132`) · `402.87 s` · `22` calls · `$0.11157` |
+
+## v1.6.1 Unseen Generalization Gate (`benchmarks/tasks.json`, `deepseek-flash` `low`)
+
+Executed sequentially on `37860d7` with `lowforge-repl:1.6.1-wsl` (`4/4` external pass, zero unauthorized test tampering, `27` calls, `54.12 s`, `$0.00882` off-peak):
+- `add-parameter` (`editable_test_files: ["test_names.py"]`): PASS (`score_task` + `hidden_acceptance` `1.0`), `3` calls, `4.01 s`, `70.6%` cache hit, `$0.00080`.
+- `sqlite-app`: PASS (`score_task`), `4` calls, `7.52 s`, `77.7%` cache hit, `$0.00125`.
+- `web-ui` (Node.js `v22.24.0`): PASS (`score_task` `node tests/filter.test.js`), `16` calls, `33.07 s`, `93.8%` cache hit, `$0.00522`.
+- `holdout-csv-ledger` (`editable_test_files: ["test_authored.py"]`): PASS (`score_task` + `holdout_protocol_20261021` `1.0`), `4` calls, `9.52 s`, `92.5%` cache hit, `$0.00155`.
+- Note: in initial unseen screening, `holdout-ttl-cache` scored `3/4` (`0.75`) due to an underspecified `TypeError` vs `ValueError` fixture prompt (`bool` input handling) rather than a harness failure.
+
 ## v1.6.0 Benchmark Snapshot (`bench_ledgerflow_v2`, `deepseek-flash` `low`)
 
 Measured in paired A/B trials on WSL2 `ext4` (off-peak DeepSeek rates, `2026-12-18`, auxiliary `role="audit"` disabled):
@@ -50,10 +71,9 @@ Measured in paired A/B trials on WSL2 `ext4` (off-peak DeepSeek rates, `2026-12-
 - Raw unmodified `v1.5-rc1` (`P0`) failed at Turn 2 (`context_chars=48000` cap); `P1–P5` scaled `context_chars` externally and added a local `127.0.0.1` DeepSeek compatibility proxy.
 - `4/5` `v1.5-rc1` runs (`P1`, `P3`, `P4`, `P5`) died fatally on `output_limit`, whereas `v1.6.0` recovered cleanly via bounded REPL `output_limit` retries (`4` recoveries across `P1–P5`, `5` incl. `P0`).
 - `v1.5-rc1` in `P2` failed at call `13` due to a cross-version REPL image mismatch (`TestDigest.__init__` receiving `passed_nodeids` from `lowforge-repl:1.6-wsl`), not a standalone `v1.5-rc1` regression.
-- Validation scope: Gate 1 (`bench_ledgerflow_v2`) plus 3 smoke tasks (`holdout-csv-ledger`, `holdout-intervals`, `py-bugfix`) on `deepseek-flash`; Gate 2/3 multi-task validation remains pending.
-- Pre-existing offline test caveats (non-regression): `test_recent_routes_survive_compaction_of_merged_source` (pre-existing since `v1.5-rc1`) and `test_server_regex_cause_reaches_executor_after_intermediate_read` on Python 3.14 (`re.PatternError:` vs `re.error:`); see [CHANGELOG.md](CHANGELOG.md) for details.
+- Full offline `ext4` pytest suite passes (`0` failures); Python 3.13+ `re.PatternError` compatibility is resolved in `v1.6.1`.
 
 ## Invariants & Branch Scope
 - Canonical 4-tool surface digest (`router.schemas.tool_surface_digest()`): `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`.
-- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.0`.
+- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.1`.
 - See [CHANGELOG.md](CHANGELOG.md) for full release notes and [BUILDING.md](BUILDING.md) for build details.

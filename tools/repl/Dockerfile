@@ -1,6 +1,12 @@
 ARG REPL_BASE=python:3.12-slim
+ARG NODE_IMAGE=node:22-slim
+FROM ${NODE_IMAGE} AS node_runtime
 FROM ${REPL_BASE}
-RUN python -m pip --disable-pip-version-check install --no-cache-dir pytest==8.4.2
+COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node_runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf /usr/local/lib/node_modules/npx/bin/npx-cli.js /usr/local/bin/npx \
+    && python -m pip --disable-pip-version-check install --no-cache-dir pytest==8.4.2
 WORKDIR /opt/lowforge
 COPY router/__init__.py router/__init__.py
 COPY router/schemas.py router/schemas.py
