@@ -1,6 +1,9 @@
 # LowForge v1.6.1
 
-Local, test-driven coding router with isolated workspace execution, canonical 4-tool REPL surface (`read_files`, `py_repl`, `py_poll`, `submit_actions`), persistent HTTP/1.1 keep-alive transport, DeepSeek thinking-mode (`reasoning_content`) round-tripping, and OpenTelemetry GenAI JSONL telemetry.
+[![Tests](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml/badge.svg)](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+LowForge is a lightweight headless coding-agent harness with a fixed 4-tool REPL surface (`read_files`, `py_repl`, `py_poll`, `submit_actions`), programmatic test-tamper protection, and OpenTelemetry GenAI JSONL telemetry for reproducible LLM benchmarks. Unlike interactive TUI coding agents such as OpenCode or Aider, LowForge runs bounded, scriptable edit-and-verify sessions inside isolated workspaces with persistent HTTP/1.1 keep-alive transport and DeepSeek thinking-mode (`reasoning_content`) round-tripping.
 
 ## Quickstart (API-Key Benchmark CLI)
 
@@ -77,3 +80,7 @@ Measured in paired A/B trials on WSL2 `ext4` (off-peak DeepSeek rates, `2026-12-
 - Canonical 4-tool surface digest (`router.schemas.tool_surface_digest()`): `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`.
 - Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.1`.
 - See [CHANGELOG.md](CHANGELOG.md) for full release notes and [BUILDING.md](BUILDING.md) for build details.
+
+## License
+
+Released under the MIT License — see [LICENSE](LICENSE).

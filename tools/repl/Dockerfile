@@ -5,7 +5,7 @@ FROM ${REPL_BASE}
 COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node_runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -sf /usr/local/lib/node_modules/npx/bin/npx-cli.js /usr/local/bin/npx \
+    && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && python -m pip --disable-pip-version-check install --no-cache-dir pytest==8.4.2
 WORKDIR /opt/lowforge
 COPY router/__init__.py router/__init__.py
