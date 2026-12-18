@@ -51,6 +51,7 @@ Measured in paired A/B trials on WSL2 `ext4` (off-peak DeepSeek rates, `2026-12-
 - `4/5` `v1.5-rc1` runs (`P1`, `P3`, `P4`, `P5`) died fatally on `output_limit`, whereas `v1.6.0` recovered cleanly via bounded REPL `output_limit` retries (`4` recoveries across `P1–P5`, `5` incl. `P0`).
 - `v1.5-rc1` in `P2` failed at call `13` due to a cross-version REPL image mismatch (`TestDigest.__init__` receiving `passed_nodeids` from `lowforge-repl:1.6-wsl`), not a standalone `v1.5-rc1` regression.
 - Validation scope: Gate 1 (`bench_ledgerflow_v2`) plus 3 smoke tasks (`holdout-csv-ledger`, `holdout-intervals`, `py-bugfix`) on `deepseek-flash`; Gate 2/3 multi-task validation remains pending.
+- Pre-existing offline test caveats (non-regression): `test_recent_routes_survive_compaction_of_merged_source` (pre-existing since `v1.5-rc1`) and `test_server_regex_cause_reaches_executor_after_intermediate_read` on Python 3.14 (`re.PatternError:` vs `re.error:`); see [CHANGELOG.md](CHANGELOG.md) for details.
 
 ## Invariants & Branch Scope
 - Canonical 4-tool surface digest (`router.schemas.tool_surface_digest()`): `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`.
