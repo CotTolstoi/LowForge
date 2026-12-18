@@ -16,7 +16,7 @@ class EditMatchError(ValueError):
     """An exact edit has zero or multiple matches; the batch is unchanged."""
 
 SKIP = {'.git', '.hg', '.svn', '.lowforge', '.router', '.venv', 'venv', 'node_modules',
-        '__pycache__', 'bin', 'obj', 'dist', 'build', 'target', '.next', '.pytest_cache', '.idea', '.vs',
+        '__pycache__', 'obj', 'dist', 'build', 'target', '.next', '.pytest_cache', '.idea', '.vs',
         'test-results', 'playwright-report', 'blob-report', 'coverage', 'htmlcov', '.nyc_output', '.coverage'}
 MAX_FILE = 512 * 1024
 MAX_ASSET = 16 * 1024 * 1024
@@ -24,6 +24,11 @@ MAX_TOTAL = 64 * 1024 * 1024
 MAX_TEXT_CACHE = 4 * 1024 * 1024
 SPEC_SMOKE_PATH = '.lowforge/spec_smoke_test.py'
 ARTIFACT_SUFFIXES={'.dll','.exe','.pdb','.pyc','.class','.jar','.map'}
+_BIN_SOURCE_SUFFIXES = {'.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.pyw',
+                        '.sh', '.bash', '.zsh', '.rb', '.pl', '.php', '.lua', '.go', '.rs'}
+_BIN_BINARY_SUFFIXES = ARTIFACT_SUFFIXES | {'.so', '.o', '.a', '.dylib', '.lib', '.pyo'}
+_BUILD_BIN_SUBDIRS = {'debug', 'release', 'x86', 'x64', 'anycpu', 'arm64'}
+_DOTNET_PROJECT_PATTERNS = ('*.csproj', '*.fsproj', '*.vbproj', '*.sln', '*.slnx')
 SECRET_PATTERNS=(
     ('AWS access key',re.compile(r'\bAKIA[0-9A-Z]{16}\b')),
     ('private key',re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')),
@@ -33,11 +38,64 @@ SECRET_PATTERNS=(
 PLACEHOLDERS=('example','sample','changeme','change_me','your_','dummy','placeholder','<', 'xxxx')
 
 
-def private(name):
+def _is_build_bin_dir(bin_dir: Path) -> bool:
+    """Return True when bin_dir is a compiled/.NET build directory rather than source scripts."""
+    parent = bin_dir.parent
+    if (parent / 'obj').is_dir():
+        return True
+    try:
+        if any(any(parent.glob(pattern)) for pattern in _DOTNET_PROJECT_PATTERNS):
+            return True
+    except OSError:
+        pass
+    if not bin_dir.is_dir() or linked(bin_dir):
+        return False
+    file_count = 0
+    all_binary = True
+    for base, dirs, names in os.walk(bin_dir, followlinks=False):
+        dirs[:] = [d for d in dirs if not linked(Path(base) / d)]
+        for name in names:
+            fp = Path(base) / name
+            if linked(fp):
+                continue
+            file_count += 1
+            suffix = fp.suffix.lower()
+            if suffix in _BIN_SOURCE_SUFFIXES:
+                return False
+            if suffix in _BIN_BINARY_SUFFIXES:
+                continue
+            if suffix == '':
+                try:
+                    with fp.open('rb') as handle:
+                        head = handle.read(512)
+                except OSError:
+                    all_binary = False
+                    continue
+                if head.startswith(b'#!') and b'\x00' not in head:
+                    return False
+                if b'\x00' in head or head.startswith(b'\x7fELF'):
+                    continue
+            all_binary = False
+    return file_count > 0 and all_binary
+
+
+def _is_build_bin_path(p: PurePosixPath, root: Path | None = None) -> bool:
+    for idx, part in enumerate(p.parts):
+        if part.casefold() != 'bin':
+            continue
+        next_part = p.parts[idx + 1].casefold() if idx + 1 < len(p.parts) else None
+        if next_part in _BUILD_BIN_SUBDIRS or p.suffix.lower() in _BIN_BINARY_SUFFIXES:
+            return True
+        if root is not None and _is_build_bin_dir(Path(root) / Path(*p.parts[:idx + 1])):
+            return True
+    return False
+
+
+def private(name, root=None):
     p = PurePosixPath(name.replace('\\', '/'))
     if p.suffix.lower() in ('.pyc', '.pyo') or any(part.startswith('pytest-cache-files-') for part in p.parts):
         return True
-    return any(part.casefold() in SKIP for part in p.parts) or any(
+    return any(part.casefold() in SKIP for part in p.parts) or _is_build_bin_path(p, root=root) or any(
         part.lower().startswith('.env') and part.lower() not in ('.env.example', '.env.sample')
         for part in p.parts) or p.name.lower() in ('id_rsa', 'id_ed25519', 'credentials.json', 'secrets.json') or p.suffix.lower() in ('.pem', '.key', '.pfx')
 
@@ -56,7 +114,7 @@ def safe(root, name):
     if not isinstance(name, str) or not name or any(c in name for c in '\\:<>"|?*') or any(ord(c) < 32 for c in name):
         raise ValueError('Некоректний шлях; використовуйте відносні шляхи з /')
     parts = name.split('/')
-    if any(part in ('', '.', '..') or part.endswith((' ', '.')) or re.match(r'(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', part) for part in parts) or private(name):
+    if any(part in ('', '.', '..') or part.endswith((' ', '.')) or re.match(r'(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', part) for part in parts) or private(name, root=root):
         raise ValueError('Заборонений шлях: ' + name)
     root = Path(root).resolve()
     result = root
@@ -94,11 +152,11 @@ def files(root):
     total = 0
     result = {}
     for base, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not private((Path(base) / d).relative_to(root).as_posix()) and not linked(Path(base) / d))
+        dirs[:] = sorted(d for d in dirs if not private((Path(base) / d).relative_to(root).as_posix(), root=root) and not linked(Path(base) / d))
         for name in sorted(names):
             path = Path(base) / name
             rel = path.relative_to(root).as_posix()
-            if private(rel) or linked(path):
+            if private(rel, root=root) or linked(path):
                 continue
             size = path.stat().st_size
             # Large source files must never silently disappear from the model's view.
@@ -345,11 +403,11 @@ class Workspace:
         """Reuse content hashes when an isolated file's size and timestamps are unchanged."""
         result={};signatures={};total=0
         for base,dirs,names in os.walk(self.work,followlinks=False):
-            dirs[:]=sorted(d for d in dirs if not private((Path(base)/d).relative_to(self.work).as_posix())
+            dirs[:]=sorted(d for d in dirs if not private((Path(base)/d).relative_to(self.work).as_posix(), root=self.work)
                            and not linked(Path(base)/d))
             for name in sorted(names):
                 path=Path(base)/name;relative=path.relative_to(self.work).as_posix()
-                if private(relative) or linked(path):continue
+                if private(relative, root=self.work) or linked(path):continue
                 stat=path.stat();size=stat.st_size
                 if size>MAX_FILE:
                     if path.suffix.lower() in ('.py','.cs','.js','.ts','.tsx','.json','.html','.css','.md','.cpp','.rs','.go'):

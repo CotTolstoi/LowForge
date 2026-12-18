@@ -104,6 +104,12 @@ def detect(root):
             result.extend('npm run ' + key for key in ('typecheck', 'build', 'test') if scripts.get(key) and 'no test specified' not in scripts[key])
         except (ValueError, AttributeError, TypeError):
             pass
+        if 'npm run test' not in result and any(
+            (root / folder).is_dir() and any((root / folder).rglob(pattern))
+            for folder in ('test', 'tests')
+            for pattern in ('*.test.mjs', '*.test.js', '*.test.cjs')
+        ):
+            result.append('node --test')
     if (root / 'Cargo.toml').exists():
         result.append('cargo test')
     if (root / 'go.mod').exists():
