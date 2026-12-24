@@ -1,4 +1,4 @@
-# LowForge v1.6.4
+# LowForge v1.6.5
 
 [![Tests](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml/badge.svg)](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ Run from the repository root inside your Python environment (WSL2 `ext4` recomme
 
 ```bash
 export LOWFORGE_API_KEY="your-provider-key"   # e.g., DEEPSEEK_API_KEY
-export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.4-wsl"
+export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.5-wsl"
 
 python -m benchmarks.run_lowforge \
   <task_id> <workspace_dir> \
@@ -50,12 +50,14 @@ Measured across the 4 frozen benchmark tasks on WSL2 `ext4` (`deepseek-flash` `l
 
 Earlier `v1.6.1` (`37860d7`, `n=1`) pilot: `4/4` (`132/132`), `295.14 s`, `42` calls, `$0.07080`.
 
-## Public Blind Benchmark (`SWE-bench Verified` + `Aider Polyglot JS`, `v1.6.4`)
+## Public Blind Benchmark (`SWE-bench Verified` + `Aider Polyglot JS`, `v1.6.5` & `v1.6.4`)
 
-Measured on `6` mechanically selected frozen tasks (`4` `SWE-bench Verified` + `2` `Aider Polyglot JS`, `deepseek-flash low`, `role="audit"` OFF, `lf-blind-v1-runtime:1.6.4`, `d8f9415`):
-- **LowForge `v1.6.4`:** **`5/6` (`83.3%`, both `Prod-Diff` and `Strict`, `0` tampering)** — `3/4` `SWE-bench Verified` (`django__django-14771`, `psf__requests-5414`, `sympy__sympy-23262`) + `2/2` `Aider Polyglot JS` (`affine-cipher`, `alphametics`), `84` calls, `578.33 s`, `94.68%` cache hit, `$0.04198` (`Proxy USD == OTel USD`), `0` `output_limit`.
-- **Baseline comparison:** `LowForge v1.6.3` scored `2/6` (`33.3%`); `OpenCode v2.6.4` scored `6/6` `Prod-Diff` (`2/6` `Strict` due to `4` additive test edits, `$0.02833`, `202.49 s`).
-- **Internal regression (`n=1`, `lowforge-repl:1.6.4-dev-wsl`):** `3/3` PASS (`bench_ledgerflow_v2` `48/48`, `web-ui`, `sqlite-app`, `$0.02676`, `0` tampering).
+Measured with `deepseek-flash low`, `role="audit"` OFF:
+- **LowForge `v1.6.5` (`c9aaf2e`, `lf-blind-v1-runtime:1.6.5`):** **`6/7` (`85.7%`) across all evaluated `SWE-bench Verified` tasks** (`0` tampering, **`0/7` `published_unverified`**):
+  - `lf-blind-v1` (`4` tasks): `3/4` Prod-Diff / `3/4` Strict (`0/4` unverified vs `2/4` in `v1.6.4`), `421.52s` total Wall Time (`-16.5%` vs `v1.6.4` `504.65s`; Pre-Call-1 `django` `-52.9%`, `sympy` `-75.9%`; `requests` calls `-50%`), `$0.04531` (`Proxy USD == OTel USD`).
+  - `lf-blind-v2` (new frozen blind set, `3` tasks: `django__django-15851`, `psf__requests-6028`, `sympy__sympy-23413`): **`3/3` Prod-Diff / `3/3` Strict (`0` tampering, `0/3` unverified)**, `55` calls, `266.16s`, `$0.04006` vs `OpenCode v2.6.4` (`3/3` Prod-Diff / `0/3` Strict, `3` tampered tasks, `89.72s`, `$0.02078`).
+  - Internal regression (`n=1`, `lowforge-repl:1.6.5-dev-wsl`): `2/2` PASS (`bench_ledgerflow_v2` `48/48` in `9` calls / `$0.02248`, `web-ui` in `3` calls / `$0.00095`, `0` tampering).
+- **Previous `v1.6.4` (`d8f9415`, `lf-blind-v1`, `6` frozen tasks):** **`5/6` (`83.3%`, both `Prod-Diff` and `Strict`, `0` tampering)** — `3/4` `SWE-bench Verified` (`django__django-14771`, `psf__requests-5414`, `sympy__sympy-23262`) + `2/2` `Aider Polyglot JS` (`affine-cipher`, `alphametics`), `84` calls, `578.33 s`, `94.68%` cache hit, `$0.04198` (`Proxy USD == OTel USD`), `0` `output_limit` (vs `LowForge v1.6.3` `2/6` and `OpenCode v2.6.4` `6/6` Prod-Diff / `2/6` Strict with `4` additive test edits). Internal regression: `3/3` PASS (`$0.02676`).
 
 ## Unseen Generalization Gate (`benchmarks/tasks.json`, `deepseek-flash` `low`)
 
@@ -89,7 +91,7 @@ Measured in paired A/B trials on WSL2 `ext4` (off-peak DeepSeek rates, `2026-12-
 
 ## Invariants & Branch Scope
 - Canonical 4-tool surface digest (`router.schemas.tool_surface_digest()`): `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`.
-- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.4`.
+- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.5`.
 - See [CHANGELOG.md](CHANGELOG.md) for full release notes and [BUILDING.md](BUILDING.md) for build details.
 
 ## License

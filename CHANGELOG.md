@@ -2,6 +2,35 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.6.5] - 2026-12-24
+
+Release `v1.6.5` delivers major large-repository startup and verification speedups, lazy `RepoGraph` indexing, deferred `pytest` collection, `tests/runtests.py` / `unittest` host runner recognition, and changed-file-scoped `compileall` checks, verified on both `lf-blind-v1` and a brand-new blind `SWE-bench Verified` set (`lf-blind-v2`, `3/3` Strict).
+
+### Performance
+- **Fast workspace copy & lazy hashing (`ac29087`):** Replaced slow per-file Python staging and eager full-tree hashing with fast `scandir` bulk copy (excluding `.git`) and lazy hashing for modified/anti-tamper files while preserving `oversized_skipped` and test protection (`router/workspace.py`, `router/context.py`, `router/repl/session.py`, `router/engine.py`).
+- **Lazy `RepoGraph` path index & bounded `unmatched_prompt_symbols` (`36f0e9d`):** Skipped synchronous `ast.parse()` of up to `2,500` files at Call 0 on large repos (`>300` `.py` files), building a lightweight path/module index (`SymPy` `0.0504s`, `parsed=0`) and parsing AST symbols on demand while bounding false-positive `LowCoverageGuard` `unmatched_prompt_symbols` (`router/repl/repo_index.py`, `router/repl/session.py`).
+- **Deferred `pytest` collection (`e9b4d28`):** Avoided eager full-tree `pytest --collect-only` before Call 1 on large repos and Django repos with `tests/runtests.py`, switching to lightweight runner checks and target-scoped collection (`router/repl/test_tools.py`, `router/repl/verification_state.py`, `router/repl/session.py`).
+
+### Fixed
+- **Host runner recognition & scoped large-repo `compileall` (`bc2dfcd`):** Recognized `tests/runtests.py` and `python -m unittest` as valid host test runners in `is_test_runner()` / `VerificationState` (eliminating `published_unverified=True` on Django) and scoped final `Verification.static()` / `compileall` checks on large repos to modified `.py` files so intentional bad-syntax fixtures (e.g., `pylint` `doc/data/.../bad.py`) no longer trigger false repair loops (`router/verification.py`, `router/repl/verification_state.py`, `router/repl/session.py`).
+- **Targeted offline `pytest` & `read_files` guidance (`134952d`):** Guided targeted offline `pytest` invocations and `read_files` on large repos to cut redundant `py_repl` exploration calls (`router/repl/session.py`, `router/engine.py`).
+
+### Tests
+- **Large-repo perf & verification tests (`c9aaf2e`):** Added `tests/test_v165_large_repo_perf.py` (`5` tests, including a synthetic 6,000+-file startup benchmark).
+
+### Changed
+- **Version bump:** Updated `router/__init__.py` (`VERSION = '1.6.5'`), `benchmarks/run_lowforge.py` (`tool_version = '1.6.5'`, preserving `schema_version: 1` and CRLF), `REPL_SETUP.md` (`lowforge-repl:1.6.5-wsl`), and `README.md`.
+
+### Verification (`deepseek-flash`, `--reasoning-effort low`, WSL2 `ext4`, `c9aaf2e`)
+- **Offline test suite:** `576 passed, 8 skipped, 105 subtests passed` (`0 failed`, `0 warnings`, `-W error::DeprecationWarning`).
+- **Block A — `lf-blind-v1` (`4` `SWE-bench Verified` tasks, `lf-blind-v1-runtime:1.6.5`, `role="audit"` OFF):** **`3/4` Prod-Diff / `3/4` Strict (`0` tampering, `0/4` `published_unverified` vs `2/4` in `v1.6.4`)**, total Wall Time **`421.52s`** (vs `504.65s` in `v1.6.4`, `-16.5%`), `$0.04531` (`Proxy USD == OTel USD`):
+  - `django__django-14771`: PASS/PASS, Pre-Call-1 `72.91s → 34.37s` (`-52.9%`), Wall `107.24s → 64.65s` (`-39.7%`), `published_unverified: True → False`, `13` calls, `$0.00547`.
+  - `sympy__sympy-23262`: PASS/PASS, Pre-Call-1 `49.50s → 11.91s` (`-75.9%`), Wall `141.34s → 72.18s` (`-48.9%`), calls `29 → 12` (`-58.6%`), `$0.01275 → $0.00703` (`-44.9%`).
+  - `psf__requests-5414`: PASS/PASS, calls `18 → 9` (`-50%`), Wall `45.10s`, `$0.00571 → $0.00478` (`-16.2%`).
+  - `pylint-dev__pylint-8898`: `0/1` F2P / `10/10` P2P (`test_csv_regex_error` model patch bug in `_split_regexps`), `published_unverified: True → False`, `checks_seconds` `19.56s → 3.75s`, `retry_metrics.verification: 4 → 0`, `tamper=False`, `43` calls, `$0.02803`.
+- **Block B — `lf-blind-v2` (new frozen blind set, `3` `SWE-bench Verified` tasks, `lf-blind-v1-runtime:1.6.5`):** **`3/3` Prod-Diff / `3/3` Strict (`0` tampering, `0/3` `published_unverified`)**, `55` calls, `266.16s`, `$0.04006` (`django__django-15851` `1/1` F2P + `8/8` P2P, `psf__requests-6028` `2/2` F2P + `10/10` P2P, `sympy__sympy-23413` `2/2` F2P + `3/3` P2P) vs `OpenCode v2.6.4` (`3/3` Prod-Diff / `0/3` Strict, `3` tasks with test tampering, `89.72s`, `$0.02078`).
+- **Block C — Internal regression (`n=1`, `2` tasks, `lowforge-repl:1.6.5-dev-wsl`):** **`2/2` PASS (`0` regressions, `0` tampering)** — `bench_ledgerflow_v2` (`48/48`, `9` calls, `91.71s`, `$0.02248`), `web-ui` (`3` calls, `9.02s`, `$0.00095`).
+
 ## [1.6.4] - 2026-12-24
 
 Release `v1.6.4` removes large-repository and container blockers discovered during the blind `SWE-bench Verified` + `Aider Polyglot JS` benchmark on `v1.6.3` (`05377a7`), raising LowForge's blind pass rate from `2/6` (`33.3%`) to `5/6` (`83.3%`, `0` test tampering) while keeping all core invariants intact.
