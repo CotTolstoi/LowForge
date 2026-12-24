@@ -322,6 +322,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             'fast_path':fast_path,
             'audit_model': audit_model or None,
             'kpis': run_record.get('kpis'),
+            'repl_completion_events': run_record.get('repl_completion_events', []),
             'otel_telemetry_path': str(otel_output) if otel_output else run_record.get('otel_telemetry_path'),
             'output_tail': log[-max(12000,min(int(output_tail_limit),300000)):]}
         if otel_output is not None:
