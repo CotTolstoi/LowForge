@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from router.engine import _build_repl_initial_payload
+from router.repl.blob_store import BlobStore
 from router.repl.edit_apply import apply_batch
 from router.repl.repo_index import MAX_INDEXED_PY_FILES, RepoGraph
+from router.repl.session import Session
+from router.repl.test_tools import TestTools
+from router.schemas import ExecutionProfile
 from router.workspace import MAX_FILE, Workspace, files
 
 
@@ -102,3 +107,52 @@ def test_turn1_payload_and_repograph_stay_bounded_on_large_repos(tmp_path: Path)
     assert "huge.py" not in outline
     assert graph.ranked_files() == ["core.py"]
     assert MAX_INDEXED_PY_FILES == 2500
+
+
+def test_pytest_collect_handles_filterwarnings_error_and_degrades_gracefully(tmp_path: Path) -> None:
+    ws = tmp_path / "pylint_like"
+    ws.mkdir()
+    (ws / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\nfilterwarnings = ["error"]\naddopts = "-W error"\n',
+        encoding="utf-8",
+    )
+    (ws / "test_mod.py").write_text(
+        "import warnings\n"
+        "warnings.warn('legacy api', DeprecationWarning)\n\n"
+        "def test_ok():\n    assert 1 + 1 == 2\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "run_ok"
+    tools = TestTools(ws, run_dir, BlobStore(run_dir / "blobs.db"))
+    tools.revision = "r1"
+    collected = tools.collect()
+    assert collected == 1
+    assert tools.last_collection_warning == ""
+
+    digest = tools.run(targets=["test_mod.py"])
+    assert digest.scope == "selected"
+    assert digest.passed == 1 and digest.failed == 0 and digest.errors == 0
+
+    # Broken conftest (exit 2/4) or collection timeout degrades to 0 without raising RuntimeError.
+    broken = tmp_path / "broken_collect"
+    broken.mkdir()
+    (broken / "conftest.py").write_text("raise RuntimeError('plugin missing')\n", encoding="utf-8")
+    (broken / "test_good.py").write_text("def test_pass():\n    assert True\n", encoding="utf-8")
+    run_dir2 = tmp_path / "run_broken"
+    tools2 = TestTools(broken, run_dir2, BlobStore(run_dir2 / "blobs.db"))
+    assert tools2.collect() == 0
+    assert "pytest collection degraded" in tools2.last_collection_warning
+
+    # Session.enter_phase degrades cleanly when REPL collect fails.
+    session = object.__new__(Session)
+    session.workspace = broken
+    session.phase = None
+    session.max_turns = 20
+    session.exploration_limit = 5
+    session.profile = ExecutionProfile(mode="standard", reason="default")
+    session.container = SimpleNamespace(
+        request=lambda op, **kw: {"status": "error", "stdout": "", "error": {"type": "RuntimeError", "message": "boom"}}
+    )
+    session.enter_phase(0, "rev-broken")
+    assert session.verification.collected == 0
+    assert "collection degraded" in session.collection_notice

@@ -469,11 +469,16 @@ class Session:
         if self.profile.mode == "standard":
             return
         self._start_runtime()
-        response = self.container.request("exec", code="lf.test.collect()", workspace_rev=revision, timeout_sec=50)
-        count_text = response.get("stdout", "").strip()
-        if response.get("status") != "ok" or not count_text.isdecimal():
-            raise RuntimeError(f"REPL pytest collection failed during escalation: {response.get('error')}")
-        self.verification.collected = int(count_text)
+        response = self.container.request("exec", code="lf.test.collect()", workspace_rev=revision, timeout_sec=70)
+        count_text = str(response.get("stdout", "")).strip()
+        if response.get("status") == "ok" and count_text.isdecimal():
+            self.verification.collected = int(count_text)
+        else:
+            self.verification.collected = 0
+            self.collection_notice = (
+                "Pytest collection degraded during escalation; "
+                "run targeted tests with lf.test.run(targets=[...])."
+            )
         self.profile = ExecutionProfile(
             mode="standard",
             reason=reason,
@@ -501,15 +506,21 @@ class Session:
     def enter_phase(self, phase: int, revision: str, remaining_calls: int | None = None) -> None:
         if phase == self.phase:
             return
+        degraded_note = ""
         if self.profile.mode == "lite":
-            count = TestTools(self.workspace, self.container.artifacts, self.blobs).collect()
+            tools = TestTools(self.workspace, self.container.artifacts, self.blobs)
+            count = tools.collect()
+            degraded_note = tools.last_collection_warning
         else:
             response = self.container.request("exec", code="lf.test.collect()",
-                                              workspace_rev=revision, timeout_sec=50)
-            count_text = response.get("stdout", "").strip()
-            if response["status"] != "ok" or not count_text.isdecimal():
-                raise RuntimeError(f"REPL pytest collection failed: {response.get('error')}")
-            count = int(count_text)
+                                              workspace_rev=revision, timeout_sec=70)
+            count_text = str(response.get("stdout", "")).strip()
+            if response.get("status") == "ok" and count_text.isdecimal():
+                count = int(count_text)
+            else:
+                count = 0
+                err_info = response.get("error") or response.get("status")
+                degraded_note = f"collection degraded ({err_info})"
         self.phase = phase
         self.phase_start_python = _snapshot_python_sources(self.workspace)
         self.behavioral_smoke_revision = None
@@ -517,7 +528,13 @@ class Session:
         self.progress = Progress(phase_budget, self.exploration_limit)
         self.verification = VerificationState(collected=count)
         self.completion_loop = CompletionLoop()
-        self.collection_notice = f"Phase {phase + 1}: pytest collected {count} tests."
+        if degraded_note:
+            self.collection_notice = (
+                f"Phase {phase + 1}: pytest collected {count} tests ({degraded_note}; "
+                "use lf.test.run(targets=[...]) for targeted verification)."
+            )
+        else:
+            self.collection_notice = f"Phase {phase + 1}: pytest collected {count} tests."
 
     def turn(self, answer: dict[str, Any], used: int) -> None:
         self.pending = answer.pop("_tool_exchange")

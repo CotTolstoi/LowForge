@@ -1,6 +1,7 @@
 """Run pytest in the workspace and return structured evidence."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 import signal
@@ -34,6 +35,7 @@ class TestTools:
         self.obs_archive_dir = obs_archive_dir
         self.revision = ""
         self.turn_id = ""
+        self.last_collection_warning = ""
         self.completed: list[TestDigest] = []
         self._jobs: dict[str, tuple[Future[TestDigest], Event]] = {}
         self._lock = Lock()
@@ -44,8 +46,9 @@ class TestTools:
         started = time.monotonic()
         temp = self.run_dir / "tmp"
         temp.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(temp),
-               "TEMP": str(temp), "TMP": str(temp)}
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+               "PYTHONPYCACHEPREFIX": str(self.run_dir / "pycache"),
+               "TMPDIR": str(temp), "TEMP": str(temp), "TMP": str(temp)}
         command = [sys.executable, *(["-m", "pytest"] if pytest else []), *args]
         process = subprocess.Popen(command,
                                    cwd=self.workspace, env=env, start_new_session=os.name == "posix",
@@ -106,17 +109,23 @@ class TestTools:
         return modules
 
     def collect(self) -> int:
-        status, output, _ = self._command(["--collect-only", "-q", "-p", "no:cacheprovider", "-o",
-                                           f"cache_dir={self.run_dir / 'pytest_cache'}"], 45)
-        if status not in (0, 5):
-            ref = self.blobs.put(output, kind="pytest", turn_id=self.turn_id)
-            raise RuntimeError(f"pytest collection failed (exit {status}, log {ref})")
+        self.last_collection_warning = ""
+        base_args = ["--collect-only", "-q", "-p", "no:cacheprovider", "-W", "default"]
+        status, output, _ = self._command(base_args, 30)
+        if status in (3, 4) or (status == 2 and "Warning" in output):
+            fallback_args = ["--collect-only", "-q", "-p", "no:cacheprovider", "-W", "default",
+                             "-o", "filterwarnings=default"]
+            status, output, _ = self._command(fallback_args, 30)
         if status == 5:
             return 0
-        match = re.search(r"\b(\d+)\s+tests? collected\b", output)
-        if not match:
-            raise RuntimeError("pytest collection did not report a test count")
-        return int(match[1])
+        if status == 0:
+            match = re.search(r"\b(\d+)\s+tests? collected\b", output)
+            if match:
+                return int(match[1])
+        ref = self.blobs.put(output, kind="pytest", turn_id=self.turn_id, meta={"collect_exit_code": status})
+        self.last_collection_warning = f"pytest collection degraded (exit {status}, log {ref})"
+        logging.getLogger(__name__).warning(self.last_collection_warning)
+        return 0
 
     def _run(self, targets: list[str] | None, k: str | None, maxfail: int, timeout: int,
              revision: str, turn: str, cancelled: Event | None = None,
@@ -154,8 +163,8 @@ class TestTools:
         else:
             xml = self.run_dir / (f"junit-{uuid4().hex}.xml" if cancelled else "junit.xml")
             xml.unlink(missing_ok=True)
-            args = ["-q", "--tb=short", "-p", "no:cacheprovider", f"--maxfail={maxfail}", "-o",
-                    f"cache_dir={self.run_dir / 'pytest_cache'}", f"--junitxml={xml}"]
+            args = ["-q", "--tb=short", "-p", "no:cacheprovider", f"--maxfail={maxfail}",
+                    f"--junitxml={xml}"]
             if k:
                 args.extend(("-k", k))
             run_targets = list(paths)
@@ -168,6 +177,14 @@ class TestTools:
             effective_scope = "selected" if paths or k else "all"
 
         status, log, elapsed = self._command([*args, "--", *run_targets], timeout, cancelled=cancelled)
+        if status in (3, 4) or (status == 2 and (not xml.exists() or "Warning" in log)):
+            xml.unlink(missing_ok=True)
+            status, log, retry_elapsed = self._command(
+                ["-W", "default", "-o", "filterwarnings=default", *args, "--", *run_targets],
+                timeout,
+                cancelled=cancelled,
+            )
+            elapsed += retry_elapsed
         blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status})
         try:
             digest = parse_junit(xml, revision, effective_scope, elapsed, blob, self.workspace)
