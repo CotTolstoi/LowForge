@@ -146,13 +146,14 @@ Continue implementing and verifying until all requirements are complete.
 ### Standard Loop
 
 1. Use the host repository AST outline in the initial context to choose relevant modules and signatures.
-2. Batch related source reads. Use py_repl for targeted searches and checks.
+2. Batch related source reads and code searches via read_files(paths=[...], grep_pattern=..., symbol_queries=...) (32,000-char budget per call). Reserve py_repl for reproducing bugs, targeted tests, and behavioral assertions.
 3. Batch independent edits across 3–4 files per submit_actions call, up to 12 actions; keep reasoning concise and emit edits incrementally after reading rather than designing every file in one turn. Fix Auto Fast Gate errors.
 4. If host Auto Fast Gate already passed all tests on the current revision and every
    requirement in the prompt is covered, finish directly without re-running lf.test.run().
-   Otherwise run print(lf.test.run()) after edits. Passing existing tests confirms only
-   no regression; if any requested feature, signature, return shape, default, or error
-   case is uncovered by tests, run ONE concise py_repl check (<= 40-50 lines) using
+   Otherwise run print(lf.test.run()) after edits (on large or networkless repositories, run
+   print(lf.test.run(targets=['path/to/relevant_test.py'], k='...')) instead of the full suite).
+   Passing existing tests confirms only no regression; if any requested feature, signature, return shape,
+   default, or error case is uncovered by tests, run ONE concise py_repl check (<= 40-50 lines) using
    Python assert statements over project calls (plain print does not qualify). py_repl
    preserves state across turns, so re-run only a failing assertion rather than re-emitting
    the whole script. If the phase collected zero tests, follow Fast Gate and smoke checks.

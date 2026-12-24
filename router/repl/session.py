@@ -440,6 +440,7 @@ class Session:
         self.patch_notice = ""
         self.batch_reads = ""
         self.collection_notice = ""
+        self._phase_offload_count = 0
 
     def start(self) -> None:
         if self.profile.mode == "lite":
@@ -563,6 +564,7 @@ class Session:
         self.phase = phase
         self.phase_start_python = _snapshot_python_sources(self.workspace)
         self.behavioral_smoke_revision = None
+        self._phase_offload_count = 0
         phase_budget = self.max_turns if remaining_calls is None else max(1, remaining_calls)
         self.progress = Progress(phase_budget, self.exploration_limit)
         allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or count >= 100)
@@ -658,6 +660,7 @@ class Session:
             runner_kind = "django_runtests" if "runtests.py" in code else "unittest"
             self.verification.record_repl_runner_pass(revision, "\n".join(parts), runner=runner_kind)
         obs_dir = getattr(self, "obs_archive_dir", None)
+        env_unviable_hook = False
         for row in digests:
             if not row.get("filtered_log") and row.get("full_log_blob_id") and getattr(self, "blobs", None) is not None:
                 try:
@@ -679,6 +682,7 @@ class Session:
                     self.verification.digest = digest
                     if (digest.failed or digest.errors) and _is_env_suite_failure(digest):
                         self.verification.full_suite_unviable = True
+                        env_unviable_hook = True
                 elif digest.scope == "selected":
                     self.verification.selected_digest = digest
         redirect = ""
@@ -703,6 +707,19 @@ class Session:
                             "4,000-char limit). Do NOT read or print source files in py_repl. "
                             "Call read_files(paths=[...]) to inspect complete line-numbered files "
                             "(up to 32,000 chars per call) without truncation.")
+            elif answer["_repl_tool"] == "py_repl" and "stdout" in streams and not digests:
+                self._phase_offload_count = getattr(self, "_phase_offload_count", 0) + 1
+                if self._phase_offload_count >= 2:
+                    redirect = (f"\n[HARNESS HOOK] py_repl stdout was truncated again ({streams['stdout']} chars -> "
+                                "4,000-char limit). Use read_files(paths=[...], grep_pattern=..., symbol_queries=...) "
+                                "for source reading and code search (32,000-char budget per call) instead of "
+                                "printing large output in py_repl.")
+        if env_unviable_hook:
+            redirect += (
+                "\n[HARNESS HOOK] Full pytest suite failed due to sandbox environment/network limits. "
+                "Do NOT re-run the full suite; run targeted offline tests with "
+                "print(lf.test.run(targets=['path/to/test_file.py'], k='keyword')) on the relevant test file(s)."
+            )
         # Keep the exception at the head and stderr at the tail of a bounded observation.
         observation = {"status": result.get("status"), "error": result.get("error"),
                        **{key: value for key, value in result.items() if key != "stderr"},
@@ -817,6 +834,7 @@ class Session:
         self.patch_notice = ""
         self.batch_reads = ""
         self.collection_notice = ""
+        self._phase_offload_count = 0
 
     def commit_batch(self, ordered_results: list[tuple[str, str]]) -> None:
         """Commit parallel tool results in deterministic tool_call_id order."""
@@ -836,6 +854,7 @@ class Session:
         self.patch_notice = ""
         self.batch_reads = ""
         self.collection_notice = ""
+        self._phase_offload_count = 0
 
     def maybe_compact(
         self,
