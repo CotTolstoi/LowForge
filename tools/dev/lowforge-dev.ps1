@@ -13,7 +13,14 @@ $ErrorActionPreference = 'Stop'
 
 function Invoke-Git {
     param([Parameter(Mandatory = $true)][string[]]$GitArgs)
-    $output = & git @GitArgs 2>&1
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & git @GitArgs 2>&1 | ForEach-Object { $_.ToString() }
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "git $($GitArgs -join ' ') failed: $($output -join [Environment]::NewLine)"
     }
