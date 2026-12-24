@@ -18,7 +18,7 @@ from .checks import parse_commands, run_checks, excerpt, register_secret_env, fa
 from .providers import Cancelled, ProviderError, Router
 from .store import ident
 from .workspace import Workspace, EditMatchError, files, linked, safe
-from .verification import Verification, settings as verification_settings, preflight, criteria, stages, fingerprint, identifiers_from_goal, task_editable_tests, is_test_runner
+from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, identifiers_from_goal, task_editable_tests, is_test_runner
 from .redaction import redact
 from .context import compact_json, initial_observations, step_context, compact_evidence, fit_context, fits_hard_context_budget, observation_excerpt, merge_observation_ranges
 
@@ -813,7 +813,7 @@ class Engine:
                 if 'capability_profile' in session_params:
                     session_kwargs['capability_profile'] = cap_profile
                 if 'allow_scoped_verification' in session_params:
-                    has_runner = any(is_test_runner(cmd) for group in stages(project).values() for cmd in group)
+                    has_runner = any(is_test_runner(cmd) for group in verification_stages(project).values() for cmd in group)
                     session_kwargs['allow_scoped_verification'] = (len(workspace.before) >= 80 or not has_runner)
                 repl_session=Session(workspace.work,workspace.work.parent / 'repl',repl_image,
                                      catalog, project.get('mcp_servers',[]),
