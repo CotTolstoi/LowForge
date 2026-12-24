@@ -395,6 +395,19 @@ def apply_batch(
             failed.append(path)
             continue
 
+        if path in getattr(workspace, "oversized_skipped", ()):
+            outcomes.append(
+                FileOutcome(
+                    path=path,
+                    status="failed",
+                    code="E_INVALID",
+                    retryable=False,
+                    suggestion=f"File exceeds MAX_FILE ({MAX_FILE} bytes) and is skipped from workspace index (oversized_skipped): {path}",
+                )
+            )
+            failed.append(path)
+            continue
+
         old_text = ""
         existed = target.is_file()
         if existed:

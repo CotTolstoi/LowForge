@@ -20,8 +20,10 @@ SKIP = {'.git', '.hg', '.svn', '.lowforge', '.router', '.venv', 'venv', 'node_mo
         'test-results', 'playwright-report', 'blob-report', 'coverage', 'htmlcov', '.nyc_output', '.coverage'}
 MAX_FILE = 512 * 1024
 MAX_ASSET = 16 * 1024 * 1024
-MAX_TOTAL = 64 * 1024 * 1024
+MAX_TOTAL = 256 * 1024 * 1024
+MAX_FILES = 30_000
 MAX_TEXT_CACHE = 4 * 1024 * 1024
+_SOURCE_SUFFIXES = ('.py', '.cs', '.js', '.ts', '.tsx', '.json', '.html', '.css', '.md', '.cpp', '.rs', '.go')
 SPEC_SMOKE_PATH = '.lowforge/spec_smoke_test.py'
 ARTIFACT_SUFFIXES={'.dll','.exe','.pdb','.pyc','.class','.jar','.map'}
 _BIN_SOURCE_SUFFIXES = {'.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.pyw',
@@ -147,7 +149,14 @@ def safe_spec_smoke(root):
     return target
 
 
-def files(root):
+def _hash_file(path: Path, size: int) -> str:
+    if size <= 65536:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
+def files(root, *, skipped=None, strict_limits=False):
     root = Path(root).resolve()
     total = 0
     result = {}
@@ -159,17 +168,24 @@ def files(root):
             if private(rel, root=root) or linked(path):
                 continue
             size = path.stat().st_size
-            # Large source files must never silently disappear from the model's view.
-            if size > MAX_FILE:
-                if path.suffix.lower() in ('.py', '.cs', '.js', '.ts', '.tsx', '.json', '.html', '.css', '.md', '.cpp', '.rs', '.go'):
+            # Oversized source/asset files are skipped from the editable index by default
+            # so large repos stay usable without silent edits; strict_limits=True preserves hard failure.
+            if size > MAX_FILE and path.suffix.lower() in _SOURCE_SUFFIXES:
+                if strict_limits:
                     raise ValueError('Завеликий вихідний файл (>512 KiB): ' + rel)
-                if size > MAX_ASSET:
+                if skipped is not None:
+                    skipped.append(rel)
+                continue
+            if size > MAX_ASSET:
+                if strict_limits:
                     raise ValueError('Завеликий ресурс (>16 MiB): ' + rel)
-            data = path.read_bytes()
-            total += len(data)
-            if total > MAX_TOTAL or len(result) >= 6000:
+                if skipped is not None:
+                    skipped.append(rel)
+                continue
+            total += size
+            if total > MAX_TOTAL or len(result) >= MAX_FILES:
                 raise ValueError('Проєкт завеликий; виберіть окрему папку компонента')
-            result[rel] = hashlib.sha256(data).hexdigest()
+            result[rel] = _hash_file(path, size)
     return result
 
 
@@ -272,7 +288,8 @@ class Workspace:
             raise ValueError('Папка проєкту не існує')
         if self.folder.is_relative_to(self.root) or self.root.is_relative_to(self.folder):
             raise ValueError('Папка даних роутера має бути поза проєктом')
-        self.before = files(self.root)
+        self.oversized_skipped = []
+        self.before = files(self.root, skipped=self.oversized_skipped)
         self._index_cache_key=None
         self._index_cache_value=''
         self._index_stat_signatures={}
@@ -289,6 +306,12 @@ class Workspace:
             dest = safe(self.work, name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(safe(self.root, name), dest)
+        for name in self.oversized_skipped:
+            src = safe(self.root, name)
+            if src.is_file() and src.stat().st_size <= MAX_ASSET:
+                dest = safe(self.work, name)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
         atomic(self.folder / 'snapshot.json', json.dumps(self.before, ensure_ascii=False).encode())
 
     def text(self, name):
@@ -401,7 +424,7 @@ class Workspace:
 
     def _index_snapshot(self):
         """Reuse content hashes when an isolated file's size and timestamps are unchanged."""
-        result={};signatures={};total=0
+        result={};signatures={};total=0;skipped=[]
         for base,dirs,names in os.walk(self.work,followlinks=False):
             dirs[:]=sorted(d for d in dirs if not private((Path(base)/d).relative_to(self.work).as_posix(), root=self.work)
                            and not linked(Path(base)/d))
@@ -409,19 +432,22 @@ class Workspace:
                 path=Path(base)/name;relative=path.relative_to(self.work).as_posix()
                 if private(relative, root=self.work) or linked(path):continue
                 stat=path.stat();size=stat.st_size
-                if size>MAX_FILE:
-                    if path.suffix.lower() in ('.py','.cs','.js','.ts','.tsx','.json','.html','.css','.md','.cpp','.rs','.go'):
-                        raise ValueError('Завеликий вихідний файл (>512 KiB): '+relative)
-                    if size>MAX_ASSET:raise ValueError('Завеликий ресурс (>16 MiB): '+relative)
+                if size>MAX_FILE and path.suffix.lower() in _SOURCE_SUFFIXES:
+                    skipped.append(relative)
+                    continue
+                if size>MAX_ASSET:
+                    skipped.append(relative)
+                    continue
                 total+=size
-                if total>MAX_TOTAL or len(result)>=6000:raise ValueError('Проєкт завеликий; виберіть окрему папку компонента')
+                if total>MAX_TOTAL or len(result)>=MAX_FILES:raise ValueError('Проєкт завеликий; виберіть окрему папку компонента')
                 signature=(size,stat.st_mtime_ns,stat.st_ctime_ns)
                 if self._index_stat_signatures.get(relative)==signature:
                     digest=self._index_hashes[relative]
                 else:
-                    digest=hashlib.sha256(path.read_bytes()).hexdigest()
+                    digest=_hash_file(path,size)
                 result[relative]=digest;signatures[relative]=signature
         self._index_stat_signatures=signatures;self._index_hashes=result
+        self.oversized_skipped=skipped
         return result
 
     def index(self, max_chars=12000, snapshot=None):
@@ -431,6 +457,7 @@ class Workspace:
         if self._index_cache_key==cache_key:
             return self._index_cache_value
         rows=[]
+        accumulated=0
         source_suffixes={'.py','.pyw','.js','.mjs','.cjs','.ts','.tsx','.jsx','.html','.sql'}
         for name in snapshot:
             suffix=Path(name).suffix.lower()
@@ -527,7 +554,11 @@ class Workspace:
                         test_match=re.search(r'\b(?:describe|it|test)\s*\(\s*[\'\"]([^\'\"]+)',line)
                         if test_match:symbols.append('test '+test_match.group(1)[:100]+'@'+str(number))
             if symbols:
-                rows.append(name+': '+', '.join(symbols[:40]))
+                row=name+': '+', '.join(symbols[:40])
+                rows.append(row)
+                accumulated+=len(row)+1
+                if accumulated>max_chars+1000:
+                    break
         result='\n'.join(rows) if rows else 'Індекс символів не знайшов оголошень у підтримуваних мовах.'
         if len(result)>max_chars:
             result=result[:max_chars]+'\n[індекс обрізано; використайте search для точного пошуку]'
@@ -655,6 +686,8 @@ class Workspace:
                 metric['result_chars']=len(content)
                 metric['seconds']=round(time.monotonic()-action_started,4)
                 continue
+            if kind in ('write','write_chunk','edit','delete') and name in getattr(self,'oversized_skipped',()):
+                raise ValueError('Файл перевищує ліміт розміру і пропущений з індексу (oversized_skipped): '+name)
             if kind in ('write','write_chunk'):
                 content = action.get('content')
                 if not isinstance(content, str):
@@ -869,13 +902,14 @@ class Workspace:
         self.language_servers=dict(language_servers or {})
         self.mcp_servers=list(mcp_servers or [])
         self._mcp_catalog_cache={}
+        self.oversized_skipped=[]
         if not self.root.is_dir() or not self.work.is_dir():
             raise ValueError('Немає збереженої робочої копії для продовження')
         try:
             self.before = json.loads((self.folder / 'snapshot.json').read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError) as error:
             raise ValueError('Не вдалося прочитати знімок перерваної задачі') from error
-        if not isinstance(self.before, dict) or files(self.root) != self.before:
+        if not isinstance(self.before, dict) or files(self.root, skipped=self.oversized_skipped) != self.before:
             raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
         self.checkpoint()
         return self

@@ -6,12 +6,16 @@ import builtins
 from dataclasses import dataclass
 import keyword
 import math
+import os
 from pathlib import Path
 import re
 import sys
 from typing import Any
 
+from ..workspace import MAX_FILE
+
 MAX_REPO_INDEX_CHARS = 4000
+MAX_INDEXED_PY_FILES = 2500
 _EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
                  ".ruff_cache", "test", "tests", "testing", "__tests__"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -43,14 +47,60 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     return result
 
 
+def _walk_py_files(
+    root: Path,
+    excluded_dirs: set[str],
+    *,
+    exclude_tests: bool = False,
+    allow_paths: set[str] | None = None,
+) -> list[tuple[str, Path]]:
+    root = Path(root).resolve()
+    found: list[tuple[str, Path]] = []
+    for base, dirs, names in os.walk(root, followlinks=False):
+        base_path = Path(base)
+        rel_base = base_path.relative_to(root)
+        next_dirs: list[str] = []
+        for d in sorted(dirs):
+            dp = base_path / d
+            if dp.is_symlink():
+                continue
+            rel_dir = (rel_base / d).as_posix()
+            if allow_paths and any(p.startswith(rel_dir + "/") for p in allow_paths):
+                next_dirs.append(d)
+                continue
+            if d.lower() in excluded_dirs or d.startswith("."):
+                continue
+            next_dirs.append(d)
+        dirs[:] = next_dirs
+        for name in sorted(names):
+            if not name.endswith(".py"):
+                continue
+            fp = base_path / name
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            rel = (rel_base / name).as_posix()
+            if allow_paths and rel in allow_paths:
+                found.append((rel, fp))
+                continue
+            rel_path = Path(rel)
+            if exclude_tests and _excluded(rel_path):
+                continue
+            if not exclude_tests and any(
+                part.lower() in excluded_dirs or part.startswith(".") for part in rel_path.parts
+            ):
+                continue
+            found.append((rel, fp))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
 def _production_trees(root: Path):
     root = Path(root).resolve()
-    for path in sorted(root.rglob("*.py"), key=lambda item: item.relative_to(root).as_posix()):
-        relative = path.relative_to(root)
-        if _excluded(relative) or not path.is_file() or path.is_symlink():
-            continue
-        name = relative.as_posix()
+    for name, path in _walk_py_files(root, _EXCLUDED_DIRS, exclude_tests=True):
         try:
+            if path.stat().st_size > MAX_FILE:
+                yield name, None
+                continue
             tree = ast.parse(path.read_bytes(), filename=name)
         except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
             tree = None
@@ -267,16 +317,20 @@ class RepoGraph:
         self._defs.clear()
         self._refs.clear()
         self._blocks.clear()
-        for path in sorted(self.root.rglob("*.py"), key=lambda item: item.relative_to(self.root).as_posix()):
-            relative = path.relative_to(self.root)
-            if _excluded(relative) or not path.is_file() or path.is_symlink():
-                continue
-            self._index_file(relative.as_posix(), path)
+        candidates = _walk_py_files(self.root, _EXCLUDED_DIRS, exclude_tests=True)
+        if len(candidates) > MAX_INDEXED_PY_FILES:
+            candidates.sort(key=lambda item: (item[0].count("/"), item[0]))
+            candidates = candidates[:MAX_INDEXED_PY_FILES]
+        for rel, path in candidates:
+            self._index_file(rel, path)
         self._recompute_pagerank()
 
     def _index_file(self, rel: str, abs_path: Path | None = None) -> None:
         target = abs_path if abs_path is not None else (self.root / rel)
         try:
+            if target.stat().st_size > MAX_FILE:
+                self._remove_file(rel)
+                return
             text = target.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):
             self._remove_file(rel)
@@ -634,15 +688,16 @@ class ImportGraph:
 
     def _build(self) -> None:
         candidates: list[tuple[str, Path]] = []
-        for path in sorted(self.root.rglob("*.py"), key=lambda item: item.relative_to(self.root).as_posix()):
-            rel_path = path.relative_to(self.root)
-            rel = rel_path.as_posix()
-            if path.is_symlink() or not path.is_file():
-                continue
-            if rel != ".lowforge/spec_smoke_test.py" and any(
-                part.lower() in _IMPORT_GRAPH_EXCLUDED or part.startswith(".")
-                for part in rel_path.parts
-            ):
+        for rel, path in _walk_py_files(
+            self.root,
+            _IMPORT_GRAPH_EXCLUDED,
+            exclude_tests=False,
+            allow_paths={".lowforge/spec_smoke_test.py"},
+        ):
+            try:
+                if path.stat().st_size > MAX_FILE:
+                    continue
+            except OSError:
                 continue
             candidates.append((rel, path))
             self._all_files.add(rel)

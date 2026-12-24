@@ -81,7 +81,16 @@ class WorkspaceTests(Base):
     def test_oversized_source_file_fails_preflight_instead_of_disappearing(self):
         (self.root/'large.py').write_bytes(b'x'*(512*1024+1))
         with self.assertRaisesRegex(ValueError,'Завеликий вихідний файл'):
-            files(self.root)
+            files(self.root, strict_limits=True)
+        skipped = []
+        self.assertNotIn('large.py', files(self.root, skipped=skipped))
+        self.assertEqual(skipped, ['large.py'])
+        ws = Workspace(self.root, self.base / 'oversized-ws')
+        self.assertEqual(ws.oversized_skipped, ['large.py'])
+        with self.assertRaisesRegex(ValueError, 'Файл завеликий'):
+            ws.text('large.py')
+        with self.assertRaisesRegex(ValueError, 'oversized_skipped'):
+            ws.apply([{'type': 'write', 'path': 'large.py', 'content': 'x = 1\n'}])
 
     def test_changes_conflict_and_backup(self):
         self.write('app.py', 'VALUE=1\n')

@@ -221,16 +221,34 @@ def _build_repl_initial_payload(
     git_status='',
     plan=(),
     evidence=None,
+    oversized_skipped=(),
 ):
     """Build a compact Turn-1 REPL payload without empty non-REPL boilerplate fields."""
+    if len(files_tree) > 200:
+        dir_counts = {}
+        for item in files_tree:
+            top = item.split('/', 1)[0] if '/' in item else '.'
+            dir_counts[top] = dir_counts.get(top, 0) + 1
+        top_level_dirs = dict(sorted(dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:30])
+        bounded_files = sorted(files_tree, key=lambda p: (p.count('/'), p))[:200]
+    else:
+        top_level_dirs = None
+        bounded_files = files_tree
     payload = {
         'goal': goal,
-        'files': files_tree,
+        'files': bounded_files,
         'verification_commands': verification_commands,
         'feedback': feedback,
         'acceptance_criteria': acceptance_criteria,
         'available_check_stages': available_check_stages,
     }
+    if top_level_dirs is not None:
+        payload['files_total_count'] = len(files_tree)
+        payload['files_truncated'] = True
+        payload['top_level_dirs'] = top_level_dirs
+    if oversized_skipped:
+        payload['oversized_skipped'] = list(oversized_skipped)[:20]
+        payload['oversized_skipped_count'] = len(oversized_skipped)
     if repo_index:
         payload['repository_index'] = repo_index
     if git_status:
@@ -1039,6 +1057,7 @@ class Engine:
                         git_status=git_status,
                         plan=run['plan'],
                         evidence=evidence,
+                        oversized_skipped=getattr(workspace, 'oversized_skipped', ()),
                     )
                 else:
                     payload = {'goal': project['goal'], 'files': tree, 'plan': run['plan'],

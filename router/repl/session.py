@@ -40,7 +40,7 @@ from .tool_registry import ToolHistory, render_result
 from ..redaction import redact
 from ..schemas import PROFILES, ExecutionProfile, ModelCapabilityProfile, flag_enabled
 from ..verification import fingerprint
-from ..workspace import SPEC_SMOKE_PATH, files as workspace_files
+from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, files as workspace_files
 from .verification_state import RequirementsMatrix, VerificationState, LowCoverageGuard, validate_spec_smoke_file
 
 
@@ -121,16 +121,28 @@ def _is_test_source(name: str) -> bool:
 
 def _snapshot_python_sources(root: Path) -> dict[str, str]:
     snapshot = {}
-    for path in sorted(root.rglob("*.py"), key=lambda item: item.relative_to(root).as_posix()):
-        relative = path.relative_to(root)
-        if (path.is_symlink() or any(part.lower() in _SNAPSHOT_EXCLUDED_DIRS for part in relative.parts)
-                or any(part.startswith(".") for part in relative.parts)):
-            continue
-        try:
-            snapshot[relative.as_posix()] = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-    return snapshot
+    root = Path(root).resolve()
+    for base, dirs, names in os.walk(root, followlinks=False):
+        base_path = Path(base)
+        dirs[:] = sorted(
+            d for d in dirs
+            if not (base_path / d).is_symlink()
+            and d.lower() not in _SNAPSHOT_EXCLUDED_DIRS
+            and not d.startswith(".")
+        )
+        for name in sorted(names):
+            if not name.endswith(".py") or name.startswith("."):
+                continue
+            path = base_path / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                if path.stat().st_size > MAX_FILE:
+                    continue
+                snapshot[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+    return dict(sorted(snapshot.items()))
 
 
 def _python_diff_metrics(before: dict[str, str], after: dict[str, str]) -> tuple[list[str], int, int]:
