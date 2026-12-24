@@ -1665,6 +1665,8 @@ class Engine:
                         continue
                 actions = answer.get('actions', [])
                 before=fingerprint(files(workspace.work));fresh_reads=False
+                spec_smoke_path=workspace.work/'.lowforge'/'spec_smoke_test.py'
+                spec_smoke_before=spec_smoke_path.read_bytes() if spec_smoke_path.is_file() else b''
                 try:
                     if actions:
                         if repl_session and any(action.get('type') in ('read','search','symbols','lsp','mcp')
@@ -1897,7 +1899,8 @@ class Engine:
                 run['next_step'] = step + 1
                 run['feedback'] = feedback
                 workspace.checkpoint(step, feedback)
-                if actual_change or fresh_reads:
+                spec_smoke_changed=(spec_smoke_path.read_bytes() if spec_smoke_path.is_file() else b'')!=spec_smoke_before
+                if actual_change or fresh_reads or spec_smoke_changed:
                     stagnant=0;stagnant_cycles.clear()
                 else:
                     stagnant+=1

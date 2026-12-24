@@ -41,18 +41,11 @@ def _make_audit_model(
     return profile
 
 
-def test_deepseek_audit_clamps_reasoning_effort_to_low_and_respects_override(
+def test_deepseek_audit_disables_thinking_by_default_and_respects_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("LOWFORGE_AUDIT_REASONING_EFFORT", raising=False)
-    for configured, expected in (
-        ("high", "low"),
-        ("medium", "low"),
-        ("xhigh", "low"),
-        ("max", "low"),
-        ("low", "low"),
-        ("", ""),
-    ):
+    for configured in ("high", "medium", "xhigh", "max", "low", ""):
         seen_bodies: list[dict] = []
 
         def transport(base, route, key, body, timeout, _seen=seen_bodies):
@@ -69,14 +62,12 @@ def test_deepseek_audit_clamps_reasoning_effort_to_low_and_respects_override(
             router.close()
 
         assert result.executable_blockers == []
-        if expected:
-            assert seen_bodies[0]["reasoning_effort"] == expected
-        else:
-            assert "reasoning_effort" not in seen_bodies[0]
+        assert "reasoning_effort" not in seen_bodies[0]
+        assert seen_bodies[0]["thinking"] == {"type": "disabled"}
         assert "response_format" not in seen_bodies[0]
 
-    # Explicit env override takes precedence over default clamping.
-    monkeypatch.setenv("LOWFORGE_AUDIT_REASONING_EFFORT", "medium")
+    # Explicit env override takes precedence over default thinking disable.
+    monkeypatch.setenv("LOWFORGE_AUDIT_REASONING_EFFORT", "low")
     seen_override: list[dict] = []
 
     def override_transport(base, route, key, body, timeout):
@@ -91,7 +82,27 @@ def test_deepseek_audit_clamps_reasoning_effort_to_low_and_respects_override(
         run_diff_audit(router, "Spec", "--- a/x.py\n+++ b/x.py\n")
     finally:
         router.close()
-    assert seen_override[0]["reasoning_effort"] == "medium"
+    assert seen_override[0]["reasoning_effort"] == "low"
+    assert "thinking" not in seen_override[0]
+
+    # Explicit "none" override also disables thinking.
+    monkeypatch.setenv("LOWFORGE_AUDIT_REASONING_EFFORT", "none")
+    seen_none: list[dict] = []
+
+    def none_transport(base, route, key, body, timeout):
+        seen_none.append(body)
+        return {
+            "choices": [{"message": {"content": '{"findings": []}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 10},
+        }
+
+    router = Router([_make_audit_model(reasoning_effort="high")], Event(), lambda _: None, transport=none_transport)
+    try:
+        run_diff_audit(router, "Spec", "--- a/x.py\n+++ b/x.py\n")
+    finally:
+        router.close()
+    assert "reasoning_effort" not in seen_none[0]
+    assert seen_none[0]["thinking"] == {"type": "disabled"}
 
 
 def test_non_deepseek_audit_preserves_reasoning_effort() -> None:

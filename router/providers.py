@@ -794,10 +794,11 @@ class Router:
             effort = model['reasoning_effort']
             if role == 'audit' and _is_deepseek(model):
                 override = os.environ.get('LOWFORGE_AUDIT_REASONING_EFFORT', '').strip().lower()
-                if override in ('none', 'low', 'medium', 'high', 'xhigh', 'max'):
+                if override in ('low', 'medium', 'high', 'xhigh', 'max'):
                     effort = override
-                elif effort in ('medium', 'high', 'xhigh', 'max'):
-                    effort = 'low'
+                else:
+                    effort = ''
+                    body['thinking'] = {'type': 'disabled'}
             if effort:body['reasoning_effort']=effort
             if tool_history is not None:
                 from .schemas import PROFILES, resolve_capability_profile
