@@ -1902,9 +1902,10 @@ class Engine:
                             if ok and repl_session and has_current_test_evidence(verification, workspace):
                                 from .repl.session import repl_revision as _repl_rev
                                 host_digest = repl_session.verification.record_host_pass(_repl_rev(workspace.work), report)
+                                rerun_hint = 're-running tests' if repl_session.verification.collected == 0 else 're-running lf.test.run()'
                                 feedback = (
                                     f'Intermediate checks PASSED ({host_digest.passed} test(s) passed on current revision; '
-                                    'verification recorded). If all requirements are complete, finish directly without re-running lf.test.run().'
+                                    f'verification recorded). If all requirements are complete, finish directly without {rerun_hint}.'
                                 )
                             else:
                                 feedback=('Intermediate checks PASSED. Continue remaining requirements.' if ok else 'Intermediate checks FAILED or pending. Fix actual defects:\n'+failure_feedback(report))

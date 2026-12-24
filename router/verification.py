@@ -196,10 +196,15 @@ def is_test_runner(command):
     args=[str(value).casefold() for value in command[1:]]
     if exe.startswith('python') or exe in ('{python}','py','pytest'):
         return exe=='pytest' or ('-m' in args and any(args[i+1:i+2] and args[i+1] in ('pytest','unittest') for i,x in enumerate(args[:-1]) if x=='-m'))
-    if exe in ('npm','pnpm','yarn'):return 'test' in args
+    if exe in ('npm','pnpm','yarn','bun','deno'):return 'test' in args
+    if exe in ('jest','vitest','mocha','ava','tap'):return True
+    if exe in ('npx','bunx'):return any(a in ('jest','vitest','mocha','ava','tap') for a in args)
     if exe in ('cargo','go'):return 'test' in args
     if exe=='dotnet':return 'test' in args
-    if exe in ('node','nodejs'):return '--test' in args
+    if exe in ('node','nodejs'):
+        if '--test' in args:return True
+        if any(flag in args for flag in ('--check','-c','--eval','-e','--print','-p','--version','-v')):return False
+        return any(not str(raw).startswith('-') and is_test(str(raw)) for raw in command[1:])
     return False
 
 

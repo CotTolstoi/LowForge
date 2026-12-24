@@ -682,7 +682,9 @@ class Session:
         return len(matrix.requirements), bool(res["ok"])
 
     def finish_blocker(self, revision: str, smoke_paths: list[str]) -> str | None:
-        if self.verification.collected == 0 and self.verification.smoke_revision != revision:
+        if (self.verification.collected == 0
+                and not self.verification.has_passing_digest(revision)
+                and self.verification.smoke_revision != revision):
             paths = smoke_paths or [path.relative_to(self.workspace).as_posix()
                                     for path in sorted(self.workspace.glob("*.py"))]
             report = check_syntax(self.workspace, paths)

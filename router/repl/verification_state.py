@@ -342,6 +342,17 @@ class VerificationState:
     smoke_revision: str | None = None
     matrix: RequirementsMatrix | None = None
 
+    def has_passing_digest(self, workspace_rev: str) -> bool:
+        digest = self.digest
+        return bool(
+            digest is not None
+            and digest.workspace_rev == workspace_rev
+            and digest.scope == "all"
+            and digest.passed > 0
+            and not digest.failed
+            and not digest.errors
+        )
+
     def record_host_pass(self, workspace_rev: str, report: str) -> TestDigest:
         """Credit a passing host test run for the exact workspace revision."""
         text = str(report or "")
@@ -351,9 +362,11 @@ class VerificationState:
             passed = int(match.group(1))
         elif match := re.search(r"\bRan\s+(\d+)\s+tests?\b", text):
             passed = int(match.group(1))
-        elif match := re.search(r"(?m)^#\s*pass\s+(\d+)\b", text):
+        elif match := re.search(r"(?m)^\s*(?:[#ℹi]\s+)?pass\s+(\d+)\b", text):
             passed = int(match.group(1))
         if match := re.search(r"\b(\d+)\s+skipped\b", text):
+            skipped = int(match.group(1))
+        elif match := re.search(r"(?m)^\s*(?:[#ℹi]\s+)?skipped\s+(\d+)\b", text):
             skipped = int(match.group(1))
         if passed <= 0:
             passed = max(1, int(self.collected or 1))
@@ -401,6 +414,8 @@ class VerificationState:
         if self.collected is None:
             return "Test collection has not completed successfully."
         if self.collected == 0:
+            if self.has_passing_digest(workspace_rev):
+                return self.requirements_blocker(workspace_rev, workspace_root)
             if self.fast_revision == self.smoke_revision == workspace_rev:
                 return self.requirements_blocker(workspace_rev, workspace_root)
             return "No tests collected at phase entry. Fast Gate and smoke imports must pass on this revision."
