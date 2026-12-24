@@ -1,4 +1,4 @@
-# LowForge v1.6.3
+# LowForge v1.6.4
 
 [![Tests](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml/badge.svg)](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ Run from the repository root inside your Python environment (WSL2 `ext4` recomme
 
 ```bash
 export LOWFORGE_API_KEY="your-provider-key"   # e.g., DEEPSEEK_API_KEY
-export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.3-wsl"
+export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.4-wsl"
 
 python -m benchmarks.run_lowforge \
   <task_id> <workspace_dir> \
@@ -50,6 +50,13 @@ Measured across the 4 frozen benchmark tasks on WSL2 `ext4` (`deepseek-flash` `l
 
 Earlier `v1.6.1` (`37860d7`, `n=1`) pilot: `4/4` (`132/132`), `295.14 s`, `42` calls, `$0.07080`.
 
+## Public Blind Benchmark (`SWE-bench Verified` + `Aider Polyglot JS`, `v1.6.4`)
+
+Measured on `6` mechanically selected frozen tasks (`4` `SWE-bench Verified` + `2` `Aider Polyglot JS`, `deepseek-flash low`, `role="audit"` OFF, `lf-blind-v1-runtime:1.6.4`, `d8f9415`):
+- **LowForge `v1.6.4`:** **`5/6` (`83.3%`, both `Prod-Diff` and `Strict`, `0` tampering)** — `3/4` `SWE-bench Verified` (`django__django-14771`, `psf__requests-5414`, `sympy__sympy-23262`) + `2/2` `Aider Polyglot JS` (`affine-cipher`, `alphametics`), `84` calls, `578.33 s`, `94.68%` cache hit, `$0.04198` (`Proxy USD == OTel USD`), `0` `output_limit`.
+- **Baseline comparison:** `LowForge v1.6.3` scored `2/6` (`33.3%`); `OpenCode v2.6.4` scored `6/6` `Prod-Diff` (`2/6` `Strict` due to `4` additive test edits, `$0.02833`, `202.49 s`).
+- **Internal regression (`n=1`, `lowforge-repl:1.6.4-dev-wsl`):** `3/3` PASS (`bench_ledgerflow_v2` `48/48`, `web-ui`, `sqlite-app`, `$0.02676`, `0` tampering).
+
 ## Unseen Generalization Gate (`benchmarks/tasks.json`, `deepseek-flash` `low`)
 
 Executed on `v1.6.2` (`8b95f98`, `n=2` trials per task, `lowforge-repl:1.6.2-wsl`): `10/10` runs completed with `verified` status, `published_unverified=False`, and zero unauthorized test tampering (`7/8` pass on the 4 core unseen tasks; `2/2` on `holdout-ttl-cache` `v1.6.2` amendment):
@@ -82,7 +89,7 @@ Measured in paired A/B trials on WSL2 `ext4` (off-peak DeepSeek rates, `2026-12-
 
 ## Invariants & Branch Scope
 - Canonical 4-tool surface digest (`router.schemas.tool_surface_digest()`): `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`.
-- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.3`.
+- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.4`.
 - See [CHANGELOG.md](CHANGELOG.md) for full release notes and [BUILDING.md](BUILDING.md) for build details.
 
 ## License

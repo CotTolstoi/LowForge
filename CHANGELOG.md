@@ -2,6 +2,28 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.6.4] - 2026-12-24
+
+Release `v1.6.4` removes large-repository and container blockers discovered during the blind `SWE-bench Verified` + `Aider Polyglot JS` benchmark on `v1.6.3` (`05377a7`), raising LowForge's blind pass rate from `2/6` (`33.3%`) to `5/6` (`83.3%`, `0` test tampering) while keeping all core invariants intact.
+
+### Fixed
+- **Large repositories and oversized files (`190f2da`):** Raised workspace snapshot limits (`MAX_FILES = 30_000`, `MAX_TOTAL = 256 MiB`) and switched oversized source/asset files (`> MAX_FILE`) from fatal `ValueError` aborts to `oversized_skipped` tracking (`router/workspace.py`, `router/repl/edit_apply.py`), preserving runtime imports in `work/` while blocking unbounded reads/writes; bounded `RepoGraph` (`MAX_INDEXED_PY_FILES = 2500`) and Turn-1 `files` payloads (`>200` files -> compact `200`-path slice + `top_level_dirs` summary) (`router/repl/repo_index.py`, `router/repl/session.py`, `router/engine.py`, `tests/test_router.py`, `tests/test_v164_large_repos.py`).
+- **Container import isolation (`d8f9415`):** Removed host-only `router.workspace` import from `router/repl/repo_index.py` so `lf_repl_daemon` starts cleanly inside the minimal REPL image (`tools/repl/Dockerfile` copies only `router/__init__.py`, `router/schemas.py`, and `router/repl`).
+- **Resilient `pytest` collection (`ea39e95`):** Removed the incompatible `-o cache_dir=...` flag when `-p no:cacheprovider` is passed (which caused `PytestConfigWarning` `exit 3` under `filterwarnings = ["error"]`), added `-W default` + `-o filterwarnings=default` fallback in `TestTools.collect()` / `_run()`, and degraded gracefully to `collected=0` instead of crashing `Session.start()` / `enter_phase()` (`router/repl/test_tools.py`, `router/repl/session.py`).
+- **Scoped REPL verification, writable `/tmp`, and RO `/workspace` safety (`f7f2328`, `70367cf`):** Allowed green targeted `lf.test.run(targets=...)` (`scope="selected"`) to satisfy `Phase Done Guard` in large/scoped repos or when full-suite runs fail on `--network=none` / environment errors (still blocking `scope="affected"` and enforcing `editable_test_files`), mounted writable `--tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777` + `PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache` in `ReplContainer` and `sandbox_command(..., strict=True)`, scoped final `static()` checks on `>200`-file repos to changed files, and skipped blind auto-detected `pytest -q` when REPL tests are already verified (`router/repl/verification_state.py`, `router/repl/session.py`, `router/repl/container.py`, `router/checks.py`, `router/verification.py`, `router/engine.py`).
+- **Accurate `ExecutionProfile.LITE` classification (`3f33362`):** Prevented JS-only (`no_python_sources`) and large (`>50` files or `>30` `.py` files, `repo_too_large_for_lite`) repositories from entering `LITE` mode (`router/repl/lite.py`).
+
+### Changed
+- **Version bump:** Updated `router/__init__.py` (`VERSION = '1.6.4'`), `benchmarks/run_lowforge.py` (`tool_version = '1.6.4'`, preserving `schema_version: 1` and CRLF), `REPL_SETUP.md` (`lowforge-repl:1.6.4-wsl`), and `README.md`.
+
+### Verification (`deepseek-flash`, `--reasoning-effort low`, WSL2 `ext4`, `d8f9415`)
+- **Offline test suite:** `571 passed, 8 skipped, 105 subtests passed` (`0 failed`, `0 warnings`, `-W error::DeprecationWarning`).
+- **Blind Public Retest (`/var/tmp/lf-blind-v1/`, `6` frozen tasks, `lf-blind-v1-runtime:1.6.4`, `role="audit"` OFF):** **`5/6` PASS (`83.3%`, both `Prod-Diff` and `Strict`, `0` tampering)** vs `LowForge v1.6.3` (`2/6`, `33.3%`) and `OpenCode v2.6.4` (`6/6` Prod-Diff / `2/6` Strict with `4` additive test edits):
+  - `SWE-bench Verified`: **`3/4` PASS** (`django__django-14771` `1/1` F2P + `10/10` P2P in `4` calls / `$0.00380`; `psf__requests-5414` `1/1` F2P + `10/10` P2P in `18` calls / `$0.00571`; `sympy__sympy-23262` `1/1` F2P + `10/10` P2P in `29` calls / `$0.01275`; `pylint-dev__pylint-8898` `0/1` F2P + `10/10` P2P in `23` calls / `$0.01485`, `test_csv_regex_error` failure).
+  - `Aider Polyglot JS`: **`2/2` PASS** (`polyglot_js__affine-cipher` `16/16` in `4` calls / `$0.00128`; `polyglot_js__alphametics` `9/9` in `6` calls / `$0.00360`).
+  - Totals: `84` calls, `578.33 s`, `94.68%` cache hit, `$0.04198` (`Proxy USD == OTel USD`), `0` `output_limit`.
+- **Internal Regression (`n=1`, `3` tasks, `lowforge-repl:1.6.4-dev-wsl`):** **`3/3` PASS (`100%`, `0` tampering)** — `bench_ledgerflow_v2` (`48/48`, `11` calls, `104.75 s`, `$0.02447`), `web-ui` (`3` calls, `9.52 s`, `$0.00069`), `sqlite-app` (`3/3`, `5` calls, `14.03 s`, `$0.00160`).
+
 ## [1.6.3] - 2026-12-24
 
 Release `v1.6.3` eliminates the `TestDigest` pytest collection warning, exports `repl_completion_events` in benchmark output, fixes PowerShell 5.1 native `git` `stderr` handling in dev scripts, and guides incremental multi-phase edit batches to curb initial `output_limit` spikes on `v1.6.2` (`7d093f6`).

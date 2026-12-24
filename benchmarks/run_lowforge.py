@@ -280,7 +280,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             config['bridge_max_tool_calls']=bridge_max_tool_calls
             config['bridge_action_protocol']='lowforge-actions'
         config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
-        result = {'schema_version': 1, 'tool': 'LowForge', 'tool_version': '1.6.3',
+        result = {'schema_version': 1, 'tool': 'LowForge', 'tool_version': '1.6.4',
             'task_id': task_id, 'model': model_id, 'started_at': started_at,
             'endpoint': endpoint,'api_protocol':profile.get('api_protocol','chat_completions'),
             'command_sandbox':project['command_sandbox'],'sandbox_image':project['sandbox_image'],
