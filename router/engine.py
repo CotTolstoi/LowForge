@@ -125,15 +125,11 @@ Continue implementing and verifying until all requirements are complete.
 
 ## Execution Environment (py_repl and lf SDK)
 
-- Use py_repl for code inspection and pytest. The repository mount is read-only.
+- The workspace mount in py_repl is read-only; the sandbox container has no git binary and no network access. Use read_files for file search/inspection, not git in py_repl.
 - The workspace root and an existing src/ are on sys.path. The lf SDK is preloaded and importable.
-- Edit only with the host's patch actions: edit(path, old, new), write(path, content),
-  write_chunk(path, content, offset_bytes), or delete(path). Send at most 12 actions in a batch.
-  Only use write for complete files. For large writes append at exact UTF-8 byte offsets.
-- Read related modules together using the active transport's source-reading instructions.
-  Use lf.blobs to retrieve targeted lines from offloaded py_repl output.
-- Submit 3–4 independent file edits in one submit_actions batch when applicable (maximum 12 actions).
-  Keep coupled changes together when small; for multi-phase or >4-file tasks, keep reasoning brief and apply edits incrementally in 3–4 file batches instead of planning every file before your first edit.
+- Edit only with submit_actions: edit(path, old, new), write(path, content), write_chunk(path, content, offset_bytes), or delete(path) (max 12 actions per batch; use write only for complete files).
+- Pre-existing test files are protected by host anti-tamper by default: never pass them to edit/write/delete.
+- Use lf.blobs to retrieve targeted lines from offloaded py_repl output.
 - For pytest, always call print(lf.test.run()). Never call pytest.main(...) or run pytest through subprocess;
   those do not record host verification.
 
@@ -145,18 +141,13 @@ Continue implementing and verifying until all requirements are complete.
 
 ### Standard Loop
 
-1. Use the host repository AST outline in the initial context to choose relevant modules and signatures.
+1. Use the host repository AST outline in the initial context to choose relevant modules and signatures. Keep reasoning brief on routine file reads and test re-runs.
 2. Batch related source reads and code searches via read_files(paths=[...], grep_pattern=..., symbol_queries=...) (32,000-char budget per call). Reserve py_repl for reproducing bugs, targeted tests, and behavioral assertions.
-3. Batch independent edits across 3–4 files per submit_actions call, up to 12 actions; keep reasoning concise and emit edits incrementally after reading rather than designing every file in one turn. Fix Auto Fast Gate errors.
-4. If host Auto Fast Gate already passed all tests on the current revision and every
-   requirement in the prompt is covered, finish directly without re-running lf.test.run().
-   Otherwise run print(lf.test.run()) after edits (on large or networkless repositories, run
-   print(lf.test.run(targets=['path/to/relevant_test.py'], k='...')) instead of the full suite).
-   Passing existing tests confirms only no regression; if any requested feature, signature, return shape,
-   default, or error case is uncovered by tests, run ONE concise py_repl check (<= 40-50 lines) using
-   Python assert statements over project calls (plain print does not qualify). py_repl
-   preserves state across turns, so re-run only a failing assertion rather than re-emitting
-   the whole script. If the phase collected zero tests, follow Fast Gate and smoke checks.
+3. Batch independent edits across 3–4 files per submit_actions call (up to 12 actions); keep coupled changes together when small, and apply edits incrementally after reading instead of designing every file before your first edit. Fix Auto Fast Gate errors.
+4. If host Auto Fast Gate already passed all tests on the current revision and every requirement in the prompt is covered, finish directly without re-running lf.test.run().
+   Otherwise run print(lf.test.run()) after edits (on large or networkless repositories, run print(lf.test.run(targets=['path/to/relevant_test.py'], k='...')) instead of the full suite).
+   If an existing test fails only due to a missing offline plugin/network or because it explicitly asserts the old buggy behavior the task requires changing, do NOT revert your correct production fix: run compatible tests via lf.test.run(targets=[...], k='not <conflicting_test>') and verify the new behavior with a concise py_repl assert (<= 40-50 lines; plain print does not qualify). Never use -k to hide real regressions in your change.
+   py_repl preserves state across turns, so re-run only a failing assertion rather than re-emitting the whole script. If the phase collected zero tests, follow Fast Gate and smoke checks.
 '''
 
 

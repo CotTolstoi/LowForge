@@ -477,7 +477,11 @@ class VerificationState:
             if selected is not None and selected.workspace_rev == workspace_rev and (
                 selected.failed or selected.errors
             ):
-                return "Targeted test run has failures or errors; fix them and re-run lf.test.run(targets=[...])."
+                return (
+                    "Targeted test run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
+                    "If a failure is strictly from a missing offline plugin/network or a protected test asserting the old buggy behavior, "
+                    "narrow with k='not <conflicting_test>' and verify the new behavior via py_repl assert."
+                )
             if self.detected_runner == "django_runtests":
                 return (
                     "Django test runner detected (tests/runtests.py). Run targeted tests via "
@@ -510,7 +514,11 @@ class VerificationState:
         if selected is not None and selected.workspace_rev == workspace_rev and (
             selected.failed or selected.errors
         ):
-            return "Targeted pytest run has failures or errors; fix them and re-run lf.test.run(targets=[...])."
+            return (
+                "Targeted pytest run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
+                "If a failure is strictly from a missing offline plugin/network or a protected test asserting the old buggy behavior, "
+                "narrow with k='not <conflicting_test>' and verify the new behavior via py_repl assert."
+            )
         if self._scoped_allowed():
             return (
                 "Call py_repl with print(lf.test.run(targets=[...])) on the relevant test file(s) "

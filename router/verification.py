@@ -400,7 +400,8 @@ class Verification:
             if isinstance(action,dict) and action.get('type')!='read' and str(action.get('path','')).casefold() in {n.casefold() for n in self.pinned}:
                 raise ValueError(
                     f"Зміна початкового тесту заборонена: {action['path']}. "
-                    f"Додайте окремий тест або вимкніть захист у налаштуваннях. "
+                    f"Не повторюйте редагування захищеного тесту; перевірте нову поведінку через py_repl assert "
+                    f"і проженіть сумісні тести через lf.test.run(targets=[...], k='...'). "
                     f"(Protected test file policy blocked editing '{action['path']}'; "
                     f"editable_test_files=[{allowed}]. Do not retry editing this file.)"
                 )
