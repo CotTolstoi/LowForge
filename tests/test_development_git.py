@@ -10,7 +10,22 @@ SHELL = shutil.which('pwsh') or shutil.which('powershell')
 SCRIPT = Path(__file__).resolve().parents[1] / 'tools/dev/lowforge-dev.ps1'
 
 
-@unittest.skipUnless(SHELL and shutil.which('git'), 'PowerShell and Git required')
+def scripts_allowed():
+    """PowerShell execution policy may forbid .ps1 files; that is a host setting, not a bug."""
+    if not SHELL:
+        return False
+    with tempfile.TemporaryDirectory() as temp:
+        probe = Path(temp) / 'probe.ps1'
+        probe.write_text('exit 0', encoding='utf-8')
+        try:
+            return subprocess.run([SHELL, '-NoProfile', '-NonInteractive', '-File', str(probe)],
+                                  capture_output=True, timeout=30).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+
+@unittest.skipUnless(shutil.which('git') and scripts_allowed(),
+                     'Git and PowerShell that is allowed to run local .ps1 scripts required')
 class DevelopmentGitTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
