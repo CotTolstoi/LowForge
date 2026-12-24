@@ -12,7 +12,7 @@ TASKS={
     'Implement merge_intervals(intervals) in intervals.py. Accept a list of integer (start,end) pairs, excluding bools; require start < end. Return a sorted list of tuple pairs merging overlapping AND touching intervals. Do not mutate the input. Empty input returns []. Invalid intervals raise ValueError. Use only the standard library. Write test_authored.py covering normal and invalid inputs and run it.'),
  'holdout-ttl-cache':('cache.py',
     'class TimedLRU:\n    def __init__(self, capacity, ttl, clock):\n        raise NotImplementedError\n',
-    'Implement TimedLRU(capacity, ttl, clock) in cache.py. capacity must be a positive integer excluding bool; ttl a positive finite number excluding bool. Inject clock() returning seconds. put(key,value) stores or replaces a value, renews its TTL and marks it most recently used. get(key) returns its value and touches LRU order without renewing TTL, or None if absent/expired. Expiry occurs at age >= ttl. Remove expired keys before capacity eviction; evict least recently used live key. Only the standard library. Write test_authored.py using a fake clock and run it.'),
+    'Implement TimedLRU(capacity, ttl, clock) in cache.py. capacity must be a positive integer excluding bool; ttl a positive finite number excluding bool. Invalid capacity or ttl raises ValueError. Inject clock() returning seconds. put(key,value) stores or replaces a value, renews its TTL and marks it most recently used. get(key) returns its value and touches LRU order without renewing TTL, or None if absent/expired. Expiry occurs at age >= ttl. Remove expired keys before capacity eviction; evict least recently used live key. Only the standard library. Write test_authored.py using a fake clock and run it.'),
  'holdout-csv-ledger':('ledger.py',
     'def totals_by_account(text):\n    raise NotImplementedError\n',
     'Implement totals_by_account(text) in ledger.py for CSV text whose exact headers are account,amount. Strip account whitespace; reject empty account, malformed rows, missing/extra columns, and non-finite or invalid Decimal amounts with ValueError. Negative amounts are valid. Sum exact decimal amounts per account, then round each account total once to integer cents using ROUND_HALF_UP. Support quoted CSV and Unicode accounts. Header-only input returns {}. Standard library only. Write test_authored.py and run it.'),
@@ -33,6 +33,8 @@ CHECKS={
 
 # Publicly state the authored-test format required by the independent scorer.
 # This amendment is recorded before any holdout model run, never after outcomes.
+# v1.6.2 amendment: explicitly state ValueError for invalid holdout-ttl-cache capacity/ttl
+# (matching holdout-intervals and holdout-csv-ledger); v1.6.2+ results are tracked separately from v1.6.1 screening.
 TASKS={task:(name,stub,prompt+' Use unittest.TestCase with at least two discovered test methods in test_authored.py.')
        for task,(name,stub,prompt) in TASKS.items()}
 
