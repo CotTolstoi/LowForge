@@ -1444,15 +1444,36 @@ class Engine:
                         current_rev = revision
                         had_repl_call = False
                         finish_payload: dict[str, Any] | None = None
+                        parallel_events: list[dict[str, Any]] = []
+                        parallel_lock = threading.Lock()
 
                         def _run_read(call: dict[str, Any]) -> str:
-                            return repl_session.action({'_repl_tool': 'read_files', '_repl_args': call['args']}, current_rev)
+                            args = call.get('args') or {}
+                            paths = args.get('paths') or []
+                            out = repl_session.action({'_repl_tool': 'read_files', '_repl_args': args}, current_rev)
+                            status = 'rejected' if str(out).startswith('read_files rejected:') else 'ok'
+                            with parallel_lock:
+                                parallel_events.append({
+                                    'tool': 'read_files',
+                                    'paths_count': len(paths) if isinstance(paths, list) else 0,
+                                    'status': status,
+                                })
+                            return out
 
                         def _run_submit(call: dict[str, Any]) -> tuple[str, bool, dict[str, Any]]:
                             nonlocal current_rev, finish_payload
                             payload = call['payload']
                             matrix_msg, invalid_matrix = record_matrix(payload, current_rev)
                             if invalid_matrix:
+                                acts_raw = payload.get('actions', [])
+                                with parallel_lock:
+                                    parallel_events.append({
+                                        'tool': 'submit_actions',
+                                        'actions_count': len(acts_raw) if isinstance(acts_raw, list) else 0,
+                                        'committed_count': 0,
+                                        'failed_count': 0,
+                                        'status': 'invalid_matrix',
+                                    })
                                 return matrix_msg, True, {'committed': [], 'failed': []}
                             acts = payload.get('actions', [])
                             if acts:
@@ -1492,9 +1513,25 @@ class Engine:
                                     env_text += '\n' + matrix_msg
                                 if payload.get('finish') and not batch.failed:
                                     finish_payload = payload
+                                with parallel_lock:
+                                    parallel_events.append({
+                                        'tool': 'submit_actions',
+                                        'actions_count': len(acts),
+                                        'committed_count': len(batch.committed),
+                                        'failed_count': len(batch.failed),
+                                        'status': 'ok' if not batch.failed else ('partial' if batch.committed else 'error'),
+                                    })
                                 return env_text, bool(batch.failed), {'committed': batch.committed, 'failed': batch.failed}
                             if payload.get('finish'):
                                 finish_payload = payload
+                            with parallel_lock:
+                                parallel_events.append({
+                                    'tool': 'submit_actions',
+                                    'actions_count': 0,
+                                    'committed_count': 0,
+                                    'failed_count': 0,
+                                    'status': 'ok',
+                                })
                             return (matrix_msg or '{"ok":true}'), False, {'committed': [], 'failed': []}
 
                         def _run_repl(call: dict[str, Any]) -> str:
@@ -1510,7 +1547,13 @@ class Engine:
                                 run['execution_profile'] = {'mode': 'standard', 'reason': f'tool:{tname}',
                                                             'escalated_turn': repl_session.profile.escalated_turn}
                                 repl_completion_event('profile_escalated', current_rev, reason=f'tool:{tname}')
-                            return repl_session.action({'_repl_tool': tname, '_repl_args': call['args']}, current_rev)
+                            out = repl_session.action({'_repl_tool': tname, '_repl_args': call['args']}, current_rev)
+                            with parallel_lock:
+                                parallel_events.append({
+                                    'tool': tname,
+                                    'status': 'ok',
+                                })
+                            return out
 
                         ordered_results, pmeta = execute_parallel_tool_calls(
                             answer['_repl_calls'],
@@ -1518,6 +1561,8 @@ class Engine:
                             submit_fn=_run_submit,
                             repl_fn=_run_repl,
                         )
+                        for pev in parallel_events:
+                            repl_completion_event('tool_executed', current_rev, **pev)
                         if (getattr(repl_session, 'profile', None)
                                 and repl_session.profile.mode == 'lite'
                                 and len(getattr(repl_session, 'lite_extra_reads', set())) > 3):
