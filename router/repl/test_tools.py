@@ -1,6 +1,7 @@
 """Run pytest in the workspace and return structured evidence."""
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 import re
@@ -22,6 +23,83 @@ SPEC_SMOKE_NORECURSEDIRS = (
     ".git .hg .svn .venv venv __pycache__ node_modules "
     ".tox .nox .mypy_cache .pytest_cache .ruff_cache .eggs"
 )
+LARGE_REPO_PY_THRESHOLD = 300
+LARGE_TEST_FILE_THRESHOLD = 80
+_PROBE_EXCLUDED_DIRS = {
+    ".git", ".hg", ".svn", ".venv", "venv", "__pycache__",
+    "node_modules", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".eggs",
+}
+
+
+def _django_target_to_label(workspace: Path, raw: str) -> str:
+    """Convert a Django test file/node target or dotted module label into a runtests.py label."""
+    target = str(raw or "").strip()
+    if not target or target.startswith("-") or "\x00" in target:
+        raise ValueError("Invalid Django test target")
+    if target.endswith(".py") or "::" in target or "/" in target or "\\" in target:
+        filename, _, node_tail = target.replace("\\", "/").partition("::")
+        if not filename or filename.startswith("-") or ".." in filename.split("/"):
+            raise ValueError("Invalid Django test path")
+        resolved = (workspace / filename).resolve()
+        if not resolved.is_relative_to(workspace):
+            raise ValueError("Django test target escapes workspace")
+        rel = resolved.relative_to(workspace).as_posix()
+        parts = list(Path(rel).with_suffix("").parts)
+        if parts and parts[0] == "tests":
+            parts = parts[1:]
+        if not parts:
+            raise ValueError("Invalid Django test target path")
+        label = ".".join(parts)
+        if node_tail:
+            suffix_parts = [seg for seg in node_tail.split("::") if seg]
+            if any(not re.fullmatch(r"[A-Za-z_]\w*", seg) for seg in suffix_parts):
+                raise ValueError("Invalid Django test node selector")
+            label = ".".join([label, *suffix_parts])
+        return label
+    if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", target):
+        raise ValueError("Invalid Django test label")
+    return target
+
+
+def _parse_unittest_output(
+    output: str,
+    status: int,
+    revision: str,
+    scope: str,
+    elapsed: float,
+    blob: str,
+) -> TestDigest:
+    """Parse unittest/Django runtests.py output into a TestDigest."""
+    ran = 0
+    if match := re.search(r"\bRan\s+(\d+)\s+tests?\b", output):
+        ran = int(match.group(1))
+    failures = 0
+    errors = 0
+    skipped = 0
+    if match := re.search(r"\bFAILED\s*\(([^)]+)\)", output):
+        detail = match.group(1)
+        if m_fail := re.search(r"failures=(\d+)", detail):
+            failures = int(m_fail.group(1))
+        if m_err := re.search(r"errors=(\d+)", detail):
+            errors = int(m_err.group(1))
+        if m_skip := re.search(r"skipped=(\d+)", detail):
+            skipped = int(m_skip.group(1))
+    elif match := re.search(r"\bOK\s*\(([^)]+)\)", output):
+        if m_skip := re.search(r"skipped=(\d+)", match.group(1)):
+            skipped = int(m_skip.group(1))
+    if status != 0 and failures == 0 and errors == 0:
+        errors = 1
+    passed = max(0, ran - failures - errors - skipped)
+    return TestDigest(
+        workspace_rev=revision,
+        scope=scope,
+        passed=passed,
+        failed=failures,
+        errors=errors,
+        skipped=skipped,
+        duration_sec=elapsed,
+        full_log_blob_id=blob,
+    )
 
 
 class TestTools:
@@ -36,6 +114,8 @@ class TestTools:
         self.revision = ""
         self.turn_id = ""
         self.last_collection_warning = ""
+        self.last_collection_deferred = False
+        self.detected_runner = "pytest"
         self.completed: list[TestDigest] = []
         self._jobs: dict[str, tuple[Future[TestDigest], Event]] = {}
         self._lock = Lock()
@@ -108,8 +188,89 @@ class TestTools:
             raise RuntimeError(f"Smoke imports failed (exit {status}, log {blob})")
         return modules
 
-    def collect(self) -> int:
+    def probe_runner(self) -> dict[str, Any]:
+        """Lightweight host-side check for test runner type and repo scale without running pytest."""
+        django_runtests = (self.workspace / "tests" / "runtests.py").is_file()
+        py_files = 0
+        test_py_files = 0
+        stack = [str(self.workspace)]
+        while stack:
+            cur_dir = stack.pop()
+            try:
+                with os.scandir(cur_dir) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.is_symlink():
+                    continue
+                name = entry.name
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_dir:
+                    if name.lower() in _PROBE_EXCLUDED_DIRS or name.startswith("."):
+                        continue
+                    stack.append(entry.path)
+                elif name.endswith(".py"):
+                    py_files += 1
+                    low = name.lower()
+                    if low.startswith("test_") or low.endswith("_test.py"):
+                        test_py_files += 1
+                    if py_files > LARGE_REPO_PY_THRESHOLD and test_py_files > LARGE_TEST_FILE_THRESHOLD:
+                        break
+            if py_files > LARGE_REPO_PY_THRESHOLD and test_py_files > LARGE_TEST_FILE_THRESHOLD:
+                break
+        pytest_ok = importlib.util.find_spec("pytest") is not None
+        runner = "django_runtests" if django_runtests else ("pytest" if pytest_ok else "unittest")
+        return {
+            "runner": runner,
+            "django_runtests": django_runtests,
+            "is_large": py_files > LARGE_REPO_PY_THRESHOLD or test_py_files > LARGE_TEST_FILE_THRESHOLD,
+            "py_files": py_files,
+            "test_py_files": test_py_files,
+            "has_tests": test_py_files > 0 or django_runtests,
+        }
+
+    def collect(self, targets: list[str] | None = None, *, force_full: bool = False) -> int:
         self.last_collection_warning = ""
+        self.last_collection_deferred = False
+        if targets:
+            paths = []
+            for target in targets:
+                filename, _, _ = target.partition("::")
+                resolved = (self.workspace / filename).resolve()
+                if not filename or filename.startswith("-") or not resolved.is_relative_to(self.workspace):
+                    raise ValueError("pytest target must be a workspace path or node ID")
+                paths.append(target)
+            base_args = ["--collect-only", "-q", "-p", "no:cacheprovider", "-W", "default", "--", *paths]
+            status, output, _ = self._command(base_args, 20)
+            if status in (3, 4) or (status == 2 and "Warning" in output):
+                fallback_args = ["--collect-only", "-q", "-p", "no:cacheprovider", "-W", "default",
+                                 "-o", "filterwarnings=default", "--", *paths]
+                status, output, _ = self._command(fallback_args, 20)
+            if status == 5:
+                return 0
+            if status == 0:
+                match = re.search(r"\b(\d+)\s+tests? collected\b", output)
+                if match:
+                    return int(match[1])
+            ref = self.blobs.put(output, kind="pytest", turn_id=self.turn_id, meta={"collect_exit_code": status})
+            self.last_collection_warning = f"pytest collection degraded (exit {status}, log {ref})"
+            logging.getLogger(__name__).warning(self.last_collection_warning)
+            return 0
+        if not force_full:
+            probe = self.probe_runner()
+            self.detected_runner = probe["runner"]
+            if probe["django_runtests"]:
+                self.last_collection_deferred = True
+                self.last_collection_warning = "deferred: Django test runner detected (tests/runtests.py); skipped full pytest collection"
+                return 0
+            if probe["is_large"]:
+                self.last_collection_deferred = True
+                self.last_collection_warning = f"deferred: large repo ({probe['py_files']}+ .py files); run targeted tests via lf.test.run(targets=[...])"
+                return 0
         base_args = ["--collect-only", "-q", "-p", "no:cacheprovider", "-W", "default"]
         status, output, _ = self._command(base_args, 30)
         if status in (3, 4) or (status == 2 and "Warning" in output):
@@ -134,6 +295,37 @@ class TestTools:
             raise ValueError("Invalid pytest maxfail or timeout")
         if scope not in ("all", "affected", "selected"):
             raise ValueError(f"Unsupported pytest scope: {scope!r}")
+
+        if (self.workspace / "tests" / "runtests.py").is_file() and scope != "affected":
+            if not targets:
+                return TestDigest(
+                    revision,
+                    "selected",
+                    0,
+                    0,
+                    1,
+                    0,
+                    0.0,
+                    filtered_log=(
+                        "Django repo detected (tests/runtests.py): pass targeted test file(s) or "
+                        "label(s) via lf.test.run(targets=['tests/.../test_x.py'])."
+                    ),
+                )
+            labels = [_django_target_to_label(self.workspace, t) for t in targets]
+            status, log, elapsed = self._command(
+                ["tests/runtests.py", "--parallel=1", "--verbosity=2", *labels],
+                timeout,
+                pytest=False,
+                cancelled=cancelled,
+            )
+            blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status, "runner": "django_runtests"})
+            digest = _parse_unittest_output(log, status, revision, "selected", elapsed, blob)
+            digest.filtered_log = filter_pytest_log(
+                log,
+                obs_archive_dir=self.obs_archive_dir,
+                turn_id=turn,
+            )
+            return digest
 
         paths = []
         for target in targets or []:

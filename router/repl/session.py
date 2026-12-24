@@ -533,10 +533,23 @@ class Session:
         if phase == self.phase:
             return
         degraded_note = ""
-        if self.profile.mode == "lite":
+        deferred = False
+        detected_runner = "pytest"
+        is_django = (self.workspace / "tests" / "runtests.py").is_file()
+        is_large_py = bool(getattr(getattr(self, "repo_graph", None), "lazy", False))
+        if is_django:
+            count = 0
+            deferred = True
+            detected_runner = "django_runtests"
+        elif is_large_py:
+            count = 0
+            deferred = True
+        elif self.profile.mode == "lite":
             tools = TestTools(self.workspace, self.container.artifacts, self.blobs)
             count = tools.collect()
             degraded_note = tools.last_collection_warning
+            deferred = tools.last_collection_deferred
+            detected_runner = tools.detected_runner
         else:
             response = self.container.request("exec", code="lf.test.collect()",
                                               workspace_rev=revision, timeout_sec=70)
@@ -552,10 +565,26 @@ class Session:
         self.behavioral_smoke_revision = None
         phase_budget = self.max_turns if remaining_calls is None else max(1, remaining_calls)
         self.progress = Progress(phase_budget, self.exploration_limit)
-        allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or count >= 100)
-        self.verification = VerificationState(collected=count, allow_scoped=allow_scoped)
+        allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or count >= 100)
+        self.verification = VerificationState(
+            collected=count,
+            allow_scoped=allow_scoped,
+            collection_deferred=deferred,
+            detected_runner=detected_runner,
+        )
         self.completion_loop = CompletionLoop()
-        if degraded_note:
+        if is_django:
+            self.collection_notice = (
+                f"Phase {phase + 1}: Django test runner detected (tests/runtests.py); skipped full pytest "
+                "collection. After editing, run targeted tests via "
+                "print(lf.test.run(targets=['tests/.../test_file.py'])) to record verification."
+            )
+        elif deferred:
+            self.collection_notice = (
+                f"Phase {phase + 1}: deferred full pytest collection on large repository; "
+                "run targeted tests via print(lf.test.run(targets=['path/to/test_file.py'])) after editing."
+            )
+        elif degraded_note:
             self.collection_notice = (
                 f"Phase {phase + 1}: pytest collected {count} tests ({degraded_note}; "
                 "use lf.test.run(targets=[...]) for targeted verification)."

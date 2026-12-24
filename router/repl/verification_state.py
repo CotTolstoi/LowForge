@@ -341,6 +341,8 @@ class VerificationState:
     selected_digest: TestDigest | None = None
     allow_scoped: bool = False
     full_suite_unviable: bool = False
+    collection_deferred: bool = False
+    detected_runner: str = "pytest"
     fast_revision: str | None = None
     smoke_revision: str | None = None
     matrix: RequirementsMatrix | None = None
