@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing Git tag to publish (e.g. v1.6.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve target tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Build release archive and SHA-256
+        run: |
+          mkdir -p dist
+          git archive --format=zip --prefix="LowForge-${TAG}/" "${TAG}" -o "dist/LowForge-${TAG}.zip"
+          (cd dist && sha256sum "LowForge-${TAG}.zip" > "LowForge-${TAG}.zip.sha256")
+          cat "dist/LowForge-${TAG}.zip.sha256"
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python3 - << 'EOF'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          checksum = Path(f"dist/LowForge-{tag}.zip.sha256").read_text(encoding="utf-8").strip()
+          size = Path(f"dist/LowForge-{tag}.zip").stat().st_size
+
+          changelog = subprocess.check_output(
+              ["git", "show", f"{tag}:CHANGELOG.md"], text=True, encoding="utf-8"
+          )
+          pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          match = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
+          body = match.group(1).strip() if match else f"Release `{tag}`."
+
+          notes = (
+              f"{body}\n\n"
+              f"### Release Archive Checksum\n"
+              f"- `LowForge-{tag}.zip` (`{size:,}` bytes) SHA-256: `{checksum.split()[0]}`\n"
+          )
+          Path("dist/RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
+          EOF
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "dist/LowForge-${TAG}.zip" "dist/LowForge-${TAG}.zip.sha256" --clobber
+            gh release edit "${TAG}" --title "LowForge ${TAG}" --notes-file dist/RELEASE_NOTES.md
+          else
+            gh release create "${TAG}" "dist/LowForge-${TAG}.zip" "dist/LowForge-${TAG}.zip.sha256" \
+              --title "LowForge ${TAG}" \
+              --notes-file dist/RELEASE_NOTES.md
+          fi
