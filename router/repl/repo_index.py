@@ -15,6 +15,7 @@ from typing import Any
 MAX_FILE = 512 * 1024
 MAX_REPO_INDEX_CHARS = 4000
 MAX_INDEXED_PY_FILES = 2500
+LAZY_PY_FILE_THRESHOLD = 300
 _EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
                  ".ruff_cache", "test", "tests", "testing", "__tests__"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -55,40 +56,55 @@ def _walk_py_files(
 ) -> list[tuple[str, Path]]:
     root = Path(root).resolve()
     found: list[tuple[str, Path]] = []
-    for base, dirs, names in os.walk(root, followlinks=False):
-        base_path = Path(base)
-        rel_base = base_path.relative_to(root)
-        next_dirs: list[str] = []
-        for d in sorted(dirs):
-            dp = base_path / d
-            if dp.is_symlink():
+
+    def scan(abs_dir: str, rel_dir: str) -> None:
+        try:
+            with os.scandir(abs_dir) as it:
+                entries = list(it)
+        except OSError:
+            return
+        dirs = []
+        files = []
+        for entry in entries:
+            if entry.is_symlink():
                 continue
-            rel_dir = (rel_base / d).as_posix()
-            if allow_paths and any(p.startswith(rel_dir + "/") for p in allow_paths):
-                next_dirs.append(d)
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
                 continue
-            if d.lower() in excluded_dirs or d.startswith("."):
-                continue
-            next_dirs.append(d)
-        dirs[:] = next_dirs
-        for name in sorted(names):
-            if not name.endswith(".py"):
-                continue
-            fp = base_path / name
-            if fp.is_symlink() or not fp.is_file():
-                continue
-            rel = (rel_base / name).as_posix()
+            name = entry.name
+            if is_dir:
+                sub_rel = f"{rel_dir}/{name}" if rel_dir else name
+                if allow_paths and any(p.startswith(sub_rel + "/") for p in allow_paths):
+                    dirs.append((name, entry.path, sub_rel))
+                    continue
+                if name.lower() in excluded_dirs or name.startswith("."):
+                    continue
+                dirs.append((name, entry.path, sub_rel))
+            elif name.endswith(".py"):
+                files.append((name, entry.path))
+
+        for name, fpath in files:
+            rel = f"{rel_dir}/{name}" if rel_dir else name
             if allow_paths and rel in allow_paths:
-                found.append((rel, fp))
+                found.append((rel, Path(fpath)))
                 continue
-            rel_path = Path(rel)
-            if exclude_tests and _excluded(rel_path):
+            rel_parts = rel.split("/")
+            if any(part.lower() in excluded_dirs or part.startswith(".") for part in rel_parts[:-1]):
                 continue
-            if not exclude_tests and any(
-                part.lower() in excluded_dirs or part.startswith(".") for part in rel_path.parts
-            ):
+            if exclude_tests:
+                lower = name.lower()
+                if lower.startswith((".", "test_")) or lower.endswith("_test.py") or ".test." in lower:
+                    continue
+            elif name.startswith("."):
                 continue
-            found.append((rel, fp))
+            found.append((rel, Path(fpath)))
+
+        dirs.sort(key=lambda item: item[0])
+        for _name, dpath, sub_rel in dirs:
+            scan(dpath, sub_rel)
+
+    scan(str(root), "")
     found.sort(key=lambda item: item[0])
     return found
 
@@ -229,6 +245,9 @@ def unmatched_prompt_symbols(root: Path, task_prompt: str) -> list[str]:
     references = _prompt_reference_details(task_prompt)
     if not references:
         return []
+    candidates = _walk_py_files(root, _EXCLUDED_DIRS, exclude_tests=True)
+    if len(candidates) > LAZY_PY_FILE_THRESHOLD:
+        return []
 
     functions: set[str] = set()
     attributes: dict[str, set[str]] = {}
@@ -299,8 +318,12 @@ class SymbolDef:
 class RepoGraph:
     """Task-independent AST dependency graph with PageRank 4k outline and navigation."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, lazy_threshold: int = LAZY_PY_FILE_THRESHOLD) -> None:
         self.root = Path(root).resolve()
+        self.lazy_threshold = int(lazy_threshold)
+        self.lazy = False
+        self._candidate_paths: list[str] = []
+        self._parsed_files: set[str] = set()
         self._files: dict[str, str] = {}
         self._lines: dict[str, list[str]] = {}
         self._defs: dict[str, list[SymbolDef]] = {}
@@ -315,13 +338,27 @@ class RepoGraph:
         self._lines.clear()
         self._defs.clear()
         self._refs.clear()
+        self._def_index.clear()
         self._blocks.clear()
+        self._candidate_paths.clear()
+        self._parsed_files.clear()
         candidates = _walk_py_files(self.root, _EXCLUDED_DIRS, exclude_tests=True)
-        if len(candidates) > MAX_INDEXED_PY_FILES:
-            candidates.sort(key=lambda item: (item[0].count("/"), item[0]))
-            candidates = candidates[:MAX_INDEXED_PY_FILES]
+        bounded: list[tuple[str, Path]] = []
         for rel, path in candidates:
+            try:
+                if path.stat().st_size <= MAX_FILE:
+                    bounded.append((rel, path))
+            except OSError:
+                continue
+        if len(bounded) > self.lazy_threshold:
+            self.lazy = True
+            self._candidate_paths = [rel for rel, _ in bounded]
+            self._scores = {rel: 1.0 / (1 + rel.count("/")) for rel in self._candidate_paths}
+            return
+        self.lazy = False
+        for rel, path in bounded:
             self._index_file(rel, path)
+            self._parsed_files.add(rel)
         self._recompute_pagerank()
 
     def _index_file(self, rel: str, abs_path: Path | None = None) -> None:
@@ -465,8 +502,53 @@ class RepoGraph:
             scores = next_scores
         self._scores = scores
 
+    def ensure_indexed(self, rel: str) -> None:
+        """Lazily parse and register one file's AST symbols without full-repo PageRank."""
+        if rel in self._parsed_files:
+            return
+        target = self.root / rel
+        if not target.is_file() or target.is_symlink():
+            return
+        self._index_file(rel, target)
+        if rel in self._files:
+            self._parsed_files.add(rel)
+            for sym in self._defs.get(rel, ()):
+                self._def_index.setdefault(sym.name, set()).add(rel)
+
     def update(self, changed_paths: list[str]) -> None:
         """Incrementally update modified, added, or deleted Python files and recompute PageRank."""
+        if self.lazy:
+            candidate_set = set(self._candidate_paths)
+            for raw in changed_paths:
+                rel = raw.replace("\\", "/")
+                while rel.startswith("./"):
+                    rel = rel[2:]
+                rel_path = Path(rel)
+                target = self.root / rel_path
+                for name_set in self._def_index.values():
+                    name_set.discard(rel)
+                self._parsed_files.discard(rel)
+                if (
+                    not rel
+                    or rel_path.suffix != ".py"
+                    or _excluded(rel_path)
+                    or not target.is_file()
+                    or target.is_symlink()
+                ):
+                    self._remove_file(rel)
+                    candidate_set.discard(rel)
+                    self._scores.pop(rel, None)
+                else:
+                    if rel not in candidate_set:
+                        candidate_set.add(rel)
+                    self._scores[rel] = 1.0 / (1 + rel.count("/"))
+                    self._index_file(rel, target)
+                    if rel in self._files:
+                        self._parsed_files.add(rel)
+                        for sym in self._defs.get(rel, ()):
+                            self._def_index.setdefault(sym.name, set()).add(rel)
+            self._candidate_paths = sorted(candidate_set)
+            return
         for raw in changed_paths:
             rel = raw.replace("\\", "/")
             while rel.startswith("./"):
@@ -481,8 +563,10 @@ class RepoGraph:
                 or target.is_symlink()
             ):
                 self._remove_file(rel)
+                self._parsed_files.discard(rel)
             else:
                 self._index_file(rel, target)
+                self._parsed_files.add(rel)
         self._recompute_pagerank()
 
     @property
@@ -490,13 +574,43 @@ class RepoGraph:
         return dict(self._scores)
 
     def ranked_files(self) -> list[str]:
+        if self.lazy:
+            return sorted(self._candidate_paths, key=lambda p: (-self._scores.get(p, 0.0), p))
         return sorted(self._files.keys(), key=lambda p: (-self._scores.get(p, 0.0), p))
+
+    def _render_lazy_outline(self, max_chars: int) -> str:
+        if max_chars == 0 or not self._candidate_paths:
+            return ""
+        pkg_counts: dict[str, int] = {}
+        for rel in self._candidate_paths:
+            parts = rel.split("/")
+            pkg = "/".join(parts[:2]) if len(parts) > 2 else (parts[0] if len(parts) == 2 else ".")
+            pkg_counts[pkg] = pkg_counts.get(pkg, 0) + 1
+        lines = [
+            f"[lazy repo index: {len(self._candidate_paths)} production .py files; "
+            "use read_files(symbol_queries=[...]) or read_files(grep_pattern=...) for AST symbols]"
+        ]
+        lines.append("packages:")
+        for pkg, count in sorted(pkg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:40]:
+            lines.append(f"  {pkg}: {count} .py")
+        lines.append("modules:")
+        for rel in sorted(self._candidate_paths, key=lambda p: (p.count("/"), p))[:120]:
+            lines.append(f"  {rel}")
+        outline = "\n".join(lines)
+        if len(outline) <= max_chars:
+            return outline
+        marker = "\n[repository AST index truncated]"
+        if max_chars <= len(marker):
+            return marker[:max_chars]
+        return outline[: max_chars - len(marker)].rstrip() + marker
 
     def render_outline(self, target_tokens: int = 4000, *, chars_per_token: float = 4.0) -> str:
         """Pack PageRank-ordered AST signatures into ~target_tokens via binary search."""
         max_chars = max(0, int(target_tokens * chars_per_token))
         if max_chars == 0:
             return ""
+        if self.lazy:
+            return self._render_lazy_outline(max_chars)
         ranked = self.ranked_files()
         if not ranked:
             return ""
@@ -537,6 +651,70 @@ class RepoGraph:
         """Return matching symbol definitions with line ranges, signatures, and 1-hop callers."""
         results: list[dict[str, Any]] = []
         seen: set[tuple[str, str, int]] = set()
+        if self.lazy:
+            for query in queries:
+                q = str(query or "").strip()
+                if not q:
+                    continue
+                tail = q.rsplit(".", 1)[-1]
+                decl_rx = re.compile(
+                    r"(?m)^\s*(?:async\s+def|def|class)\s+\w*" + re.escape(tail),
+                    re.I,
+                )
+                matched_paths: list[str] = []
+                ordered = sorted(
+                    self._candidate_paths,
+                    key=lambda p: (0 if tail.lower() in p.lower() else 1, p.count("/"), p),
+                )
+                for rel in ordered:
+                    if rel in self._parsed_files:
+                        if any(tail.lower() in s.qualname.lower() for s in self._defs.get(rel, ())):
+                            matched_paths.append(rel)
+                    else:
+                        target = self.root / rel
+                        try:
+                            if target.is_file() and not target.is_symlink() and target.stat().st_size <= MAX_FILE:
+                                text = target.read_text(encoding="utf-8-sig")
+                                if decl_rx.search(text):
+                                    matched_paths.append(rel)
+                        except (OSError, UnicodeError):
+                            continue
+                    if len(matched_paths) >= 40:
+                        break
+                for rel in matched_paths:
+                    self.ensure_indexed(rel)
+                ql = q.lower()
+                exact: list[SymbolDef] = []
+                partial: list[SymbolDef] = []
+                for rel in matched_paths:
+                    for sym in self._defs.get(rel, ()):
+                        if sym.qualname == q or sym.name == q:
+                            exact.append(sym)
+                        elif ql in sym.qualname.lower() or ql in sym.name.lower():
+                            partial.append(sym)
+                for sym in [*exact, *partial]:
+                    key = (sym.path, sym.qualname, sym.start_line)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    callers = sorted(
+                        src
+                        for src, ref_map in self._refs.items()
+                        if src != sym.path and sym.name in ref_map
+                    )
+                    results.append({
+                        "query": q,
+                        "path": sym.path,
+                        "start_line": sym.start_line,
+                        "end_line": sym.end_line,
+                        "qualname": sym.qualname,
+                        "kind": sym.kind,
+                        "signature": sym.signature,
+                        "callers": callers[:8],
+                    })
+                    if len(results) >= max_results:
+                        return results
+            return results
         all_defs = [
             sym
             for path in self.ranked_files()

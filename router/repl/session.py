@@ -405,7 +405,8 @@ class Session:
         self.lite_extra_reads: set[str] = set()
         self.lite_edited_lines: int = 0
         self.repo_graph = RepoGraph(workspace)
-        self.repository_ast_index = self.repo_graph.render_outline(target_tokens=4000) or build_repo_ast_index(workspace)
+        outline = self.repo_graph.render_outline(target_tokens=4000)
+        self.repository_ast_index = outline if (outline or self.repo_graph.lazy) else build_repo_ast_index(workspace)
         proxy_cls = LazyReplProxy if self.profile.mode == "lite" else ReplContainer
         self.container = proxy_cls(workspace, staged_skills, run_dir, image)
         self.blobs = BlobStore(self.container.artifacts / "blobs.db")
