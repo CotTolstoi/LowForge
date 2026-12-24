@@ -745,6 +745,7 @@ class Session:
         k: int | None = None,
         keep_recent: int | None = None,
         exclude_mask: set[int] | None = None,
+        min_chars: int = 0,
     ) -> dict[str, Any] | None:
         """Run Tier-1 epochal compaction when token pressure and cadence criteria hold."""
         obs_dir = getattr(self, "obs_archive_dir", None)
@@ -763,6 +764,7 @@ class Session:
             current_turn=self.progress.turns_used,
             keep_recent=eff_keep,
             exclude_mask=exclude_mask,
+            min_chars=min_chars,
         )
         self.current_epoch = self.history.compact_epoch
         return report

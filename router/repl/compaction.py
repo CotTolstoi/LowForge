@@ -16,6 +16,7 @@ DEFAULT_K = 15
 DEFAULT_T_HIGH = 95_000
 DEFAULT_KEEP_RECENT = 6
 DEFAULT_TIER2_THRESHOLD = 180_000
+DEFAULT_MIN_ARCHIVE_CHARS = 160
 
 _SAFE_ARCHIVE_FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _MASKABLE_TOOLS = frozenset({"read_files", "py_repl"})
@@ -63,10 +64,12 @@ def compact_tier1(
     current_turn: int,
     keep_recent: int = DEFAULT_KEEP_RECENT,
     exclude_mask: set[int] | None = None,
+    min_chars: int = 0,
 ) -> dict[str, Any]:
     """Mask old read_files/py_repl observations into reversible .lowforge/obs_archive/ stubs."""
     excluded = exclude_mask or set()
     cutoff_turn = int(current_turn) - max(0, int(keep_recent))
+    min_len = max(0, int(min_chars))
     masked_count = 0
     saved_chars = 0
     archived_paths: list[str] = []
@@ -92,6 +95,8 @@ def compact_tier1(
             continue
         raw = msg.get("content")
         if not isinstance(raw, str):
+            continue
+        if raw.lstrip().startswith("[UNCHANGED_IN_CONTEXT:") or len(raw) < min_len:
             continue
 
         base_name = f"turn_{msg_turn}.log"
