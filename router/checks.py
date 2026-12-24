@@ -261,14 +261,18 @@ def sandbox_command(root, command, image, allow_network=False, extra_mounts=None
             raise ValueError('Isolated REPL checks require no network and read-only mounts')
         return args+['--pull=never','--cap-drop=ALL','--security-opt=no-new-privileges',
                      '--pids-limit=64','--memory=1g','--cpus=2','--user',f'{uid}:{gid}',
-                     '--read-only','--tmpfs','/tmp/lf_run:rw,nosuid,nodev,size=512m,mode=1777',
-                     '--env','PYTHONDONTWRITEBYTECODE=1','--env','TMPDIR=/tmp/lf_run',
+                     '--read-only','--tmpfs','/tmp:rw,nosuid,nodev,size=256m,mode=1777',
+                     '--tmpfs','/tmp/lf_run:rw,nosuid,nodev,size=512m,mode=1777',
+                     '--env','PYTHONDONTWRITEBYTECODE=1',
+                     '--env','PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache',
+                     '--env','TMPDIR=/tmp/lf_run',
                      '--env','HOME=/tmp/lf_run','--mount',
                      f'type=bind,source={workspace_source},target=/workspace,readonly',
                      *mount_args,'--workdir','/workspace','--entrypoint',command_args[0],image,*command_args[1:]]
     return args+['--cap-drop=ALL',
             '--security-opt=no-new-privileges', '--pids-limit=256', '--memory=2g', '--cpus=2',
-            '--env', 'CI=1', '--env', 'PYTHONDONTWRITEBYTECODE=1', '--env', 'NO_COLOR=1',
+            '--env', 'CI=1', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+            '--env', 'PYTHONPYCACHEPREFIX=/tmp/pycache', '--env', 'NO_COLOR=1',
             '--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,size=512m',
             '--mount', f'type=bind,source={workspace_source},target=/workspace',
             *mount_args, '--workdir', '/workspace', image, *command_args]
@@ -317,7 +321,9 @@ def run_checks(root, commands, timeout, stop, log, sandbox=None):
             for attempt in range(2):
                 try:
                     process = subprocess.Popen(args, cwd=host_cwd, stdout=output, stderr=subprocess.STDOUT,
-                        stdin=subprocess.DEVNULL, env=child_environment({'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'CI': '1', 'NO_COLOR': '1'}),
+                        stdin=subprocess.DEVNULL, env=child_environment({'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1',
+                                                                         'PYTHONPYCACHEPREFIX': str(Path(tempfile.gettempdir()) / 'lowforge-pycache'),
+                                                                         'CI': '1', 'NO_COLOR': '1'}),
                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                         start_new_session=os.name != 'nt')
                     break

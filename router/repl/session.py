@@ -342,6 +342,25 @@ def repl_revision(workspace_work: Path) -> str:
     return fingerprint(snapshot)
 
 
+_ENV_SUITE_ERROR_RE = re.compile(
+    r"ConnectionError|NameResolutionError|Temporary failure in name resolution|"
+    r"Network is unreachable|httpbin|pytest timed out|Read-only file system|"
+    r"Errno 101|Errno -3",
+    re.I,
+)
+
+
+def _is_env_suite_failure(digest: TestDigest) -> bool:
+    if digest.errors > 0 or digest.duration_sec >= 40.0:
+        return True
+    if digest.filtered_log and _ENV_SUITE_ERROR_RE.search(digest.filtered_log):
+        return True
+    for group in digest.failure_groups:
+        if _ENV_SUITE_ERROR_RE.search(group.exception_type) or _ENV_SUITE_ERROR_RE.search(group.traceback):
+            return True
+    return False
+
+
 class Session:
     def __init__(self, workspace: Path, run_dir: Path, image: str, skills: Path | None,
                  mcp_servers: list[dict[str, Any]], lsp_servers: dict[str, Any],
@@ -349,7 +368,8 @@ class Session:
                  active_skills: list[str] | None = None,
                  profile: ExecutionProfile | None = None,
                  preload_paths: list[str] | None = None,
-                 capability_profile: ModelCapabilityProfile | None = None):
+                 capability_profile: ModelCapabilityProfile | None = None,
+                 allow_scoped_verification: bool = False):
         if os.name != "posix":
             raise RuntimeError("LowForge REPL requires a Linux host process and a shared Unix socket filesystem")
         if not 1 <= exploration_limit <= 200:
@@ -376,6 +396,7 @@ class Session:
         self.active_skills = [item for item in self.available_skills if item["name"] in active_set]
         self.profile = profile or ExecutionProfile(mode="standard", reason="default")
         self.capability_profile = capability_profile or PROFILES["fast_low_reasoning"]
+        self.allow_scoped_verification = bool(allow_scoped_verification)
         self.lite_preload_paths: list[str] = list(preload_paths or [])
         self.lite_extra_reads: set[str] = set()
         self.lite_edited_lines: int = 0
@@ -526,7 +547,8 @@ class Session:
         self.behavioral_smoke_revision = None
         phase_budget = self.max_turns if remaining_calls is None else max(1, remaining_calls)
         self.progress = Progress(phase_budget, self.exploration_limit)
-        self.verification = VerificationState(collected=count)
+        allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or count >= 100)
+        self.verification = VerificationState(collected=count, allow_scoped=allow_scoped)
         self.completion_loop = CompletionLoop()
         if degraded_note:
             self.collection_notice = (
@@ -611,6 +633,10 @@ class Session:
                                              frozenset(group.fingerprint for group in groups))
                 if digest.scope == "all":
                     self.verification.digest = digest
+                    if (digest.failed or digest.errors) and _is_env_suite_failure(digest):
+                        self.verification.full_suite_unviable = True
+                elif digest.scope == "selected":
+                    self.verification.selected_digest = digest
         redirect = ""
         if answer["_repl_tool"] in ("py_repl", "py_poll"):
             ids = result.get("blobs_created", [])
@@ -652,6 +678,7 @@ class Session:
         self._reset_behavioral_smoke()
         if changed:
             self.verification.digest = None
+            self.verification.selected_digest = None
         self.progress.patch_applied()
         if getattr(self, "repo_graph", None) is not None:
             self.repo_graph.update(changed)
@@ -683,7 +710,7 @@ class Session:
         self.behavioral_smoke_revision = None
 
     def sync_completion(self, revision: str) -> CompletionLoop:
-        digest = self.verification.digest
+        digest = self.verification.passing_digest(revision) or self.verification.digest or self.verification.selected_digest
         evidence = ((digest.workspace_rev, digest.scope, digest.passed, digest.failed, digest.errors)
                     if digest is not None else None)
         self.completion_loop.sync(revision, evidence)

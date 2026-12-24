@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from router.engine import _build_repl_initial_payload
+from router.checks import sandbox_command
+from router.engine import _build_repl_initial_payload, validate_project
+from router.repl import container as container_mod
 from router.repl.blob_store import BlobStore
 from router.repl.edit_apply import apply_batch
+from router.repl.pytest_digest import TestDigest
 from router.repl.repo_index import MAX_INDEXED_PY_FILES, RepoGraph
 from router.repl.session import Session
 from router.repl.test_tools import TestTools
+from router.repl.verification_state import VerificationState
 from router.schemas import ExecutionProfile
+from router.verification import Verification
 from router.workspace import MAX_FILE, Workspace, files
 
 
@@ -156,3 +164,154 @@ def test_pytest_collect_handles_filterwarnings_error_and_degrades_gracefully(tmp
     session.enter_phase(0, "rev-broken")
     assert session.verification.collected == 0
     assert "collection degraded" in session.collection_notice
+
+
+def test_scoped_verification_state_and_after_patch_reset() -> None:
+    # Small repo (allow_scoped=False, collected=10): selected does NOT satisfy finish_blocker until full_suite_unviable.
+    small = VerificationState(collected=10, allow_scoped=False)
+    sel_ok = TestDigest(workspace_rev="rev1", scope="selected", passed=3, failed=0, errors=0, skipped=0, duration_sec=0.2)
+    aff_ok = TestDigest(workspace_rev="rev1", scope="affected", passed=3, failed=0, errors=0, skipped=0, duration_sec=0.2)
+    small.selected_digest = sel_ok
+    assert small.finish_blocker("rev1") is not None
+
+    # Scope 'affected' never satisfies finish_blocker even when allow_scoped=True.
+    scoped = VerificationState(collected=200, allow_scoped=True)
+    scoped.digest = aff_ok
+    assert scoped.finish_blocker("rev1") is not None
+
+    # Green 'selected' satisfies finish_blocker on matching rev when allow_scoped=True.
+    scoped.selected_digest = sel_ok
+    assert scoped.finish_blocker("rev1") is None
+    assert scoped.finish_blocker("rev2") is not None
+
+    # Env/network failure in full suite enables scoped acceptance.
+    small.digest = TestDigest(
+        workspace_rev="rev1",
+        scope="all",
+        passed=10,
+        failed=2,
+        errors=0,
+        skipped=0,
+        duration_sec=5.0,
+        filtered_log="ConnectionError: httpbin.org unreachable",
+    )
+    small.full_suite_unviable = True
+    assert small.finish_blocker("rev1") is None
+
+    # after_patch resets both digest and selected_digest.
+    sess = object.__new__(Session)
+    sess.workspace = Path(".")
+    sess.behavioral_smoke_revision = "rev1"
+    sess.verification = scoped
+    sess.progress = SimpleNamespace(patch_applied=lambda: None)
+    sess.blobs = SimpleNamespace(put=lambda *a, **k: "b1")
+    with patch("router.repl.session.admit", return_value=SimpleNamespace(text="ok")), \
+         patch("router.repl.session.pyrefly_check", return_value={"status": "skipped_untyped"}):
+        sess.after_patch(["app.py"], "rev2", batch_report={"ok": True})
+    assert sess.verification.digest is None
+    assert sess.verification.selected_digest is None
+
+
+def test_container_and_sandbox_mount_writable_tmp_and_pycache_prefix(tmp_path: Path, monkeypatch) -> None:
+    docker_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        docker_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(container_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 1000, raising=False)
+
+    ws = tmp_path / "ws"
+    skills = tmp_path / "skills"
+    session_dir = tmp_path / "session"
+    ws.mkdir()
+    skills.mkdir()
+    rc = container_mod.ReplContainer(ws, skills, session_dir, "lowforge-repl:1.6.4-dev-wsl")
+    monkeypatch.setattr(rc, "_ready", lambda: None)
+    rc.start()
+    cmd = docker_cmds[0]
+    tmp_idx = cmd.index("/tmp:rw,nosuid,nodev,size=256m,mode=1777")
+    mount_idx = next(i for i, v in enumerate(cmd) if "target=/tmp/lf_run" in v)
+    assert tmp_idx < mount_idx
+    assert "PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache" in cmd
+    rc.close()
+
+    strict_args = sandbox_command(ws, ["{python}", "-m", "compileall", "-q", "."], "img:1", strict=True)
+    assert "/tmp:rw,nosuid,nodev,size=256m,mode=1777" in strict_args
+    assert "/tmp/lf_run:rw,nosuid,nodev,size=512m,mode=1777" in strict_args
+    assert strict_args.index("/tmp:rw,nosuid,nodev,size=256m,mode=1777") < strict_args.index(
+        "/tmp/lf_run:rw,nosuid,nodev,size=512m,mode=1777"
+    )
+    assert "PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache" in strict_args
+    assert "PYTHONDONTWRITEBYTECODE=1" in strict_args
+
+
+def test_verification_skips_blind_full_pytest_when_repl_verified_and_large_static_skips_untouched(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "tests" / "test_app.py").write_text(
+        "import pytest\nfrom app import VALUE\n\ndef test_v():\n    assert VALUE == 1\n",
+        encoding="utf-8",
+    )
+    project = validate_project(
+        {
+            "name": "Requests-like",
+            "root": str(root),
+            "goal": "Fix app",
+            "commands": "{python} -m compileall -q .",
+        },
+        tmp_path / "data",
+    )
+    ws = Workspace(root, tmp_path / "run")
+    ws.apply([{"type": "edit", "path": "app.py", "old": "VALUE = 1", "new": "VALUE = 2"}])
+
+    seen_cmds: list[list[list[str]]] = []
+
+    def checker(_root, commands, *_args):
+        seen_cmds.append(commands)
+        return True, "compileall ok"
+
+    ver = Verification(ws, project, threading.Event(), lambda _m: None, checker=checker)
+    repl_digest = TestDigest(
+        workspace_rev="rev2",
+        scope="selected",
+        passed=4,
+        failed=0,
+        errors=0,
+        skipped=0,
+        duration_sec=0.3,
+    )
+    ok, report = ver.run_all(final=True, repl_test_digest=repl_digest, repl_guard_passed=True)
+    assert ok, report
+    assert seen_cmds == [[["{python}", "-m", "compileall", "-q", "."]]]
+    assert "REPL verified tests" in report
+
+    # Without repl_test_digest on a small repo, discovered_existing_tests still runs.
+    seen_cmds.clear()
+    ver2 = Verification(ws, project, threading.Event(), lambda _m: None, checker=checker)
+    ok2, _ = ver2.run_all(final=True)
+    assert ok2
+    assert len(seen_cmds) == 2
+
+    # Large repo (>200 files): static(final=True) ignores pre-existing syntax errors in untouched files.
+    big_root = tmp_path / "big_static"
+    big_root.mkdir()
+    for i in range(205):
+        (big_root / f"m_{i:03d}.py").write_text(f"X = {i}\n", encoding="utf-8")
+    (big_root / "bad_fixture.py").write_text("def broken(\n", encoding="utf-8")
+    big_proj = validate_project(
+        {
+            "name": "Big",
+            "root": str(big_root),
+            "goal": "Edit m_000.py",
+            "commands": "{python} -m compileall -q .",
+        },
+        tmp_path / "big_data",
+    )
+    big_ws = Workspace(big_root, tmp_path / "big_run")
+    big_ws.apply([{"type": "write", "path": "m_000.py", "content": "X = 999\n"}])
+    big_ver = Verification(big_ws, big_proj, threading.Event(), lambda _m: None, checker=checker)
+    assert big_ver.static(final=True)[0] is True

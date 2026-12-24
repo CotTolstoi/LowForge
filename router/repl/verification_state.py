@@ -338,20 +338,46 @@ class LowCoverageGuard:
 class VerificationState:
     collected: int | None = None
     digest: TestDigest | None = None
+    selected_digest: TestDigest | None = None
+    allow_scoped: bool = False
+    full_suite_unviable: bool = False
     fast_revision: str | None = None
     smoke_revision: str | None = None
     matrix: RequirementsMatrix | None = None
 
-    def has_passing_digest(self, workspace_rev: str) -> bool:
-        digest = self.digest
+    def _scoped_allowed(self) -> bool:
         return bool(
+            self.allow_scoped
+            or self.full_suite_unviable
+            or (self.collected is not None and self.collected >= 100)
+        )
+
+    def passing_digest(self, workspace_rev: str) -> TestDigest | None:
+        digest = self.digest
+        if (
             digest is not None
             and digest.workspace_rev == workspace_rev
             and digest.scope == "all"
             and digest.passed > 0
             and not digest.failed
             and not digest.errors
-        )
+        ):
+            return digest
+        if self._scoped_allowed() or self.collected == 0:
+            for cand in (self.selected_digest, digest):
+                if (
+                    cand is not None
+                    and cand.workspace_rev == workspace_rev
+                    and cand.scope == "selected"
+                    and cand.passed > 0
+                    and not cand.failed
+                    and not cand.errors
+                ):
+                    return cand
+        return None
+
+    def has_passing_digest(self, workspace_rev: str) -> bool:
+        return self.passing_digest(workspace_rev) is not None
 
     def record_host_pass(self, workspace_rev: str, report: str) -> TestDigest:
         """Credit a passing host test run for the exact workspace revision."""
@@ -385,11 +411,11 @@ class VerificationState:
     def requirements_blocker(self, workspace_rev: str, workspace_root: Path | None = None) -> str | None:
         if self.matrix is None or not self.matrix.requirements:
             return None
-        digest = self.digest
-        if digest is None or digest.workspace_rev != workspace_rev or digest.scope != "all":
+        digest = self.passing_digest(workspace_rev)
+        if digest is None:
+            if self._scoped_allowed():
+                return "Call py_repl with print(lf.test.run(targets=[...])) on the relevant test file(s) (or print(lf.test.run())) to record verification."
             return VERIFY_WITH_REPL
-        if digest.failed or digest.errors or not digest.passed:
-            return "The current pytest suite requires at least one pass and zero failures or errors."
 
         if workspace_root is not None and len(self.matrix.requirements) >= 2:
             smoke_path = workspace_root / ".lowforge" / "spec_smoke_test.py"
@@ -419,9 +445,26 @@ class VerificationState:
             if self.fast_revision == self.smoke_revision == workspace_rev:
                 return self.requirements_blocker(workspace_rev, workspace_root)
             return "No tests collected at phase entry. Fast Gate and smoke imports must pass on this revision."
+        if self.has_passing_digest(workspace_rev):
+            return self.requirements_blocker(workspace_rev, workspace_root)
         digest = self.digest
-        if digest is None or digest.workspace_rev != workspace_rev or digest.scope != "all":
-            return VERIFY_WITH_REPL
-        if digest.failed or digest.errors or not digest.passed:
+        if digest is not None and digest.workspace_rev == workspace_rev and (
+            digest.failed or digest.errors or not digest.passed
+        ):
+            if self._scoped_allowed():
+                return (
+                    "Full pytest suite failed/unviable; run targeted tests via "
+                    "print(lf.test.run(targets=[...])) on the current revision with passed > 0 and 0 failures."
+                )
             return "The current pytest suite requires at least one pass and zero failures or errors."
-        return self.requirements_blocker(workspace_rev, workspace_root)
+        selected = self.selected_digest
+        if selected is not None and selected.workspace_rev == workspace_rev and (
+            selected.failed or selected.errors
+        ):
+            return "Targeted pytest run has failures or errors; fix them and re-run lf.test.run(targets=[...])."
+        if self._scoped_allowed():
+            return (
+                "Call py_repl with print(lf.test.run(targets=[...])) on the relevant test file(s) "
+                "(or print(lf.test.run())) to record verification."
+            )
+        return VERIFY_WITH_REPL

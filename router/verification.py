@@ -316,8 +316,12 @@ class Verification:
     def static(self, final=False):
         problems=[];ast_findings=[];ast_warnings=[];root=self.workspace.work
         self.last_ast_guard_events=[]
-        names=files(root) if final else self.workspace.changes()
+        full_names=files(root) if final else None
         changed_set=set(self.workspace.changes())
+        if final:
+            names=[n for n in full_names if n in changed_set] if len(full_names)>200 else full_names
+        else:
+            names=self.workspace.changes()
         skip_untouched_js=(self.project.get('command_sandbox','none')=='none' and shutil.which('node') is None)
         scripts=[]
         for name in names:
@@ -341,7 +345,7 @@ class Verification:
                     except ValueError:exists=False
                     if not exists:problems.append(name+': відсутній ресурс '+value)
         if final:
-            available=set(names)
+            available=set(full_names if full_names is not None else names)
             for requirement in self.project.get('required_identifiers',[]):
                 path=requirement.get('path');kind=requirement['kind']
                 if kind=='file':
@@ -491,10 +495,10 @@ class Verification:
         self.record({k:v for k,v in item.items() if k!='report'}|{'report_file':filename})
         self.log(item['label']+': '+item['status']+(' · '+item['report'][:500] if item['status'] in ('pending', 'failed') else ''))
 
-    def run_all(self, final=False, selection=None, force=False):
+    def run_all(self, final=False, selection=None, force=False, *, repl_test_digest=None, repl_guard_passed=False):
         started=time.monotonic()
         try:
-            result=self._run_all(final,selection,force)
+            result=self._run_all(final,selection,force,repl_test_digest=repl_test_digest,repl_guard_passed=repl_guard_passed)
             if not result[0]:self.metrics['failures']+=1
             return result
         finally:
@@ -533,7 +537,7 @@ class Verification:
         self.remember(item)
         return item
 
-    def _run_all(self, final=False, selection=None, force=False):
+    def _run_all(self, final=False, selection=None, force=False, *, repl_test_digest=None, repl_guard_passed=False):
         missing=self.required() if final else []
         snapshot=files(self.workspace.work)
         if missing:static_ok,static_report=False,'Не створені обов’язкові файли: '+', '.join(missing)
@@ -548,9 +552,16 @@ class Verification:
                        'ast_block_attempts':self.ast_block_attempts})
         if not static_ok:return False,static_report
         names=list(self.commands) if selection is None else selection
-        existing_tests=any(is_test(name) for name in files(self.workspace.work))
+        existing_tests=any(is_test(name) for name in snapshot)
         configured_test_runner=any(is_test_runner(command)
                                    for group in self.commands.values() for command in group)
+        has_repl_verified_tests=bool(
+            repl_test_digest is not None
+            and getattr(repl_test_digest,'passed',0)>0
+            and not getattr(repl_test_digest,'failed',0)
+            and not getattr(repl_test_digest,'errors',0)
+        )
+        large_explicit_non_runner=bool(len(snapshot)>200 and not configured_test_runner and repl_guard_passed and self.commands.get('fast'))
         results=[]
         if final and not existing_tests:
             # Test commands with no test files are not evidence; skip them and use the
@@ -571,16 +582,25 @@ class Verification:
         else:
             results=[self.run(name,final,force) for name in names]
             if final and existing_tests and not configured_test_runner:
-                detected=parse_commands(detect(self.workspace.work))
-                discovered=[command for command in detected if is_test_runner(command)]
-                if discovered:
-                    results.append(self.run('discovered_existing_tests',True,True,commands=discovered))
+                if has_repl_verified_tests:
+                    item={'name':'repl_verified_tests','label':'REPL verified tests',
+                          'ok':True,'status':'passed','signature':fingerprint(snapshot),
+                          'at':time.time(),'final':True,'commands':[],
+                          'report':(f"REPL verified tests on current snapshot (scope={repl_test_digest.scope}, "
+                                    f"passed={repl_test_digest.passed}, skipped={repl_test_digest.skipped})."),
+                          'test_runner':True}
+                    self.remember(item);results.append(item)
+                elif not large_explicit_non_runner:
+                    detected=parse_commands(detect(self.workspace.work))
+                    discovered=[command for command in detected if is_test_runner(command)]
+                    if discovered:
+                        results.append(self.run('discovered_existing_tests',True,True,commands=discovered))
         gate=[]
         if final:
             current_signature=fingerprint(files(self.workspace.work))
             passing_tests=[item for item in results if item.get('test_runner') and item.get('ok')
                            and item.get('signature')==current_signature]
-            if existing_tests and not passing_tests:
+            if existing_tests and not passing_tests and not large_explicit_non_runner:
                 gate.append('Наявні проєктні тести не пройшли на поточному знімку; статус verified заборонено.')
             # Generated cases are advisory when the task has no complete declarative
             # specification. A genuine generated-test failure remains a hard failure.

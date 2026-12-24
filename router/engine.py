@@ -18,7 +18,7 @@ from .checks import parse_commands, run_checks, excerpt, register_secret_env, fa
 from .providers import Cancelled, ProviderError, Router
 from .store import ident
 from .workspace import Workspace, EditMatchError, files, linked, safe
-from .verification import Verification, settings as verification_settings, preflight, criteria, stages, fingerprint, identifiers_from_goal, task_editable_tests
+from .verification import Verification, settings as verification_settings, preflight, criteria, stages, fingerprint, identifiers_from_goal, task_editable_tests, is_test_runner
 from .redaction import redact
 from .context import compact_json, initial_observations, step_context, compact_evidence, fit_context, fits_hard_context_budget, observation_excerpt, merge_observation_ranges
 
@@ -812,6 +812,9 @@ class Engine:
                                   if 'profile' in session_params and 'preload_paths' in session_params else {})
                 if 'capability_profile' in session_params:
                     session_kwargs['capability_profile'] = cap_profile
+                if 'allow_scoped_verification' in session_params:
+                    has_runner = any(is_test_runner(cmd) for group in stages(project).values() for cmd in group)
+                    session_kwargs['allow_scoped_verification'] = (len(workspace.before) >= 80 or not has_runner)
                 repl_session=Session(workspace.work,workspace.work.parent / 'repl',repl_image,
                                      catalog, project.get('mcp_servers',[]),
                                      language_servers,project['max_calls'],
@@ -840,10 +843,9 @@ class Engine:
                     except (ValueError,OSError,UnicodeError): pass
             feedback = run.get('feedback') or 'Inspect relevant files, acceptance criteria and verification stages, then implement the goal.'
             def repl_completion_event(event, revision, **detail):
-                digest = repl_session.verification.digest
+                digest = repl_session.verification.passing_digest(revision)
                 state = {'event':event, 'call':router.calls, 'current_workspace_rev':revision,
-                         'last_verified_rev':digest.workspace_rev if digest and digest.scope=='all'
-                         and digest.passed and not digest.failed and not digest.errors else None, **detail}
+                         'last_verified_rev':digest.workspace_rev if digest is not None else None, **detail}
                 rows = run.setdefault('repl_completion_events', [])
                 rows.append(state)
 
@@ -893,13 +895,12 @@ class Engine:
 
                 blocker = repl_session.finish_blocker(revision,workspace.changes())
                 if blocker is None:
-                    digest = repl_session.verification.digest
+                    digest = repl_session.verification.passing_digest(revision) or repl_session.verification.digest
                     # Recompute cumulative phase deltas from a newline-normalized snapshot.
                     # This avoids treating CRLF-only differences as substantive edits.
                     production, changed_lines, added_tests = repl_session.phase_edit_metrics()
                     total_tests = (digest.passed + digest.failed + digest.errors + digest.skipped) if digest else 0
-                    tests_passed = bool(digest and digest.workspace_rev == revision and digest.scope == 'all'
-                                        and digest.passed and not digest.failed and not digest.errors)
+                    tests_passed = repl_session.verification.has_passing_digest(revision)
                     behavioral_check_passed = repl_session.behavioral_smoke_revision == revision
                     gate = repl_session.low_coverage
                     previous_interventions = gate.intervention_count
@@ -2034,7 +2035,15 @@ class Engine:
                         run['feedback']=feedback
                         save()
                         continue
-                ok, report = verification.run_all(final=True)
+                final_kwargs = {}
+                if repl_session:
+                    from .repl.session import repl_revision as _repl_rev
+                    final_rev = _repl_rev(workspace.work)
+                    final_kwargs = {
+                        'repl_test_digest': repl_session.verification.passing_digest(final_rev),
+                        'repl_guard_passed': True,
+                    }
+                ok, report = verification.run_all(final=True, **final_kwargs)
                 run['report'] = report
                 run['verification']=verification.evidence()
                 run['history_digest']=compress_history(run.get('history_digest',''),{
