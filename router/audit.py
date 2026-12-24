@@ -19,6 +19,9 @@ Return JSON matching the audit schema:
 {"findings": [{"severity": "blocker"|"note", "spec_quote": "...", "diff_file_line": "...", "counterexample_assert": "..."|null}]}
 
 Rules:
+- Keep internal reasoning brief and focused strictly on concrete logic defects; do not exhaust the output budget.
+- Return at most 5 highest-impact findings (prioritizing blockers); if no defects exist, return {"findings": []} immediately.
+- Output only the single JSON object with no surrounding prose.
 - Mark severity="blocker" ONLY when you can write a concrete, runnable Python counterexample_assert
   (for example: "assert ledger.submit('k1', 100) == expected") proving the defect against the spec.
 - Any observation without a concrete counterexample_assert MUST use severity="note" and counterexample_assert=null.

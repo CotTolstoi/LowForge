@@ -791,7 +791,14 @@ class Router:
             output_cap=min(model['max_output'],MAX_CODING_OUTPUT_TOKENS) if role=='code' else model['max_output']
             body = {'model': model['model'], 'messages': messages, 'max_tokens': output_cap, 'stream': model['stream']}
             if model['stream']:body['stream_options']={'include_usage':True}
-            if model['reasoning_effort']:body['reasoning_effort']=model['reasoning_effort']
+            effort = model['reasoning_effort']
+            if role == 'audit' and _is_deepseek(model):
+                override = os.environ.get('LOWFORGE_AUDIT_REASONING_EFFORT', '').strip().lower()
+                if override in ('none', 'low', 'medium', 'high', 'xhigh', 'max'):
+                    effort = override
+                elif effort in ('medium', 'high', 'xhigh', 'max'):
+                    effort = 'low'
+            if effort:body['reasoning_effort']=effort
             if tool_history is not None:
                 from .schemas import PROFILES, resolve_capability_profile
                 if tool_history.capability_profile is None:
@@ -1075,7 +1082,8 @@ class Router:
                         error_type=error.error_type,elapsed_seconds=error.elapsed_seconds) from error
                 delay = getattr(error, 'cooldown', 0)
                 if isinstance(error, ProviderError) and not error.retryable:
-                    delay = 86400
+                    if not (role == 'audit' and error.kind == 'output_limit'):
+                        delay = 86400
                 self.cooldowns[model['id']] = time.monotonic() + delay
                 if any(candidate['id'] not in excluded and role in candidate['roles'] and
                        self.cooldowns.get(candidate['id'],0)<=time.monotonic()
