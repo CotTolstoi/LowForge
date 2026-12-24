@@ -308,30 +308,51 @@ class Assets(HTMLParser):
         if tag=='link' and 'stylesheet' in attrs.get('rel','').split() and attrs.get('href'):self.paths.append(attrs['href'])
 
 
+_EDITABLE_NEGATION_RE = re.compile(
+    r"\b(?:do not|don't|never|must not|without)\s+(?:\w+\s+){0,2}"
+    r'(?:modify|change|update|edit|adjust|rename|write|author|populate)\b[^.;\n]*'
+    r'(?:\btests?\b|\btest_[A-Za-z0-9_./-]+\b|[A-Za-z0-9_./-]+_test\.py)|'
+    r'не\s+(?:змін|оновл|редаг)',
+    re.I,
+)
+_EDITABLE_VERB_RE = re.compile(r'\b(?:update|modify|adjust|change|rename|edit)\b|онов\w*|змін\w*|редаг\w*', re.I)
+_EDITABLE_TEST_WORD_RE = re.compile(r'\btests?\b|тест\w*', re.I)
+_EDITABLE_EXISTING_TESTS_RE = re.compile(r'\b(?:existing|project|current)\s+tests\b|наявн\w*\s+тест\w*', re.I)
+_EDITABLE_WRITE_VERB_RE = re.compile(r'\b(?:write|author|populate)\b', re.I)
+_BACKTICK_SPAN_RE = re.compile(r'`([^`\n]+)`')
+
+
 def task_editable_tests(goal, paths):
     """Grant existing-test edits only from an explicit directive in the host goal."""
-    result=set()
+    test_paths = [(p, p.replace('\\', '/'), p.replace('\\', '/').casefold()) for p in paths if is_test(p)]
+    if not test_paths:
+        return []
+    result = set()
     for line in str(goal).splitlines():
-        if re.search(r"\b(?:do not|don't|never|must not|without)\s+(?:\w+\s+){0,2}"
-                     r'(?:modify|change|update|edit|adjust|rename|write|author|populate)\b[^.;\n]*'
-                     r'(?:\btests?\b|\btest_[A-Za-z0-9_./-]+\b|[A-Za-z0-9_./-]+_test\.py)|'
-                     r'не\s+(?:змін|оновл|редаг)',line,re.I):
+        if _EDITABLE_NEGATION_RE.search(line):
             continue
-        if re.search(r'\b(?:update|modify|adjust|change|rename|edit)\b|онов\w*|змін\w*|редаг\w*',line,re.I):
-            if re.search(r'\btests?\b|тест\w*',line,re.I):
-                named={p.replace('\\','/') for p in re.findall(r'`([^`\n]+)`',line)}
-                named_tests={p for p in paths if is_test(p) and (
-                    p in named or re.search(rf'(?<![A-Za-z0-9_./-]){re.escape(p)}(?![A-Za-z0-9_./-])', line)
-                )}
-                if named_tests:
-                    result.update(named_tests)
-                elif re.search(r'\b(?:existing|project|current)\s+tests\b|наявн\w*\s+тест\w*',line,re.I):
-                    result.update(p for p in paths if is_test(p))
-        for p in paths:
-            if not is_test(p):
-                continue
-            if re.search(rf'\b(?:write|author|populate)\b(?:\s+\w+){{0,4}}\s+`?{re.escape(p)}`?(?![A-Za-z0-9_./-])', line, re.I):
-                result.add(p)
+        line_norm = line.replace('\\', '/')
+        line_cf = line_norm.casefold()
+        if _EDITABLE_VERB_RE.search(line) and _EDITABLE_TEST_WORD_RE.search(line):
+            named = {p.replace('\\', '/') for p in _BACKTICK_SPAN_RE.findall(line)}
+            named_cf = {p.casefold() for p in named}
+            named_tests = {
+                p for p, p_norm, p_cf in test_paths
+                if p_norm in named or p_cf in named_cf or (
+                    p_cf in line_cf
+                    and re.search(rf'(?<![A-Za-z0-9_./-]){re.escape(p_norm)}(?![A-Za-z0-9_./-])', line_norm, re.I)
+                )
+            }
+            if named_tests:
+                result.update(named_tests)
+            elif _EDITABLE_EXISTING_TESTS_RE.search(line):
+                result.update(p for p, _, _ in test_paths)
+        if _EDITABLE_WRITE_VERB_RE.search(line):
+            for p, p_norm, p_cf in test_paths:
+                if p_cf not in line_cf:
+                    continue
+                if re.search(rf'\b(?:write|author|populate)\b(?:\s+\w+){{0,4}}\s+`?{re.escape(p_norm)}`?(?![A-Za-z0-9_./-])', line_norm, re.I):
+                    result.add(p)
     return sorted(result)
 
 
@@ -344,7 +365,15 @@ class Verification:
         self.latest={};self.cache={};self.counter=0
         self.ast_block_attempts=0;self.ast_guard_events=[];self.last_ast_guard_events=[]
         self.metrics={'runs':0,'seconds':0.0,'failures':0}
-        declared=task_editable_tests(project.get('goal',''),workspace.before)
+        goal_text=project.get('goal','')
+        cached=project.get('_task_editable_tests_cache')
+        goal_sha=hashlib.sha256(str(goal_text).encode('utf-8')).hexdigest()
+        if (isinstance(cached,dict) and cached.get('goal_sha256')==goal_sha
+                and cached.get('paths_count')==len(workspace.before)
+                and isinstance(cached.get('declared'),(list,tuple))):
+            declared=list(cached['declared'])
+        else:
+            declared=task_editable_tests(goal_text,workspace.before)
         project['editable_test_files']=sorted(set(project.get('editable_test_files',[]))|set(declared))
         self.task_editable_tests=declared
         editable={p.casefold() for p in project.get('editable_test_files',[])}

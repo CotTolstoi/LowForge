@@ -790,8 +790,16 @@ class Engine:
             workspace.checkpoint(run.get('step', 0), run.get('feedback', ''))
             save()
             observations = {} if repl_image else initial_observations(workspace)
-            project['editable_test_files']=sorted(set(project.get('editable_test_files',[]))|
-                set(task_editable_tests(project.get('goal',''),workspace.before)))
+            goal_text = project.get('goal', '')
+            declared_editable_tests = task_editable_tests(goal_text, workspace.before)
+            project['editable_test_files'] = sorted(
+                set(project.get('editable_test_files', [])) | set(declared_editable_tests)
+            )
+            project['_task_editable_tests_cache'] = {
+                'goal_sha256': hashlib.sha256(str(goal_text).encode('utf-8')).hexdigest(),
+                'paths_count': len(workspace.before),
+                'declared': list(declared_editable_tests),
+            }
             executor_prompt=code_prompt(project,repl=bool(repl_image))
             from .schemas import PROFILES, resolve_capability_profile
             code_models = [m for m in getattr(router, 'models', []) if m.get('enabled', True) and 'code' in m.get('roles', [])]

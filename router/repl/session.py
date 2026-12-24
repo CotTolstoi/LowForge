@@ -434,6 +434,7 @@ class Session:
         self.obs_archive_dir = self.container.artifacts / "obs_archive"
         self.audit_rounds: int = 0
         self.phase_start_python = _snapshot_python_sources(self.workspace)
+        self._phase_start_python_fresh = True
         self.completion_loop = CompletionLoop()
         self.phase: int | None = None
         self.pending: tuple[Any, ...] | None = None
@@ -561,8 +562,11 @@ class Session:
                 count = 0
                 err_info = response.get("error") or response.get("status")
                 degraded_note = f"collection degraded ({err_info})"
+        if self.phase is None and getattr(self, "_phase_start_python_fresh", False):
+            self._phase_start_python_fresh = False
+        else:
+            self.phase_start_python = _snapshot_python_sources(self.workspace)
         self.phase = phase
-        self.phase_start_python = _snapshot_python_sources(self.workspace)
         self.behavioral_smoke_revision = None
         self._phase_offload_count = 0
         phase_budget = self.max_turns if remaining_calls is None else max(1, remaining_calls)
