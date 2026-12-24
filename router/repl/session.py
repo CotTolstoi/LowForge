@@ -713,8 +713,9 @@ class Session:
                             "(up to 32,000 chars per call) without truncation.")
             elif answer["_repl_tool"] == "py_repl" and "stdout" in streams and not digests:
                 self._phase_offload_count = getattr(self, "_phase_offload_count", 0) + 1
-                if self._phase_offload_count >= 2:
-                    redirect = (f"\n[HARNESS HOOK] py_repl stdout was truncated again ({streams['stdout']} chars -> "
+                if self._phase_offload_count >= 2 or streams["stdout"] > 12000:
+                    label = "again " if self._phase_offload_count >= 2 else ""
+                    redirect = (f"\n[HARNESS HOOK] py_repl stdout was truncated {label}({streams['stdout']} chars -> "
                                 "4,000-char limit). Use read_files(paths=[...], grep_pattern=..., symbol_queries=...) "
                                 "for source reading and code search (32,000-char budget per call) instead of "
                                 "printing large output in py_repl.")
@@ -838,7 +839,6 @@ class Session:
         self.patch_notice = ""
         self.batch_reads = ""
         self.collection_notice = ""
-        self._phase_offload_count = 0
 
     def commit_batch(self, ordered_results: list[tuple[str, str]]) -> None:
         """Commit parallel tool results in deterministic tool_call_id order."""
@@ -858,7 +858,6 @@ class Session:
         self.patch_notice = ""
         self.batch_reads = ""
         self.collection_notice = ""
-        self._phase_offload_count = 0
 
     def maybe_compact(
         self,
