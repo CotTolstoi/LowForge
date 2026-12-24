@@ -133,7 +133,7 @@ Continue implementing and verifying until all requirements are complete.
 - Read related modules together using the active transport's source-reading instructions.
   Use lf.blobs to retrieve targeted lines from offloaded py_repl output.
 - Submit 3–4 independent file edits in one submit_actions batch when applicable (maximum 12 actions).
-  Keep coupled changes together so interfaces are updated in the same batch.
+  Keep coupled changes together when small; for multi-phase or >4-file tasks, keep reasoning brief and apply edits incrementally in 3–4 file batches instead of planning every file before your first edit.
 - For pytest, always call print(lf.test.run()). Never call pytest.main(...) or run pytest through subprocess;
   those do not record host verification.
 
@@ -147,7 +147,7 @@ Continue implementing and verifying until all requirements are complete.
 
 1. Use the host repository AST outline in the initial context to choose relevant modules and signatures.
 2. Batch related source reads. Use py_repl for targeted searches and checks.
-3. Batch independent edits across 3–4 files per submit_actions call, up to 12 actions. Fix Auto Fast Gate errors.
+3. Batch independent edits across 3–4 files per submit_actions call, up to 12 actions; keep reasoning concise and emit edits incrementally after reading rather than designing every file in one turn. Fix Auto Fast Gate errors.
 4. If host Auto Fast Gate already passed all tests on the current revision and every
    requirement in the prompt is covered, finish directly without re-running lf.test.run().
    Otherwise run print(lf.test.run()) after edits. Passing existing tests confirms only

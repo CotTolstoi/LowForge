@@ -2,14 +2,21 @@ import json
 from unittest.mock import patch
 
 from benchmarks.run_lowforge import run
-from router.engine import Engine
+from router.engine import Engine, REPL_CODE_PROMPT
 from router.providers import Router
 from router.repl.pytest_digest import TestDigest
+from router.schemas import tool_surface_digest
 from tests.test_router import Base, completion
 
 
 def test_test_digest_not_collected_by_pytest():
     assert TestDigest.__test__ is False
+
+
+def test_repl_code_prompt_guides_incremental_multiphase_batches():
+    assert "multi-phase or >4-file tasks" in REPL_CODE_PROMPT
+    assert "keep reasoning concise" in REPL_CODE_PROMPT
+    assert tool_surface_digest() == "3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9"
 
 
 class RunLowforgeCompletionEventsTests(Base):
