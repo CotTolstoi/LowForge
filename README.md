@@ -1,4 +1,4 @@
-# LowForge v1.6.2
+# LowForge v1.6.3
 
 [![Tests](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml/badge.svg)](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ Run from the repository root inside your Python environment (WSL2 `ext4` recomme
 
 ```bash
 export LOWFORGE_API_KEY="your-provider-key"   # e.g., DEEPSEEK_API_KEY
-export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.2-wsl"
+export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.3-wsl"
 
 python -m benchmarks.run_lowforge \
   <task_id> <workspace_dir> \
@@ -36,17 +36,19 @@ Optional isolated Level-C diff audit (`role="audit"`, opt-in):
 - Pass `--audit-model`, `--audit-base-url`, `--audit-key-env`, `--audit-reasoning-effort`, and `--audit-api-protocol`.
 - When using `deepseek-flash` for `role="audit"`, LowForge `v1.6.2` automatically sends `thinking: {"type": "disabled"}` and omits `reasoning_effort` so diff audits complete cleanly (`200 / stop / 0 reasoning tokens`) even when `--audit-reasoning-effort high` is configured.
 
-## Head-to-Head Comparisons (`v1.6.2` `n=3` vs `v1.6.1` / OpenCode / Aider `n=1`)
+## Head-to-Head Comparisons (`v1.6.3` `n=3` vs `v1.6.2` `n=3` / OpenCode / Aider `n=1`)
 
-Measured across the 4 frozen benchmark tasks on WSL2 `ext4` (`deepseek-flash` `low`, off-peak DeepSeek pricing formula, auxiliary `role="audit"` disabled; `v1.6.2` shows median across `n=3` trials on `8b95f98`, others are `n=1` from `2026-12-18`):
+Measured across the 4 frozen benchmark tasks on WSL2 `ext4` (`deepseek-flash` `low`, off-peak DeepSeek pricing formula, auxiliary `role="audit"` disabled; `v1.6.3` `0d9a05a` and `v1.6.2` `8b95f98` show medians across `n=3` trials, others are `n=1` from `2026-12-18`):
 
-| Task | LowForge `v1.6.2` (`8b95f98`, `n=3` med.) | LowForge `v1.6.1` (`37860d7`) | OpenCode `v2.6.4` | Aider `0.86.2` |
+| Task | LowForge `v1.6.3` (`0d9a05a`, `n=3` med.) | LowForge `v1.6.2` (`8b95f98`, `n=3` med.) | OpenCode `v2.6.4` | Aider `0.86.2` |
 |---|---|---|---|---|
-| `bench_ledgerflow_v2` | **`48/48` (`3/3`)** (`143.84 s`, `16` calls, `$0.03069`) | `48/48` (`135.79 s`, `15` calls, `$0.03545`) | `48/48` (`130.80 s`, `18` calls, `$0.03417`) | `48/48` (`176.88 s`, `7` calls, `$0.05532`) |
-| `task_js_config_engine` | **`28/28` (`3/3`)** (`55.61 s`, `4` calls, `$0.00658`) | `28/28` (`57.62 s`, `6` calls, `$0.01228`) | `28/28` (`26.56 s`, `7` calls, `$0.00670`) | `27/28` (`135.79 s`, `7` calls, `$0.03395`) |
-| `task_sqlite_jobqueue` | **`28/28` (`3/3`)** (`28.56 s`, `5` calls, `$0.00621`) | `28/28` (`39.59 s`, `12` calls, `$0.01031`) | `28/28` (`147.33 s`, `10` calls, `$0.00709`) | `28/28` (`42.09 s`, `4` calls, `$0.01137`) |
-| `task_py_schedule_cache` | **`28/28` (`3/3`)** (`44.11 s`, `5` calls, `$0.00848`) | `28/28` (`62.14 s`, `9` calls, `$0.01275`) | `28/28` (`28.56 s`, `7` calls, `$0.00631`) | `28/28` (`48.11 s`, `4` calls, `$0.01093`) |
-| **Total (trial medians / `n=1`)** | **`4/4` (`12/12`, `132/132`)** · `280.10 s` · `32` calls · `$0.05322` | **`4/4` (`132/132`)** · `295.14 s` · `42` calls · `$0.07080` | **`4/4` (`132/132`)** · `333.25 s` · `42` calls · `$0.05426` | `3/4` (`131/132`) · `402.87 s` · `22` calls · `$0.11157` |
+| `bench_ledgerflow_v2` | **`48/48` (`3/3`)** (`132.81 s`, `13` calls, `$0.02504`) | `48/48` (`3/3`) (`143.84 s`, `16` calls, `$0.03069`) | `48/48` (`130.80 s`, `18` calls, `$0.03417`) | `48/48` (`176.88 s`, `7` calls, `$0.05532`) |
+| `task_js_config_engine` | **`28/28` (`3/3`)** (`56.14 s`, `8` calls, `$0.00805`) | `28/28` (`3/3`) (`55.61 s`, `4` calls, `$0.00658`) | `28/28` (`26.56 s`, `7` calls, `$0.00670`) | `27/28` (`135.79 s`, `7` calls, `$0.03395`) |
+| `task_sqlite_jobqueue` | **`28/28` (`3/3`)** (`30.07 s`, `6` calls, `$0.00740`) | `28/28` (`3/3`) (`28.56 s`, `5` calls, `$0.00621`) | `28/28` (`147.33 s`, `10` calls, `$0.00709`) | `28/28` (`42.09 s`, `4` calls, `$0.01137`) |
+| `task_py_schedule_cache` | **`28/28` (`3/3`)** (`46.11 s`, `7` calls, `$0.00832`) | `28/28` (`3/3`) (`44.11 s`, `5` calls, `$0.00848`) | `28/28` (`28.56 s`, `7` calls, `$0.00631`) | `28/28` (`48.11 s`, `4` calls, `$0.01093`) |
+| **Total (trial medians / `n=1`)** | **`4/4` (`12/12`, `132/132`)** · `273.15 s` · `34` calls · `$0.05153` | **`4/4` (`12/12`, `132/132`)** · `280.10 s` · `32` calls · `$0.05322` | **`4/4` (`132/132`)** · `333.25 s` · `42` calls · `$0.05426` | `3/4` (`131/132`) · `402.87 s` · `22` calls · `$0.11157` |
+
+Earlier `v1.6.1` (`37860d7`, `n=1`) pilot: `4/4` (`132/132`), `295.14 s`, `42` calls, `$0.07080`.
 
 ## Unseen Generalization Gate (`benchmarks/tasks.json`, `deepseek-flash` `low`)
 
@@ -80,7 +82,7 @@ Measured in paired A/B trials on WSL2 `ext4` (off-peak DeepSeek rates, `2026-12-
 
 ## Invariants & Branch Scope
 - Canonical 4-tool surface digest (`router.schemas.tool_surface_digest()`): `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`.
-- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.2`.
+- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.3`.
 - See [CHANGELOG.md](CHANGELOG.md) for full release notes and [BUILDING.md](BUILDING.md) for build details.
 
 ## License

@@ -2,6 +2,30 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.6.3] - 2026-12-24
+
+Release `v1.6.3` eliminates the `TestDigest` pytest collection warning, exports `repl_completion_events` in benchmark output, fixes PowerShell 5.1 native `git` `stderr` handling in dev scripts, and guides incremental multi-phase edit batches to curb initial `output_limit` spikes on `v1.6.2` (`7d093f6`).
+
+### Fixed
+- **Zero-warning `pytest` (`3206175`):** Marked `TestDigest` with `__test__ = False` (`router/repl/pytest_digest.py`) so `pytest` no longer emits `PytestCollectionWarning`.
+- **PowerShell 5.1 `Invoke-Git` `stderr` handling (`02c6219`):** Temporarily relaxed `$ErrorActionPreference` around `& git @GitArgs 2>&1` in `tools/dev/lowforge-dev.ps1` while strictly checking `$LASTEXITCODE`, resolving `NativeCommandError` on informational `git switch` output (`tests/test_development_git.py`).
+
+### Added
+- **REPL completion event telemetry (`7784627`):** Exported `repl_completion_events` in `benchmarks/run_lowforge.py` (preserving `schema_version: 1` and CRLF) with regression tests in `tests/test_v163_fixes.py`.
+
+### Changed
+- **Incremental multi-phase batch guidance (`0d9a05a`):** Updated `REPL_CODE_PROMPT` in `router/engine.py` to guide incremental 3–4 file edit batches with concise reasoning on multi-phase or `>4`-file tasks (preserving `tool_surface_digest()` and `fork_server.py`).
+- **Version bump:** Updated `router/__init__.py` (`VERSION = '1.6.3'`), `benchmarks/run_lowforge.py` (`tool_version = '1.6.3'`, preserving `schema_version: 1`), and `REPL_SETUP.md` (`lowforge-repl:1.6.3-wsl`).
+
+### Benchmark Verification (`deepseek-flash`, `--reasoning-effort low`, WSL2 `ext4`, `0d9a05a`)
+- **Suite A — 4 frozen H2H tasks (`n=3` trials, `12` runs total, `role="audit"` OFF):** **`12/12` PASS (`4/4` tasks `3/3` `pass^3`, `132/132` per trial)**, `0` tampering, `0` `published_unverified`, exact `Proxy USD == OTel USD` on all 12 runs, `1` total `output_limit` across 12 runs (`bench_ledgerflow_v2` `t1`). Trial-total medians (`min–max`, off-peak formula): `34` calls (`31–35`), `273.15 s` (`253.61–317.19 s`), `94.27%` cache hit (`92.12–94.71%`), `33,795` reasoning tokens (`25,790–35,618`), `$0.05153` (`$0.04492–$0.05241`) vs `v1.6.2` `n=3` (`$0.05322`, `280.10 s`, `32` calls):
+  - `bench_ledgerflow_v2`: `3/3` (`48/48`), `1/3` `output_limit` (vs `3/3` in `v1.6.2`), median `13` calls (`11–15`), `132.81 s` (`122.80–191.91 s`), `94.59%` cache hit, `17,228` reasoning tokens (`-33.4%`), `$0.02504` (`$0.02280–$0.03105`, `-18.4%` vs `v1.6.2`).
+  - `task_js_config_engine`: `3/3` (`28/28`), `0` `output_limit`, median `8` calls (`6–8`), `56.14 s` (`54.12–64.66 s`), `95.12%` cache hit, `2,647` reasoning tokens, `$0.00805` (`$0.00720–$0.00964`).
+  - `task_sqlite_jobqueue`: `3/3` (`28/28`), `0` `output_limit`, median `6` calls (`5–7`), `30.07 s` (`25.05–34.59 s`), `88.89%` cache hit, `2,114` reasoning tokens, `$0.00740` (`$0.00584–$0.00841`).
+  - `task_py_schedule_cache`: `3/3` (`28/28`), `0` `output_limit`, median `7` calls (`6–8`), `46.11 s` (`36.08–49.61 s`), `96.29%` cache hit, `6,519` reasoning tokens, `$0.00832` (`$0.00667–$0.00845`).
+- **Targeted `sqlite-app` (`n=2`):** **`2/2` PASS** (`5` and `4` calls, `9.52 s` and `8.02 s`, `0` `output_limit`, `verified`, `published_unverified=False`, `$0.00115` and `$0.00094`).
+- **Suite C — `role="audit"` (`task_sqlite_jobqueue`, `--audit-model deepseek-flash --audit-reasoning-effort high`, `n=1`):** **`28/28` PASS**, `7` calls (`6` code + `1` audit at `0.69 s`), `44.11 s`, `$0.00874`, `repl_completion_events` recorded (`7` events incl. `diff_audit_completed` with `blockers: 0, notes: 0`), `http_status: 200`, `finish_reason: "stop"`, `reasoning_tokens: 0`, `0` `diff_audit_failed`.
+
 ## [1.6.2] - 2026-12-24
 
 Release `v1.6.2` hardens check/LSP subprocess security, JS/non-pytest verification tracking, REPL Turn-1 token efficiency, `.lowforge/spec_smoke_test.py` progress tracking, and DeepSeek `role="audit"` reliability on top of `v1.6.1` (`93cd157`).
