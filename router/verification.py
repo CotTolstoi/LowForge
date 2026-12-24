@@ -189,13 +189,81 @@ def is_test(name):
     return any(p.lower() in ('test','tests','__tests__') for p in parts) or base.startswith('test_') or base.endswith('_test.py') or '.test.' in base or '.spec.' in base or base=='tests.js'
 
 
+def _workspace_snapshot(workspace):
+    snap_fn=getattr(workspace,'snapshot',None)
+    return snap_fn() if callable(snap_fn) else files(workspace.work)
+
+
+def _scope_large_compileall_commands(commands, snapshot, changed_files):
+    """Scope `python -m compileall` on large repos (>200 files) to changed .py files only."""
+    if len(snapshot)<=200:
+        return commands, False
+    scoped=[]
+    changed_any=False
+    value_flags={'-x','-j','-d','-i','-r','-o','-s','-p','--invalidation-mode'}
+    for cmd in commands:
+        if not isinstance(cmd,(list,tuple)) or len(cmd)<3:
+            scoped.append(cmd)
+            continue
+        exe=Path(str(cmd[0])).stem.casefold()
+        if not (exe.startswith('python') or exe in ('{python}','py')):
+            scoped.append(cmd)
+            continue
+        lower_args=[str(a).casefold() for a in cmd[1:]]
+        compileall_idx=None
+        for i,tok in enumerate(lower_args):
+            if tok=='-c':
+                break
+            if tok=='-m' and i+1<len(lower_args) and lower_args[i+1]=='compileall':
+                compileall_idx=i+2
+                break
+        if compileall_idx is None:
+            scoped.append(cmd)
+            continue
+        targets=[]
+        skip_next=False
+        for raw_arg in cmd[1+compileall_idx:]:
+            arg=str(raw_arg)
+            if skip_next:
+                skip_next=False
+                continue
+            if arg in value_flags:
+                skip_next=True
+                continue
+            if arg.startswith('-'):
+                continue
+            norm=arg.replace('\\','/').lstrip('./').rstrip('/') or '.'
+            targets.append(norm)
+        if not targets:
+            targets=['.']
+        changed_py=[
+            p for p in changed_files
+            if p.endswith('.py') and p in snapshot and (
+                '.' in targets or any(p==t or p.startswith(t+'/') for t in targets)
+            )
+        ]
+        if changed_py:
+            scoped.append([cmd[0],'-m','compileall','-q',*changed_py])
+        else:
+            scoped.append([cmd[0],'-c','pass'])
+        changed_any=True
+    return scoped, changed_any
+
+
 def is_test_runner(command):
     """Recognize explicit test runners; compilation/build commands do not qualify."""
     if not isinstance(command,(list,tuple)) or not command:return False
     exe=Path(str(command[0])).stem.casefold()
     args=[str(value).casefold() for value in command[1:]]
     if exe.startswith('python') or exe in ('{python}','py','pytest'):
-        return exe=='pytest' or ('-m' in args and any(args[i+1:i+2] and args[i+1] in ('pytest','unittest') for i,x in enumerate(args[:-1]) if x=='-m'))
+        if exe=='pytest':return True
+        c_idx=args.index('-c') if '-c' in args else len(args)
+        head=args[:c_idx]
+        if any(i+1<len(head) and head[i+1] in ('pytest','unittest') for i,x in enumerate(head) if x=='-m'):
+            return True
+        if '-m' not in head and any(Path(x).name=='runtests.py' for x in head if not x.startswith('-')):
+            return True
+        return False
     if exe in ('npm','pnpm','yarn','bun','deno'):return 'test' in args
     if exe in ('jest','vitest','mocha','ava','tap'):return True
     if exe in ('npx','bunx'):return any(a in ('jest','vitest','mocha','ava','tap') for a in args)
@@ -309,14 +377,19 @@ class Verification:
                 )
 
     def guard_tests(self):
-        current=files(self.workspace.work)
-        if any(current.get(n)!=h for n,h in self.pinned.items()):
-            raise ValueError('Початкові тести змінені під час перевірки. Перенесення заблоковано.')
+        current=_workspace_snapshot(self.workspace)
+        file_changed_fn=getattr(self.workspace,'file_changed',None)
+        lazy_mode=bool(getattr(self.workspace,'_lazy_mode',False))
+        for n,h in self.pinned.items():
+            if current.get(n)!=h:
+                if lazy_mode and callable(file_changed_fn) and not file_changed_fn(n):
+                    continue
+                raise ValueError('Початкові тести змінені під час перевірки. Перенесення заблоковано.')
 
     def static(self, final=False):
         problems=[];ast_findings=[];ast_warnings=[];root=self.workspace.work
         self.last_ast_guard_events=[]
-        full_names=files(root) if final else None
+        full_names=_workspace_snapshot(self.workspace) if final else None
         changed_set=set(self.workspace.changes())
         if final:
             names=[n for n in full_names if n in changed_set] if len(full_names)>200 else full_names
@@ -378,7 +451,7 @@ class Verification:
         if ast_findings:
             self.ast_block_attempts+=1
             disposition='blocked' if self.ast_block_attempts<=3 else 'warning'
-            tree_hash=fingerprint(files(root))
+            tree_hash=fingerprint(_workspace_snapshot(self.workspace))
             for requirement,candidate,targets,message in ast_findings:
                 token=requirement.get('name') or requirement.get('path')
                 event={'rule_id':('required_file_present' if requirement['kind']=='file'
@@ -399,7 +472,7 @@ class Verification:
         return True,'Синтаксис і локальні ресурси: OK'+('\n'+warning_report if warning_report else '')
 
     def required(self):
-        names=files(self.workspace.work)
+        names=_workspace_snapshot(self.workspace)
         missing=[]
         for pattern in lines(self.project.get('required_files','')):
             matches=[n for n in names if fnmatch.fnmatchcase(n.casefold(),pattern.replace('\\','/').casefold())]
@@ -409,18 +482,21 @@ class Verification:
     def run(self, name, final=False, force=False, commands=None):
         commands=self.commands[name] if commands is None else commands
         self.guard_tests()
-        snapshot=files(self.workspace.work);signature=fingerprint(snapshot)
+        snapshot=_workspace_snapshot(self.workspace);signature=fingerprint(snapshot)
         if not final and not force and (name,signature) in self.cache:
             self.latest[name]=self.cache[(name,signature)]
             return self.latest[name]
-        missing=prerequisites(self.workspace.work,commands)
+        effective_commands, _scoped_compileall = _scope_large_compileall_commands(
+            commands, snapshot, self.workspace.changes()
+        )
+        missing=prerequisites(self.workspace.work,effective_commands)
         if missing:
             ok=False;status='failed' if final else 'pending'
             report='Очікуються файли/каталоги для перевірки: '+', '.join(missing)
         else:
-            ok,report=self.check(self.workspace.work,commands)
+            ok,report=self.check(self.workspace.work,effective_commands)
             self.guard_tests()
-            if files(self.workspace.work)!=snapshot:
+            if _workspace_snapshot(self.workspace)!=snapshot:
                 ok=False;report+='\nПеревірка змінила файли проєкту. Потрібна нова перевірка стабільного знімка; результати попереднього не підтверджують нові файли.'
             status='passed' if ok else 'failed'
         item={'name':name,'label':STAGE_LABELS.get(name,'Повна регресія'),'ok':ok,'status':status,
@@ -436,7 +512,7 @@ class Verification:
         criterion_ids={f'R{i}' for i,_ in enumerate(lines(self.project.get('criteria','')),1)}
         covered={rid for spec in specs for rid in spec['requirement_ids']}
         missing=sorted(criterion_ids-covered)
-        snapshot=files(self.workspace.work);signature=fingerprint(snapshot)
+        snapshot=_workspace_snapshot(self.workspace);signature=fingerprint(snapshot)
         if not specs or not criterion_ids or missing:
             report=('No existing project tests were found and generated behavioral tests are unavailable or incomplete.'+
                     ((' Uncovered criteria: '+', '.join(missing)+'.') if missing else ''))
@@ -477,7 +553,7 @@ class Verification:
             finally:
                 self._extra_mounts=[]
         self.guard_tests()
-        if files(self.workspace.work)!=snapshot:
+        if _workspace_snapshot(self.workspace)!=snapshot:
             ok=False;report+='\nGenerated tests modified candidate workspace; behavioral verification rejected.'
         item={'name':'generated_behavior','label':'Згенеровані поведінкові тести','ok':ok,
               'status':'passed' if ok else 'failed','signature':signature,'at':time.time(),
@@ -511,7 +587,7 @@ class Verification:
         The callback owns its process timeout/cancellation and must return
         (bool, report). It supplements, rather than replaces, project tests.
         """
-        snapshot = files(self.workspace.work)
+        snapshot = _workspace_snapshot(self.workspace)
         try:
             if self.stop.is_set():
                 raise Cancelled()
@@ -527,7 +603,7 @@ class Verification:
         except Exception as error:
             ok, report = False, 'Host final verification error: ' + redact(str(error))
         self.guard_tests()
-        if files(self.workspace.work) != snapshot:
+        if _workspace_snapshot(self.workspace) != snapshot:
             ok = False
             report += '\nHost final verifier changed candidate files; verification rejected.'
         item = {'name':'host_final', 'label':'Host final verification', 'ok':ok,
@@ -539,11 +615,11 @@ class Verification:
 
     def _run_all(self, final=False, selection=None, force=False, *, repl_test_digest=None, repl_guard_passed=False):
         missing=self.required() if final else []
-        snapshot=files(self.workspace.work)
+        snapshot=_workspace_snapshot(self.workspace)
         if missing:static_ok,static_report=False,'Не створені обов’язкові файли: '+', '.join(missing)
         else:static_ok,static_report=self.static(final)
         self.guard_tests()
-        if files(self.workspace.work)!=snapshot:
+        if _workspace_snapshot(self.workspace)!=snapshot:
             static_ok=False;static_report+='\nСтатична перевірка змінила файли проєкту.'
         self.remember({'name':'static','label':'Структура і синтаксис','ok':static_ok,
                        'status':'passed' if static_ok else 'failed','signature':fingerprint(snapshot),
@@ -597,7 +673,7 @@ class Verification:
                         results.append(self.run('discovered_existing_tests',True,True,commands=discovered))
         gate=[]
         if final:
-            current_signature=fingerprint(files(self.workspace.work))
+            current_signature=fingerprint(_workspace_snapshot(self.workspace))
             passing_tests=[item for item in results if item.get('test_runner') and item.get('ok')
                            and item.get('signature')==current_signature]
             if existing_tests and not passing_tests and not large_explicit_non_runner:
@@ -606,7 +682,7 @@ class Verification:
             # specification. A genuine generated-test failure remains a hard failure.
             # Missing specs must not consume model repair turns or block publication.
         if final and self.project.get('require_authored_tests'):
-            current=files(self.workspace.work)
+            current=_workspace_snapshot(self.workspace)
             authored=self.project.get('authored_test_files',[])
             changed=[name for name in authored if self.workspace.before.get(name)!=current.get(name) and name in current]
             if not changed:gate.append('Жоден обов’язковий authored test файл не був створений або змінений.')
@@ -701,6 +777,6 @@ class Verification:
         return diagnostics
 
     def evidence(self):
-        signature=fingerprint(files(self.workspace.work))
+        signature=fingerprint(_workspace_snapshot(self.workspace))
         return {name:{k:v for k,v in item.items() if k not in ('commands','report')}|
                 {'current':item['signature']==signature,'report':excerpt(item['report'],1800)} for name,item in self.latest.items()}

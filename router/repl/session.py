@@ -647,6 +647,16 @@ class Session:
                 and _behavioral_contract_check(code)):
             self.behavioral_smoke_revision = revision
         digests = result.pop("test_digests", [])
+        if (answer["_repl_tool"] == "py_repl" and result.get("status") == "ok"
+                and not digests and re.search(r"runtests\.py|\bunittest\b", code)):
+            parts = [str(result.get("stdout", "")), str(result.get("stderr", ""))]
+            for bid in result.get("blobs_created", []):
+                try:
+                    parts.append(self.blobs.slice(bid, 1, 100_000))
+                except Exception:
+                    pass
+            runner_kind = "django_runtests" if "runtests.py" in code else "unittest"
+            self.verification.record_repl_runner_pass(revision, "\n".join(parts), runner=runner_kind)
         obs_dir = getattr(self, "obs_archive_dir", None)
         for row in digests:
             if not row.get("filtered_log") and row.get("full_log_blob_id") and getattr(self, "blobs", None) is not None:

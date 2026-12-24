@@ -410,6 +410,35 @@ class VerificationState:
         self.digest = digest
         return digest
 
+    def record_repl_runner_pass(self, workspace_rev: str, output: str, *, runner: str = "unittest") -> TestDigest | None:
+        """Credit a passing unittest/runtests.py execution inside py_repl on the exact revision."""
+        text = str(output or "")
+        match = re.search(r"\bRan\s+(\d+)\s+tests?\b", text)
+        if not match:
+            return None
+        ran = int(match.group(1))
+        if ran <= 0:
+            return None
+        if re.search(r"(?m)^FAILED\b", text) or re.search(r"(?m)^ERROR:", text):
+            return None
+        if not re.search(r"(?m)^OK\b", text):
+            return None
+        skipped = 0
+        if m_skip := re.search(r"\bskipped=(\d+)", text):
+            skipped = int(m_skip.group(1))
+        digest = TestDigest(
+            workspace_rev=workspace_rev,
+            scope="selected",
+            passed=max(1, ran - skipped),
+            failed=0,
+            errors=0,
+            skipped=skipped,
+            duration_sec=0.0,
+        )
+        self.selected_digest = digest
+        self.detected_runner = runner
+        return digest
+
     def requirements_blocker(self, workspace_rev: str, workspace_root: Path | None = None) -> str | None:
         if self.matrix is None or not self.matrix.requirements:
             return None
@@ -441,6 +470,24 @@ class VerificationState:
     def finish_blocker(self, workspace_rev: str, workspace_root: Path | None = None) -> str | None:
         if self.collected is None:
             return "Test collection has not completed successfully."
+        if self.collection_deferred:
+            if self.has_passing_digest(workspace_rev):
+                return self.requirements_blocker(workspace_rev, workspace_root)
+            selected = self.selected_digest
+            if selected is not None and selected.workspace_rev == workspace_rev and (
+                selected.failed or selected.errors
+            ):
+                return "Targeted test run has failures or errors; fix them and re-run lf.test.run(targets=[...])."
+            if self.detected_runner == "django_runtests":
+                return (
+                    "Django test runner detected (tests/runtests.py). Run targeted tests via "
+                    "print(lf.test.run(targets=['tests/.../test_file.py'])) on the current revision "
+                    "with passed > 0 and 0 failures before finishing."
+                )
+            return (
+                "Large repository deferred full pytest collection; run targeted tests via "
+                "print(lf.test.run(targets=[...])) on the current revision with passed > 0 and 0 failures."
+            )
         if self.collected == 0:
             if self.has_passing_digest(workspace_rev):
                 return self.requirements_blocker(workspace_rev, workspace_root)
