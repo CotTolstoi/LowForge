@@ -12,8 +12,7 @@ import re
 import sys
 from typing import Any
 
-from ..workspace import MAX_FILE
-
+MAX_FILE = 512 * 1024
 MAX_REPO_INDEX_CHARS = 4000
 MAX_INDEXED_PY_FILES = 2500
 _EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",

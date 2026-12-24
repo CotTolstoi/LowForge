@@ -346,3 +346,24 @@ def test_lite_classifier_rejects_js_only_and_large_repos(tmp_path: Path) -> None
     prof_small, preload_small = classify_lite(small_py, "Fix add in calc.py", {"lite_host_checks": True})
     assert prof_small.mode == "lite"
     assert preload_small == ["calc.py"]
+
+
+def test_repl_container_modules_import_without_router_workspace(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    probe = (
+        "import importlib.abc, sys\n"
+        "class BlockHostOnly(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname in ('router.workspace', 'router.checks', 'router.verification', 'router.engine'):\n"
+        "            raise ModuleNotFoundError(f'No module named {fullname!r}')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, BlockHostOnly())\n"
+        "import router.repl.repo_index\n"
+        "import router.repl.lf_repl_daemon\n"
+        "print('container_imports_ok')\n"
+    )
+    res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert "container_imports_ok" in res.stdout
