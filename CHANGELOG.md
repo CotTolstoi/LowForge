@@ -2,6 +2,33 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.6.6] - 2026-12-24
+
+Release `v1.6.6` eliminates the remaining `Pre-Call-1` regex scan spikes (`-89.8%` offline dry-run across 5 large repos), fixes `_phase_offload_count` resets in `Session.commit()`, clarifies protected-test anti-tamper and sandbox rules in `REPL_CODE_PROMPT` and guard feedback, and adds parallel `_repl_calls` `tool_executed` telemetry, achieving `10/10` Strict PASS (`0` tampering, `0` `edit_apply_fail_rate`) across all Stage 3 live benchmarks including `5/5` vs OpenCode `2/5` on the new blind `lf-blind-v3` set.
+
+### Performance
+- **Fast `task_editable_tests()` & deduplicated `Pre-Call-1` scans (`473809f`):** Pre-filtered `test_paths`, pre-compiled regexes, and added case-insensitive substring pre-checks before regex matching in `task_editable_tests()`; cached `_task_editable_tests_cache` in `project` to skip duplicate calls in `Verification.__init__()` (preserving fallback for direct calls); deduplicated `_snapshot_python_sources()` between `Session.__init__()` and the initial `Session.enter_phase()` (`router/verification.py`, `router/engine.py`, `router/repl/session.py`).
+
+### Fixed
+- **Preserve `_phase_offload_count` across turns (`cbfea12`):** Removed `self._phase_offload_count = 0` from `Session.commit()` and `Session.commit_batch()` (keeping resets only in `__init__()` and `enter_phase()`), triggering the `read_files` `[HARNESS HOOK]` redirect on `>= 2` non-digest offloads per phase or a single offload `> 12,000` chars (`router/repl/session.py`).
+- **Protected-test contract, sandbox limits & constructive guard feedback (`a7e3b1f`):** Clarified default anti-tamper protection for pre-existing tests, warned against reverting valid production fixes for conflicting/offline-broken tests (guiding `lf.test.run(targets=[...], k='not <conflicting_test>')` + `py_repl assert`), documented missing `git`/network in the sandbox, replaced `guard_actions()` wording about disabling protection in settings, and added a 1-line hint in `VerificationState.finish_blocker()` without relaxing `passed > 0, failed == 0, errors == 0` (`router/engine.py`, `router/verification.py`, `router/repl/verification_state.py`).
+- **Preserve `v1.6.3` multi-phase prompt phrases (`6206531`):** Restored exact `multi-phase or >4-file tasks` and `keep reasoning concise` phrases in `REPL_CODE_PROMPT` checked by `tests/test_v163_fixes.py` (`router/engine.py`).
+
+### Added
+- **Parallel `_repl_calls` telemetry & `v1.6.6` unit tests (`dc5020b`):** Logged thread-safe `tool_executed` events in `repl_completion_events` for parallel `_repl_calls` (`read_files`, `submit_actions`, `py_repl`/`py_poll`) without file contents or secrets, and added `tests/test_v166_efficiency.py` (`5` tests) (`router/engine.py`, `tests/test_v166_efficiency.py`).
+
+### Changed
+- **Version bump:** Updated `router/__init__.py` (`VERSION = '1.6.6'`), `benchmarks/run_lowforge.py` (`tool_version = '1.6.6'`, preserving `schema_version: 1` and CRLF), `REPL_SETUP.md` (`lowforge-repl:1.6.6-wsl`), and `README.md`.
+
+### Verification (`deepseek-flash`, `--reasoning-effort low`, WSL2 `ext4`, `6206531`)
+- **Offline test suite (`env -u LOWFORGE_REPL_IMAGE`, clean Linux `PATH`, `-W error::DeprecationWarning`):** `581 passed, 8 skipped in 104.09s` (`0 failed`, `0 warnings`).
+- **Offline dry-run `Pre-Call-1` (`v1.6.5` → `v1.6.6`, `lf-blind-v1-runtime:1.6.6`, `$0.00` API):** Total **`144.07s → 14.72s` (`-89.8%`)** — `pylint-dev__pylint-8898` `76.54s → 2.66s` (`-96.5%`), `django__django-14771` `34.37s → 4.01s` (`-88.3%`), `django__django-15851` `16.20s → 4.06s` (`-75.0%`), `sympy__sympy-23262` `11.91s → 2.03s` (`-83.0%`), `sympy__sympy-23413` `5.05s → 1.96s` (`-61.1%`).
+- **Block A — `lf-blind-v2` delta (`3` `SWE-bench Verified` tasks, `lf-blind-v1-runtime:1.6.6`, `role="audit"` OFF):** **`3/3` Prod-Diff / `3/3` Strict (`0` tampering, `0/3` `published_unverified`, `0.0` `edit_apply_fail_rate` on all 3 tasks)**, `Pre-Call-1` `25.06s → 11.51s` (`-54.1%`), Wall Time `266.16s → 238.03s` (`-10.6%`; `psf__requests-6028` `116.28s → 52.62s` `-54.7%`, `django__django-15851` `69.18s → 49.11s` `-29.0%`, `sympy__sympy-23413` `80.70s → 136.30s`), `57` calls, `$0.04202` (`Proxy USD == OTel USD`).
+- **Block B — `lf-blind-v3` (new frozen blind set, `2026-12-24T17:01:01Z`, `3` `SWE-bench Verified` + `2` `Aider Polyglot JS`, `lf-blind-v1-runtime:1.6.6`):** **`5/5` Prod-Diff / `5/5` Strict (`0` tampering, `0/5` `published_unverified`, `0.0` `edit_apply_fail_rate`)**, **`168.88s`** Wall Time (**`2.14×` faster** than `OpenCode v2.6.4`), **`57`** calls, `$0.03239` vs `OpenCode v2.6.4` (`5/5` Prod-Diff / **`2/5` Strict**, `3/3` SWE test tampering, `361.29s`, `67` calls, `$0.03087`).
+  - `SWE-bench Verified` (`3`): LowForge **`3/3` Strict**, `146.33s`, `52` calls, `$0.02966` (`django__django-15930` `1/1` F2P + `10/10` P2P, `sympy__sympy-23534` `2/2` F2P + `13/13` P2P, `django__django-15973` `1/1` F2P + `10/10` P2P) vs OpenCode `0/3` Strict (`3` tamper), `267.59s`, `55` calls, `$0.02606`.
+  - `Aider Polyglot JS` (`2`): LowForge **`2/2` Strict**, `22.55s`, `5` calls, `$0.00273` (`beer-song` `8/8`, `binary` `10/10`) vs OpenCode `2/2` Strict, `93.70s`, `12` calls, `$0.00481`.
+- **Block C — Internal regression (`n=1`, `2` tasks, `lowforge-repl:1.6.6-dev-wsl`):** **`2/2` PASS (`0` regressions, `0` tampering, `0/2` `published_unverified`)** — `bench_ledgerflow_v2` (`48/48`, `13` calls, `113.26s`, `$0.02755`), `web-ui` (`4` calls, `10.02s`, `$0.00114`).
+
 ## [1.6.5] - 2026-12-24
 
 Release `v1.6.5` delivers major large-repository startup and verification speedups, lazy `RepoGraph` indexing, deferred `pytest` collection, `tests/runtests.py` / `unittest` host runner recognition, and changed-file-scoped `compileall` checks, verified on both `lf-blind-v1` and a brand-new blind `SWE-bench Verified` set (`lf-blind-v2`, `3/3` Strict).
