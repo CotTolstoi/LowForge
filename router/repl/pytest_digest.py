@@ -23,6 +23,8 @@ class FailureGroup:
 
 @dataclass
 class TestDigest:
+    __test__ = False
+
     workspace_rev: str
     scope: str
     passed: int
