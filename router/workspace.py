@@ -23,6 +23,7 @@ MAX_ASSET = 16 * 1024 * 1024
 MAX_TOTAL = 256 * 1024 * 1024
 MAX_FILES = 30_000
 MAX_TEXT_CACHE = 4 * 1024 * 1024
+LAZY_HASH_THRESHOLD = 300
 _SOURCE_SUFFIXES = ('.py', '.cs', '.js', '.ts', '.tsx', '.json', '.html', '.css', '.md', '.cpp', '.rs', '.go')
 SPEC_SMOKE_PATH = '.lowforge/spec_smoke_test.py'
 ARTIFACT_SUFFIXES={'.dll','.exe','.pdb','.pyc','.class','.jar','.map'}
@@ -156,25 +157,114 @@ def _hash_file(path: Path, size: int) -> str:
         return hashlib.file_digest(handle, 'sha256').hexdigest()
 
 
-def files(root, *, skipped=None, strict_limits=False):
-    root = Path(root).resolve()
+_REPARSE_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+_PRIV_FILE_NAMES = {'id_rsa', 'id_ed25519', 'credentials.json', 'secrets.json'}
+_PRIV_FILE_SUFFIXES = {'.pyc', '.pyo', '.pem', '.key', '.pfx'}
+
+
+def _is_entry_linked(entry: os.DirEntry) -> bool:
+    if entry.is_symlink():
+        return True
+    if os.name == 'nt':
+        try:
+            st = entry.stat(follow_symlinks=False)
+            return bool(getattr(st, 'st_file_attributes', 0) & _REPARSE_ATTR)
+        except OSError:
+            return False
+    return False
+
+
+def _is_private_dir_name(name: str) -> bool:
+    folded = name.casefold()
+    if folded in SKIP or name.startswith('pytest-cache-files-'):
+        return True
+    lower = name.lower()
+    return lower.startswith('.env') and lower not in ('.env.example', '.env.sample')
+
+
+def _is_private_file_name(name: str) -> bool:
+    folded = name.casefold()
+    if folded in SKIP or name.startswith('pytest-cache-files-'):
+        return True
+    lower = name.lower()
+    if lower in _PRIV_FILE_NAMES:
+        return True
+    if lower.startswith('.env') and lower not in ('.env.example', '.env.sample'):
+        return True
+    dot = lower.rfind('.')
+    return dot != -1 and lower[dot:] in _PRIV_FILE_SUFFIXES
+
+
+def _scan_entries(root, *, skipped=None, strict_limits=False):
+    """Single-pass os.scandir traversal returning (entries, oversized_assets).
+
+    entries maps relative POSIX path -> (abs_path_str, size, mtime_ns, ctime_ns, ino).
+    oversized_assets lists (rel, abs_path_str) for files skipped from index with size <= MAX_ASSET.
+    """
+    root_path = Path(root).resolve()
+    root_str = str(root_path)
     total = 0
-    result = {}
-    for base, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not private((Path(base) / d).relative_to(root).as_posix(), root=root) and not linked(Path(base) / d))
-        for name in sorted(names):
-            path = Path(base) / name
-            rel = path.relative_to(root).as_posix()
-            if private(rel, root=root) or linked(path):
+    entries = {}
+    oversized_assets = []
+    bin_dir_cache = {}
+
+    def walk_dir(abs_dir: str, rel_prefix: str, in_bin: bool) -> None:
+        nonlocal total
+        try:
+            with os.scandir(abs_dir) as it:
+                raw = list(it)
+        except OSError:
+            return
+        dirs = []
+        file_items = []
+        for entry in raw:
+            name = entry.name
+            if _is_entry_linked(entry):
                 continue
-            size = path.stat().st_size
-            # Oversized source/asset files are skipped from the editable index by default
-            # so large repos stay usable without silent edits; strict_limits=True preserves hard failure.
-            if size > MAX_FILE and path.suffix.lower() in _SOURCE_SUFFIXES:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if _is_private_dir_name(name):
+                    continue
+                if name.casefold() == 'bin':
+                    bin_flag = bin_dir_cache.get(entry.path)
+                    if bin_flag is None:
+                        bin_flag = _is_build_bin_dir(Path(entry.path))
+                        bin_dir_cache[entry.path] = bin_flag
+                    if bin_flag:
+                        continue
+                if in_bin and name.casefold() in _BUILD_BIN_SUBDIRS:
+                    continue
+                dirs.append(entry)
+            else:
+                file_items.append(entry)
+
+        file_items.sort(key=lambda e: e.name)
+        for entry in file_items:
+            name = entry.name
+            if _is_private_file_name(name):
+                continue
+            rel = f'{rel_prefix}/{name}' if rel_prefix else name
+            if in_bin:
+                dot = name.lower().rfind('.')
+                if dot != -1 and name.lower()[dot:] in _BIN_BINARY_SUFFIXES:
+                    continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            size = st.st_size
+            dot = name.lower().rfind('.')
+            suffix = name.lower()[dot:] if dot != -1 else ''
+            if size > MAX_FILE and suffix in _SOURCE_SUFFIXES:
                 if strict_limits:
                     raise ValueError('Завеликий вихідний файл (>512 KiB): ' + rel)
                 if skipped is not None:
                     skipped.append(rel)
+                if size <= MAX_ASSET:
+                    oversized_assets.append((rel, entry.path))
                 continue
             if size > MAX_ASSET:
                 if strict_limits:
@@ -183,10 +273,29 @@ def files(root, *, skipped=None, strict_limits=False):
                     skipped.append(rel)
                 continue
             total += size
-            if total > MAX_TOTAL or len(result) >= MAX_FILES:
+            if total > MAX_TOTAL or len(entries) >= MAX_FILES:
                 raise ValueError('Проєкт завеликий; виберіть окрему папку компонента')
-            result[rel] = _hash_file(path, size)
-    return result
+            entries[rel] = (entry.path, size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+
+        dirs.sort(key=lambda e: e.name)
+        for entry in dirs:
+            name = entry.name
+            rel_dir = f'{rel_prefix}/{name}' if rel_prefix else name
+            walk_dir(entry.path, rel_dir, in_bin or name.casefold() == 'bin')
+
+    walk_dir(root_str, '', False)
+    return entries, oversized_assets
+
+
+def file_paths(root, *, skipped=None, strict_limits=False):
+    """Return sorted project-relative tracked paths without reading/hashing file bodies."""
+    entries, _ = _scan_entries(root, skipped=skipped, strict_limits=strict_limits)
+    return list(entries)
+
+
+def files(root, *, skipped=None, strict_limits=False):
+    entries, _ = _scan_entries(root, skipped=skipped, strict_limits=strict_limits)
+    return {rel: _hash_file(Path(src_path), size) for rel, (src_path, size, _mt, _ct, _ino) in entries.items()}
 
 
 def _copy_windows_dacl(source, destination):
@@ -289,7 +398,7 @@ class Workspace:
         if self.folder.is_relative_to(self.root) or self.root.is_relative_to(self.folder):
             raise ValueError('Папка даних роутера має бути поза проєктом')
         self.oversized_skipped = []
-        self.before = files(self.root, skipped=self.oversized_skipped)
+        entries, oversized_assets = _scan_entries(self.root, skipped=self.oversized_skipped)
         self._index_cache_key=None
         self._index_cache_value=''
         self._index_stat_signatures={}
@@ -302,17 +411,44 @@ class Workspace:
         self._mcp_catalog_cache={}
         self.last_action_metrics=[]
         self.work.mkdir(parents=True)
-        for name in self.before:
-            dest = safe(self.work, name)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(safe(self.root, name), dest)
-        for name in self.oversized_skipped:
-            src = safe(self.root, name)
-            if src.is_file() and src.stat().st_size <= MAX_ASSET:
-                dest = safe(self.work, name)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dest)
-        atomic(self.folder / 'snapshot.json', json.dumps(self.before, ensure_ascii=False).encode())
+        work_str = str(self.work)
+        created_dirs = {work_str}
+        work_stats = {}
+        for rel, (src_str, _sz, _mt, _ct, _ino) in entries.items():
+            dst_str = os.path.join(work_str, *rel.split('/'))
+            parent_str = os.path.dirname(dst_str)
+            if parent_str not in created_dirs:
+                os.makedirs(parent_str, exist_ok=True)
+                created_dirs.add(parent_str)
+            shutil.copy2(src_str, dst_str)
+            wst = os.lstat(dst_str)
+            work_stats[rel] = (wst.st_size, wst.st_mtime_ns, wst.st_ctime_ns, wst.st_ino)
+        for rel, src_str in oversized_assets:
+            dst_str = os.path.join(work_str, *rel.split('/'))
+            parent_str = os.path.dirname(dst_str)
+            if parent_str not in created_dirs:
+                os.makedirs(parent_str, exist_ok=True)
+                created_dirs.add(parent_str)
+            shutil.copy2(src_str, dst_str)
+        if len(entries) <= LAZY_HASH_THRESHOLD:
+            self._lazy_mode = False
+            self.before = {rel: _hash_file(Path(src_str), sz) for rel, (src_str, sz, _mt, _ct, _ino) in entries.items()}
+            self._root_stats = {}
+            self._work_stats = {}
+            self._baseline_hashes = dict(self.before)
+            atomic(self.folder / 'snapshot.json', json.dumps(self.before, ensure_ascii=False).encode())
+        else:
+            self._lazy_mode = True
+            self._root_stats = {rel: (sz, mt, ct, ino) for rel, (_src, sz, mt, ct, ino) in entries.items()}
+            self._work_stats = work_stats
+            self._baseline_hashes = {}
+            self.before = {rel: f'stat:{sz}:{mt}' for rel, (sz, mt, _ct, _ino) in self._root_stats.items()}
+            atomic(self.folder / 'snapshot.json', json.dumps({
+                '__lowforge_lazy_snapshot_v1__': True,
+                'root_stats': {k: list(v) for k, v in self._root_stats.items()},
+                'work_stats': {k: list(v) for k, v in self._work_stats.items()},
+                'before': self.before,
+            }, ensure_ascii=False).encode())
 
     def text(self, name):
         p = safe(self.work, name)
@@ -789,9 +925,70 @@ class Workspace:
         self.last_action_metrics=action_metrics[-100:]
         return reads, list(pending)
 
+    def refresh_work_stats(self):
+        """Sync baseline work stats after initial permission adjustments (e.g. chmod on ext4)."""
+        if not getattr(self, '_lazy_mode', False):
+            return
+        work_entries, _ = _scan_entries(self.work)
+        self._work_stats = {
+            rel: (sz, mt, ct, ino)
+            for rel, (_p, sz, mt, ct, ino) in work_entries.items()
+            if rel in self._root_stats
+        }
+
+    def _get_baseline_hash(self, rel: str):
+        if rel in self._baseline_hashes:
+            return self._baseline_hashes[rel]
+        if rel not in self.before:
+            return None
+        if not getattr(self, '_lazy_mode', False):
+            return self.before.get(rel)
+        src = self.root / rel
+        if not src.is_file() or linked(src):
+            return None
+        digest = _hash_file(src, src.stat().st_size)
+        self._baseline_hashes[rel] = digest
+        return digest
+
+    def file_changed(self, rel: str) -> bool:
+        """Return True when rel in work differs in presence or content from baseline."""
+        if not getattr(self, '_lazy_mode', False):
+            target = self.work / rel
+            cur = _hash_file(target, target.stat().st_size) if target.is_file() and not linked(target) else None
+            return cur != self.before.get(rel)
+        target = self.work / rel
+        exists = target.is_file() and not linked(target)
+        in_before = rel in self.before
+        if exists != in_before:
+            return True
+        if not exists:
+            return False
+        st = target.lstat()
+        sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        if sig == self._work_stats.get(rel):
+            return False
+        return _hash_file(target, st.st_size) != self._get_baseline_hash(rel)
+
+    def snapshot(self):
+        """Return current work snapshot using stat-verified tokens for untouched files in lazy mode."""
+        if not getattr(self, '_lazy_mode', False):
+            return files(self.work)
+        work_entries, _ = _scan_entries(self.work)
+        result = {}
+        for rel, (path_str, sz, mt, ct, ino) in work_entries.items():
+            if (sz, mt, ct, ino) == self._work_stats.get(rel) and rel in self.before:
+                result[rel] = self.before[rel]
+            else:
+                digest = _hash_file(Path(path_str), sz)
+                if rel in self.before and digest == self._get_baseline_hash(rel):
+                    result[rel] = self.before[rel]
+                else:
+                    result[rel] = digest
+        return result
+
     def checkpoint(self, step=0, feedback=''):
         """Persist a compact manifest for inspection and explicit run resume."""
-        snapshot = files(self.work)
+        snapshot = self.snapshot()
         atomic(self.folder / 'checkpoint.json', json.dumps({
             'version': 1, 'root': str(self.root), 'step': int(step),
             'snapshot': self.before, 'current': snapshot,
@@ -903,20 +1100,50 @@ class Workspace:
         self.mcp_servers=list(mcp_servers or [])
         self._mcp_catalog_cache={}
         self.oversized_skipped=[]
+        self._lazy_mode=False
+        self._root_stats={}
+        self._work_stats={}
+        self._baseline_hashes={}
         if not self.root.is_dir() or not self.work.is_dir():
             raise ValueError('Немає збереженої робочої копії для продовження')
         try:
-            self.before = json.loads((self.folder / 'snapshot.json').read_text(encoding='utf-8'))
+            saved = json.loads((self.folder / 'snapshot.json').read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError) as error:
             raise ValueError('Не вдалося прочитати знімок перерваної задачі') from error
-        if not isinstance(self.before, dict) or files(self.root, skipped=self.oversized_skipped) != self.before:
-            raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
+        if isinstance(saved, dict) and saved.get('__lowforge_lazy_snapshot_v1__'):
+            self._lazy_mode = True
+            self.before = dict(saved.get('before') or {})
+            self._root_stats = {k: tuple(v) for k, v in (saved.get('root_stats') or {}).items()}
+            self._work_stats = {k: tuple(v) for k, v in (saved.get('work_stats') or {}).items()}
+            root_entries, _ = _scan_entries(self.root, skipped=self.oversized_skipped)
+            if set(root_entries) != set(self._root_stats):
+                raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
+            for rel, (_p, sz, mt, ct, ino) in root_entries.items():
+                if (sz, mt, ct, ino) != self._root_stats[rel]:
+                    raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
+        else:
+            self.before = saved
+            self._baseline_hashes = dict(self.before) if isinstance(self.before, dict) else {}
+            if not isinstance(self.before, dict) or files(self.root, skipped=self.oversized_skipped) != self.before:
+                raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
         self.checkpoint()
         return self
 
     def changes(self):
-        after = files(self.work)
-        return sorted(n for n in self.before.keys() | after.keys() if self.before.get(n) != after.get(n))
+        if not getattr(self, '_lazy_mode', False):
+            after = files(self.work)
+            return sorted(n for n in self.before.keys() | after.keys() if self.before.get(n) != after.get(n))
+        work_entries, _ = _scan_entries(self.work)
+        changed = []
+        for rel in self._work_stats.keys() - work_entries.keys():
+            changed.append(rel)
+        for rel, (path_str, sz, mt, ct, ino) in work_entries.items():
+            if rel not in self._work_stats:
+                changed.append(rel)
+            elif (sz, mt, ct, ino) != self._work_stats[rel]:
+                if _hash_file(Path(path_str), sz) != self._get_baseline_hash(rel):
+                    changed.append(rel)
+        return sorted(changed)
 
     def publication_warnings(self):
         """Return bounded, value-free warnings about candidate files before publication."""
@@ -954,10 +1181,20 @@ class Workspace:
 
     def publish(self):
         changed = self.changes()
-        current = files(self.root)
-        # All source changes invalidate test evidence, including independent user edits.
-        if current != self.before:
-            raise ValueError('Конфлікт: вихідні файли змінилися під час виконання. Робочу копію збережено.')
+        if not getattr(self, '_lazy_mode', False):
+            current = files(self.root)
+            # All source changes invalidate test evidence, including independent user edits.
+            if current != self.before:
+                raise ValueError('Конфлікт: вихідні файли змінилися під час виконання. Робочу копію збережено.')
+        else:
+            root_entries, _ = _scan_entries(self.root)
+            if set(root_entries) != set(self._root_stats):
+                raise ValueError('Конфлікт: вихідні файли змінилися під час виконання. Робочу копію збережено.')
+            for rel, (path_str, sz, mt, ct, ino) in root_entries.items():
+                if (sz, mt, ct, ino) != self._root_stats[rel]:
+                    cached = self._baseline_hashes.get(rel)
+                    if cached is None or _hash_file(Path(path_str), sz) != cached:
+                        raise ValueError('Конфлікт: вихідні файли змінилися під час виконання. Робочу копію збережено.')
         for name in changed:
             path = safe(self.root, name)
             if path.exists() and name not in self.before:

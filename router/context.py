@@ -91,7 +91,8 @@ def observation_excerpt(name, content, char_budget, byte_budget):
 
 def initial_observations(workspace, max_files=12, max_chars=8000):
     """Preload small code-only repositories; larger projects use normal tools."""
-    tree=files(workspace.work)
+    if len(workspace.before)>max_files:return {}
+    tree=workspace.snapshot() if callable(getattr(workspace,'snapshot',None)) else files(workspace.work)
     if len(tree)>max_files:return {}
     suffixes={'.py','.js','.mjs','.cjs','.ts','.tsx','.jsx','.cs','.rs','.go','.html','.css','.sql'}
     result={};used=2

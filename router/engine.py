@@ -17,7 +17,7 @@ import time
 from .checks import parse_commands, run_checks, excerpt, register_secret_env, failure_feedback
 from .providers import Cancelled, ProviderError, Router
 from .store import ident
-from .workspace import Workspace, EditMatchError, files, linked, safe
+from .workspace import Workspace, EditMatchError, file_paths, files, linked, safe
 from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, identifiers_from_goal, task_editable_tests, is_test_runner
 from .redaction import redact
 from .context import compact_json, initial_observations, step_context, compact_evidence, fit_context, fits_hard_context_budget, observation_excerpt, merge_observation_ranges
@@ -56,7 +56,7 @@ def publish_unverified_candidate(run, workspace, summary, log):
 
 
 def has_current_test_evidence(verification, workspace):
-    signature=fingerprint(files(workspace.work))
+    signature=fingerprint(workspace.snapshot() if callable(getattr(workspace,'snapshot',None)) else files(workspace.work))
     return any(item.get('test_runner') and item.get('status')=='passed' and
                item.get('signature')==signature for item in verification.latest.values())
 
@@ -450,7 +450,7 @@ def validate_project(data, data_folder):
     result['resource_profile']=resource_profile
     result.update(verification_settings(data))
     identifiers=list(result.get('required_identifiers',[]))
-    for item in identifiers_from_goal(goal, files(root)):
+    for item in identifiers_from_goal(goal, file_paths(root)):
         if item not in identifiers:identifiers.append(item)
     result['required_identifiers']=identifiers
     sandbox = data.get('command_sandbox', 'none')
@@ -784,10 +784,11 @@ class Engine:
                                       project.get('mcp_servers', []))
             if staged_ext4:
                 ensure_container_readable(workspace.work)
+                workspace.refresh_work_stats()
             run['work_dir'] = str(workspace.work)
             workspace.checkpoint(run.get('step', 0), run.get('feedback', ''))
             save()
-            observations = initial_observations(workspace)
+            observations = {} if repl_image else initial_observations(workspace)
             project['editable_test_files']=sorted(set(project.get('editable_test_files',[]))|
                 set(task_editable_tests(project.get('goal',''),workspace.before)))
             executor_prompt=code_prompt(project,repl=bool(repl_image))
@@ -975,7 +976,7 @@ class Engine:
                 if decision=='verify' or (plain and blocker==VERIFY_WITH_REPL and not loop.host_attempted):
                     repl_session.host_verify(revision)
                     from .repl.session import repl_revision as _repl_rev
-                    current = _repl_rev(workspace.work)
+                    current = _repl_rev(workspace.work, workspace=workspace)
                     remaining = repl_session.finish_blocker(current,workspace.changes())
                     repl_completion_event('host_verify',current,passed=remaining is None)
                     if remaining:
@@ -1033,8 +1034,7 @@ class Engine:
 
             def context(model, review=False):
                 nonlocal stalled_reads
-                from .workspace import files
-                tree_snapshot=files(workspace.work)
+                tree_snapshot=workspace.snapshot()
                 tree = list(tree_snapshot)
                 profile=project.get('resource_profile','balanced')
                 index_chars={'low':5000,'balanced':12000,'deep':24000}[profile]
@@ -1223,7 +1223,7 @@ class Engine:
                         and repl_session.lite_preload_paths):
                     from .repl.session import repl_revision as _repl_rev
                     payload['inline_preload'] = repl_session.inline_preload(
-                        repl_session.lite_preload_paths, _repl_rev(workspace.work))
+                        repl_session.lite_preload_paths, _repl_rev(workspace.work, workspace=workspace))
                 text,compaction=fit_context(payload,model,REVIEW_PROMPT if review else executor_prompt,
                                            preferred_observations=None if review else latest_read_ranges,
                                            prefer_complete_observations=prefer_complete_stage)
@@ -1323,7 +1323,7 @@ class Engine:
                     raise Cancelled()
                 if repl_session:
                     from .repl.session import repl_revision as _repl_rev
-                    revision=_repl_rev(workspace.work)
+                    revision=_repl_rev(workspace.work, workspace=workspace)
                     repl_session.commit(feedback)
                     maybe_compact_repl(revision)
                     phase=min(run.get('implementation_stage',0),max(0,len(project['benchmark_stages'])-1))
@@ -1480,7 +1480,7 @@ class Engine:
                                     batch_soft_limit=cap_profile.batch_soft_limit,
                                 )
                                 repl_session.workspace_seq = batch.workspace_seq
-                                current_rev = _repl_rev(workspace.work)
+                                current_rev = _repl_rev(workspace.work, workspace=workspace)
                                 if batch.committed:
                                     if staged_ext4:
                                         ensure_container_readable(workspace.work)
@@ -1561,7 +1561,7 @@ class Engine:
                     protected = any(term in message.lower() for term in (
                         'policy', 'safety', 'permission', 'credential', 'token', 'api key',
                         'auth', 'quota', 'network', 'external'))
-                    recovery = (active, fingerprint(files(workspace.work)))
+                    recovery = (active, fingerprint(workspace.snapshot()))
                     if (check_request and not protected and active < len(project['benchmark_stages'])
                             and recovery not in stage_check_recovery):
                         stage_check_recovery.add(recovery)
@@ -1684,7 +1684,7 @@ class Engine:
                         save()
                         continue
                 actions = answer.get('actions', [])
-                before=fingerprint(files(workspace.work));fresh_reads=False
+                before=fingerprint(workspace.snapshot());fresh_reads=False
                 spec_smoke_path=workspace.work/'.lowforge'/'spec_smoke_test.py'
                 spec_smoke_before=spec_smoke_path.read_bytes() if spec_smoke_path.is_file() else b''
                 try:
@@ -1721,7 +1721,7 @@ class Engine:
                             repl_session.workspace_seq=batch.workspace_seq
                             changed=batch.committed
                             reads={}
-                            new_rev=_repl_rev(workspace.work)
+                            new_rev=_repl_rev(workspace.work, workspace=workspace)
                             if hasattr(router,'_json_trace'):
                                 router._json_trace('applied_patch', call=router.calls, changed=changed, failed=batch.failed)
                             if changed:
@@ -1883,11 +1883,11 @@ class Engine:
                 if project.get('fast_path'):
                     answer['finish']=True
                     run['fast_path_response_count']=1
-                    run['fast_path_first_patch_changed']=before!=fingerprint(files(workspace.work))
-                    run['fast_path_patch_signature']=fingerprint(files(workspace.work))
+                    run['fast_path_first_patch_changed']=before!=fingerprint(workspace.snapshot())
+                    run['fast_path_patch_signature']=fingerprint(workspace.snapshot())
                     run['fast_path_action_count']=len(actions)
                 run['changed'] = workspace.changes()
-                actual_change=before!=fingerprint(files(workspace.work))
+                actual_change=before!=fingerprint(workspace.snapshot())
                 inspection_types = {'read', 'search'}
                 if (not actual_change and not run['changed'] and actions
                         and all(action['type'] in inspection_types for action in actions)
@@ -1949,7 +1949,7 @@ class Engine:
                         })
                         if item['ok']:
                             from .repl.session import repl_revision as _repl_rev
-                            stage_blocker=(repl_guard(_repl_rev(workspace.work),plain=answer.get('_repl_plain',False))
+                            stage_blocker=(repl_guard(_repl_rev(workspace.work, workspace=workspace),plain=answer.get('_repl_plain',False))
                                 if repl_session else None)
                             if stage_blocker:
                                 run['implementation_stage_results'][-1].update(passed=False,pytest_guard=stage_blocker)
@@ -1991,7 +1991,7 @@ class Engine:
                             if not ok:retry_metrics['verification']+=1
                             if ok and repl_session and has_current_test_evidence(verification, workspace):
                                 from .repl.session import repl_revision as _repl_rev
-                                host_digest = repl_session.verification.record_host_pass(_repl_rev(workspace.work), report)
+                                host_digest = repl_session.verification.record_host_pass(_repl_rev(workspace.work, workspace=workspace), report)
                                 rerun_hint = 're-running tests' if repl_session.verification.collected == 0 else 're-running lf.test.run()'
                                 feedback = (
                                     f'Intermediate checks PASSED ({host_digest.passed} test(s) passed on current revision; '
@@ -2010,7 +2010,7 @@ class Engine:
                 progress_metrics.setdefault('first_check_call', router.calls)
                 if repl_session:
                     from .repl.session import repl_revision as _repl_rev
-                    cur_rev=_repl_rev(workspace.work)
+                    cur_rev=_repl_rev(workspace.work, workspace=workspace)
                     if (getattr(repl_session, 'profile', None)
                             and repl_session.profile.mode == 'lite'
                             and not repl_session.verification.digest):
@@ -2038,7 +2038,7 @@ class Engine:
                 final_kwargs = {}
                 if repl_session:
                     from .repl.session import repl_revision as _repl_rev
-                    final_rev = _repl_rev(workspace.work)
+                    final_rev = _repl_rev(workspace.work, workspace=workspace)
                     final_kwargs = {
                         'repl_test_digest': repl_session.verification.passing_digest(final_rev),
                         'repl_guard_passed': True,
@@ -2064,7 +2064,7 @@ class Engine:
                     if hasattr(router,'record_quality'):router.record_quality(model_id,False)
                     host_check = verification.latest.get('host_final', {})
                     host_failed = (self.final_verifier is not None and host_check.get('status') == 'failed'
-                                   and host_check.get('signature') == fingerprint(files(workspace.work)))
+                                   and host_check.get('signature') == fingerprint(workspace.snapshot()))
                     repair_counter = 'host_verification_repair_attempts' if host_failed else 'verification_repair_attempts'
                     if not allow_final_verification_repair(run, counter=repair_counter):
                         if self.final_verifier is not None:
@@ -2091,7 +2091,7 @@ class Engine:
                             if not evidence_ok:raise ValueError('Супервізор повернув непідтверджений діагноз: '+evidence_error)
                             run.setdefault('escalations',[]).append({'failed_executor':model_id,
                                 'diagnosis':diagnosis['diagnosis'],'instruction':diagnosis['instruction'],
-                                'at':time.time(),'verification_signature':fingerprint(files(workspace.work))})
+                                'at':time.time(),'verification_signature':fingerprint(workspace.snapshot())})
                             run['escalations']=run['escalations'][-20:]
                             feedback='Independent supervisor diagnosis: '+diagnosis['diagnosis']+'\nNext instruction: '+diagnosis['instruction']
                             replans=run.setdefault('replans',[])
@@ -2105,7 +2105,7 @@ class Engine:
                                             candidate!=previous_plan):
                                         run['plan']=candidate
                                         replans.append({'step':step,'reason':diagnosis['diagnosis'],
-                                            'verification_signature':fingerprint(files(workspace.work)),
+                                            'verification_signature':fingerprint(workspace.snapshot()),
                                             'previous_plan':previous_plan,'plan':candidate,'at':time.time()})
                                         run['replans']=replans[-2:]
                                         feedback+='\nRevised plan: '+json.dumps(candidate,ensure_ascii=False)
@@ -2130,7 +2130,7 @@ class Engine:
                 run['completion_status']='verified' if has_test_evidence else 'unverified'
                 if project.get('fast_path'):
                     run['fast_path_outcome']='first_patch_accepted'
-                verified_signature=fingerprint(files(workspace.work))
+                verified_signature=fingerprint(workspace.snapshot())
                 if project['review']:
                     if stagnant>=4:
                         run['termination_kind'] = 'no_progress'
@@ -2173,7 +2173,7 @@ class Engine:
                     run['review']=review
                 if stop.is_set():
                     raise Cancelled()
-                if fingerprint(files(workspace.work))!=verified_signature:
+                if fingerprint(workspace.snapshot())!=verified_signature:
                     raise ValueError('Робочу копію змінено після перевірок. Потрібно повторно запустити перевірки перед публікацією.')
                 if hasattr(router,'record_quality'):router.record_quality(model_id,True)
                 run['status'] = 'publishing'
@@ -2190,7 +2190,7 @@ class Engine:
                     if not self.publication_approved:
                         run.update(status='stopped',error='Користувач відхилив публікацію. Перевірену робочу копію збережено.',finished=time.time())
                         log(run['error']);save();return
-                    if fingerprint(files(workspace.work))!=verified_signature:
+                    if fingerprint(workspace.snapshot())!=verified_signature:
                         raise ValueError('Робочу копію змінено після показу звіту. Публікацію заблоковано; повторіть перевірки.')
                 run['status']='publishing'
                 save()

@@ -103,12 +103,15 @@ def ensure_container_readable(work_dir: Path) -> None:
         for d in dirs:
             dp = base_path / d
             if not dp.is_symlink():
-                os.chmod(dp, 0o755)
+                if (dp.stat().st_mode & 0o777) != 0o755:
+                    os.chmod(dp, 0o755)
         for name in names:
             fp = base_path / name
             if not fp.is_symlink() and fp.is_file():
                 mode = fp.stat().st_mode
-                os.chmod(fp, 0o755 if (mode & 0o111) else 0o644)
+                target_mode = 0o755 if (mode & 0o111) else 0o644
+                if (mode & 0o777) != target_mode:
+                    os.chmod(fp, target_mode)
 
 
 def _is_test_source(name: str) -> bool:
@@ -330,9 +333,10 @@ class ServedFileRegistry:
         return merged
 
 
-def repl_revision(workspace_work: Path) -> str:
+def repl_revision(workspace_work: Path, *, workspace: Any = None) -> str:
     """Workspace revision hash including .lowforge/spec_smoke_test.py while keeping it out of publish()."""
-    snapshot = dict(workspace_files(workspace_work))
+    snap_fn = getattr(workspace, "snapshot", None) if workspace is not None else None
+    snapshot = dict(snap_fn() if callable(snap_fn) else workspace_files(workspace_work))
     smoke = workspace_work / SPEC_SMOKE_PATH
     if smoke.is_file() and not smoke.is_symlink():
         try:
