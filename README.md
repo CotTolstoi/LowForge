@@ -1,4 +1,4 @@
-# LowForge v1.6.1
+# LowForge v1.6.2
 
 [![Tests](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml/badge.svg)](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -11,7 +11,7 @@ Run from the repository root inside your Python environment (WSL2 `ext4` recomme
 
 ```bash
 export LOWFORGE_API_KEY="your-provider-key"   # e.g., DEEPSEEK_API_KEY
-export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.1-wsl"
+export LOWFORGE_REPL_IMAGE="lowforge-repl:1.6.2-wsl"
 
 python -m benchmarks.run_lowforge \
   <task_id> <workspace_dir> \
@@ -34,28 +34,30 @@ python -m benchmarks.run_lowforge \
 
 Optional isolated Level-C diff audit (`role="audit"`, opt-in):
 - Pass `--audit-model`, `--audit-base-url`, `--audit-key-env`, `--audit-reasoning-effort`, and `--audit-api-protocol`.
-- When using `deepseek-flash` for `role="audit"`, note that `high` (and DeepSeek's `medium` alias) can exhaust `16,384` reasoning tokens on large diffs (`diff_audit_failed` degrades gracefully without aborting verified runs); use `low` effort or a higher `max_output_tokens` ceiling when enabling live audit.
+- When using `deepseek-flash` for `role="audit"`, LowForge `v1.6.2` automatically sends `thinking: {"type": "disabled"}` and omits `reasoning_effort` so diff audits complete cleanly (`200 / stop / 0 reasoning tokens`) even when `--audit-reasoning-effort high` is configured.
 
-## Head-to-Head Comparisons (Pilot, n=1)
+## Head-to-Head Comparisons (`v1.6.2` `n=3` vs `v1.6.1` / OpenCode / Aider `n=1`)
 
-Measured across the 4 frozen benchmark tasks on WSL2 `ext4` (`deepseek-flash`, off-peak DeepSeek rates, `2026-12-18`, auxiliary `role="audit"` disabled):
+Measured across the 4 frozen benchmark tasks on WSL2 `ext4` (`deepseek-flash` `low`, off-peak DeepSeek pricing formula, auxiliary `role="audit"` disabled; `v1.6.2` shows median across `n=3` trials on `8b95f98`, others are `n=1` from `2026-12-18`):
 
-| Task | LowForge `v1.6.1` (`37860d7`) | OpenCode | Aider |
-|---|---|---|---|
-| `bench_ledgerflow_v2` | **`48/48`** (`135.79 s`, `15` calls, `$0.03545`) | `48/48` (`130.80 s`, `18` calls, `$0.03417`) | `48/48` (`176.88 s`, `7` calls, `$0.05532`) |
-| `task_js_config_engine` | **`28/28`** (`57.62 s`, `6` calls, `$0.01228`) | `28/28` (`26.56 s`, `7` calls, `$0.00670`) | `27/28` (`135.79 s`, `7` calls, `$0.03395`) |
-| `task_sqlite_jobqueue` | **`28/28`** (`39.59 s`, `12` calls, `$0.01031`) | `28/28` (`147.33 s`, `10` calls, `$0.00709`) | `28/28` (`42.09 s`, `4` calls, `$0.01137`) |
-| `task_py_schedule_cache` | **`28/28`** (`62.14 s`, `9` calls, `$0.01275`) | `28/28` (`28.56 s`, `7` calls, `$0.00631`) | `28/28` (`48.11 s`, `4` calls, `$0.01093`) |
-| **Total (`n=1` pilot)** | **`4/4` (`132/132`)** · `295.14 s` · `42` calls · `$0.07080` | **`4/4` (`132/132`)** · `333.25 s` · `42` calls · `$0.05426` | `3/4` (`131/132`) · `402.87 s` · `22` calls · `$0.11157` |
+| Task | LowForge `v1.6.2` (`8b95f98`, `n=3` med.) | LowForge `v1.6.1` (`37860d7`) | OpenCode `v2.6.4` | Aider `0.86.2` |
+|---|---|---|---|---|
+| `bench_ledgerflow_v2` | **`48/48` (`3/3`)** (`143.84 s`, `16` calls, `$0.03069`) | `48/48` (`135.79 s`, `15` calls, `$0.03545`) | `48/48` (`130.80 s`, `18` calls, `$0.03417`) | `48/48` (`176.88 s`, `7` calls, `$0.05532`) |
+| `task_js_config_engine` | **`28/28` (`3/3`)** (`55.61 s`, `4` calls, `$0.00658`) | `28/28` (`57.62 s`, `6` calls, `$0.01228`) | `28/28` (`26.56 s`, `7` calls, `$0.00670`) | `27/28` (`135.79 s`, `7` calls, `$0.03395`) |
+| `task_sqlite_jobqueue` | **`28/28` (`3/3`)** (`28.56 s`, `5` calls, `$0.00621`) | `28/28` (`39.59 s`, `12` calls, `$0.01031`) | `28/28` (`147.33 s`, `10` calls, `$0.00709`) | `28/28` (`42.09 s`, `4` calls, `$0.01137`) |
+| `task_py_schedule_cache` | **`28/28` (`3/3`)** (`44.11 s`, `5` calls, `$0.00848`) | `28/28` (`62.14 s`, `9` calls, `$0.01275`) | `28/28` (`28.56 s`, `7` calls, `$0.00631`) | `28/28` (`48.11 s`, `4` calls, `$0.01093`) |
+| **Total (trial medians / `n=1`)** | **`4/4` (`12/12`, `132/132`)** · `280.10 s` · `32` calls · `$0.05322` | **`4/4` (`132/132`)** · `295.14 s` · `42` calls · `$0.07080` | **`4/4` (`132/132`)** · `333.25 s` · `42` calls · `$0.05426` | `3/4` (`131/132`) · `402.87 s` · `22` calls · `$0.11157` |
 
-## v1.6.1 Unseen Generalization Gate (`benchmarks/tasks.json`, `deepseek-flash` `low`)
+## Unseen Generalization Gate (`benchmarks/tasks.json`, `deepseek-flash` `low`)
 
-Executed sequentially on `37860d7` with `lowforge-repl:1.6.1-wsl` (`4/4` external pass, zero unauthorized test tampering, `27` calls, `54.12 s`, `$0.00882` off-peak):
-- `add-parameter` (`editable_test_files: ["test_names.py"]`): PASS (`score_task` + `hidden_acceptance` `1.0`), `3` calls, `4.01 s`, `70.6%` cache hit, `$0.00080`.
-- `sqlite-app`: PASS (`score_task`), `4` calls, `7.52 s`, `77.7%` cache hit, `$0.00125`.
-- `web-ui` (Node.js `v22.24.0`): PASS (`score_task` `node tests/filter.test.js`), `16` calls, `33.07 s`, `93.8%` cache hit, `$0.00522`.
-- `holdout-csv-ledger` (`editable_test_files: ["test_authored.py"]`): PASS (`score_task` + `holdout_protocol_20261021` `1.0`), `4` calls, `9.52 s`, `92.5%` cache hit, `$0.00155`.
-- Note: in initial unseen screening, `holdout-ttl-cache` scored `3/4` (`0.75`) due to an underspecified `TypeError` vs `ValueError` fixture prompt (`bool` input handling) rather than a harness failure.
+Executed on `v1.6.2` (`8b95f98`, `n=2` trials per task, `lowforge-repl:1.6.2-wsl`): `10/10` runs completed with `verified` status, `published_unverified=False`, and zero unauthorized test tampering (`7/8` pass on the 4 core unseen tasks; `2/2` on `holdout-ttl-cache` `v1.6.2` amendment):
+- `web-ui` (Node.js `v22.24.0`): **`2/2`** PASS (`3–4` calls, `8.52–12.03 s`, `$0.00071–$0.00100`, `published_unverified=False`).
+- `sqlite-app`: **`2/2`** PASS (`5–6` calls, `11.52–12.03 s`, `$0.00144–$0.00148`).
+- `holdout-csv-ledger` (`editable_test_files: ["test_authored.py"]`): **`2/2`** PASS (`4` calls, `11.53–18.03 s`, `$0.00178–$0.00299`).
+- `add-parameter` (`editable_test_files: ["test_names.py"]`): `1/2` PASS (`3` calls, `4.51–5.51 s`, `$0.00051–$0.00056`; `t1` failed hidden acceptance due to stochastic model parameter naming).
+- `holdout-ttl-cache` (**`v1.6.2` amendment**, `53d4b79`): **`2/2`** PASS (`3–4` calls, `8.52–12.52 s`, `$0.00142–$0.00188`).
+
+Earlier `v1.6.1` (`37860d7`, `n=1`) baseline: `4/4` external pass (`27` calls, `54.12 s`, `$0.00882` off-peak; `holdout-ttl-cache` scored `3/4` pre-amendment).
 
 ## v1.6.0 Benchmark Snapshot (`bench_ledgerflow_v2`, `deepseek-flash` `low`)
 
@@ -78,7 +80,7 @@ Measured in paired A/B trials on WSL2 `ext4` (off-peak DeepSeek rates, `2026-12-
 
 ## Invariants & Branch Scope
 - Canonical 4-tool surface digest (`router.schemas.tool_surface_digest()`): `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`.
-- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.1`.
+- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.6.2`.
 - See [CHANGELOG.md](CHANGELOG.md) for full release notes and [BUILDING.md](BUILDING.md) for build details.
 
 ## License

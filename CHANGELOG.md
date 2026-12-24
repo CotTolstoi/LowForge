@@ -2,6 +2,35 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.6.2] - 2026-12-24
+
+Release `v1.6.2` hardens check/LSP subprocess security, JS/non-pytest verification tracking, REPL Turn-1 token efficiency, `.lowforge/spec_smoke_test.py` progress tracking, and DeepSeek `role="audit"` reliability on top of `v1.6.1` (`93cd157`).
+
+### Fixed
+- **Strip API credentials from check/LSP environments & unify HTTP user-agent version (`810a752`):** Scrubbed API keys and provider secrets from child check/LSP subprocess environments (`router/checks.py`, `router/lsp.py`) and replaced hardcoded `'LowForge/1.0'` HTTP identifiers with `VERSION` (`router/engine.py`, `router/providers.py`, `router/server.py`), with regression coverage in `tests/test_child_environment.py`.
+- **Skip development Git PowerShell tests when execution policy blocks local scripts (`643b93a`):** Guarded `tests/test_development_git.py` when Windows PowerShell execution policy forbids local script execution.
+- **Credit JS and non-pytest host test runners in `VerificationState` (`d2dda3f`):** Recorded verified green runs from `node --test` and non-pytest host test runners so JS tasks exit cleanly with `published_unverified=False` (`router/engine.py`, `router/repl/session.py`, `router/repl/verification_state.py`, `router/verification.py`, `tests/test_v162_non_pytest_verification.py`).
+- **Skip 24h cooldown on `output_limit` & clamp DeepSeek audit effort (`2235573`):** Prevented transient `output_limit` responses from triggering 24-hour provider cooldowns (`router/providers.py`) and clamped DeepSeek `role="audit"` reasoning effort (`router/audit.py`).
+- **Track `.lowforge/spec_smoke_test.py` progress & disable DeepSeek thinking on `role="audit"` (`8b95f98`):** Credited `.lowforge/spec_smoke_test.py` activity toward REPL progress so valid runs do not hit false `no_progress` exits (`router/engine.py`), and automatically sent `thinking: {"type": "disabled"}` while omitting `reasoning_effort` on DeepSeek `role="audit"` requests (`router/providers.py`, `tests/test_v162_stage3_audit_and_tokens.py`).
+
+### Changed
+- **Deduplicate REPL Turn-1 repo index & skip small Tier-1 compaction stubs (`a9eff83`):** Eliminated duplicate Turn-1 repo index injection and avoided replacing small outputs with larger Tier-1 compaction stubs (`router/engine.py`, `router/repl/compaction.py`, `router/repl/session.py`, `tests/test_v162_stage3_audit_and_tokens.py`).
+- **Benchmark fixture amendment (`53d4b79`, `v1.6.2` amendment):** Clarified `benchmarks/fixtures/holdout-ttl-cache/task.md` to require `ValueError` for invalid inputs (including `bool`) and documented the `v1.6.2` amendment in `benchmarks/holdout_protocol_20261021.py`.
+- **Version bump:** Updated `router/__init__.py` (`VERSION = '1.6.2'`), `benchmarks/run_lowforge.py` (`tool_version = '1.6.2'`, preserving `schema_version: 1`), and `REPL_SETUP.md` (`lowforge-repl:1.6.2-wsl`).
+
+### Benchmark Verification (`deepseek-flash`, `--reasoning-effort low`, WSL2 `ext4`, `8b95f98`, `lowforge-repl:1.6.2-wsl`)
+- **Suite A — 4 frozen H2H tasks (`n=3` trials, `12` runs total, `role="audit"` OFF):** **`12/12` PASS (`4/4` tasks `3/3` `pass^3`, `132/132` per trial)**, `0` tampering, `0` `published_unverified`, exact `Proxy USD == OTel USD` on all 12 runs. Trial-total medians (`min–max`, off-peak formula): `32` calls (`23–35`), `280.10 s` (`276.63–290.60 s`), `94.57%` cache hit, `36,103` reasoning tokens, `$0.05322` (`$0.05248–$0.05342`) vs `v1.6.1` `n=1` (`$0.07080`, `295.14 s`, `42` calls), OpenCode `v2.6.4` (`4/4`, `$0.05426`, `333.25 s`, `42` calls), Aider `0.86.2` (`3/4`, `$0.11157`, `402.87 s`, `22` calls):
+  - `bench_ledgerflow_v2`: `3/3` (`48/48`), median `16` calls (`10–18`), `143.84 s` (`137.82–167.34 s`), `94.93%` cache hit, `25,881` reasoning tokens, `$0.03069` (`$0.02880–$0.03326`).
+  - `task_js_config_engine`: `3/3` (`28/28`), median `4` calls (`3–4`), `55.61 s` (`46.09–56.62 s`), `88.77%` cache hit, `3,714` reasoning tokens, `$0.00658` (`$0.00645–$0.00733`).
+  - `task_sqlite_jobqueue`: `3/3` (`28/28`), median `5` calls (`4–9`), `28.56 s` (`28.05–42.59 s`), `89.83%` cache hit, `1,760` reasoning tokens, `$0.00621` (`$0.00598–$0.00767`).
+  - `task_py_schedule_cache`: `3/3` (`28/28`), median `5` calls (`5–7`), `44.11 s` (`38.08–58.62 s`), `89.97%` cache hit, `4,309` reasoning tokens, `$0.00848` (`$0.00680–$0.01087`).
+- **Suite B — Unseen Generalization Gate (`n=2` trials, `10` runs total):** `10/10` `completion_status="verified"`, `verification_status="verified"`, `published_unverified=False`, `termination_kind=None`, `tamper_free=True`, `Proxy USD == OTel USD`:
+  - Core 4 unseen tasks (`7/8` overall pass): `web-ui` **`2/2`** (`3–4` calls, `8.52–12.03 s`, `$0.00071–$0.00100`, `published_unverified=False` vs `True` in `v1.6.1`), `sqlite-app` **`2/2`** (`5–6` calls, `11.52–12.03 s`, `$0.00144–$0.00148`), `holdout-csv-ledger` **`2/2`** (`4` calls, `11.53–18.03 s`, `$0.00178–$0.00299`), `add-parameter` `1/2` (`3` calls, `4.51–5.51 s`, `$0.00051–$0.00056`; `t1` failed hidden acceptance due to stochastic model parameter naming `sep` instead of `separator`).
+  - `holdout-ttl-cache` (**`v1.6.2` amendment**): **`2/2`** (`3–4` calls, `8.52–12.52 s`, `$0.00142–$0.00188`).
+- **Suite C — Extended `role="audit"` verification (`--audit-model deepseek-flash --audit-reasoning-effort high`, `n=1`):** **`2/2` PASS** with `thinking: {"type": "disabled"}`, `reasoning_effort` omitted, `http_status: 200`, `finish_reason: "stop"`, `reasoning_tokens: 0`, `output_tokens: 6`, `0` audit `output_limit`, `0` `diff_audit_failed`:
+  - `bench_ledgerflow_v2`: `48/48`, `20` calls (`1` audit at `0.61 s`, `$0.00084`), `193.95 s`, `$0.03852`.
+  - `task_py_schedule_cache`: `28/28`, `5` calls (`1` audit at `0.59 s`, `$0.00067`), `37.60 s`, `$0.00668`.
+
 ## [1.6.1] - 2026-12-19
 
 Release `v1.6.1` hardens repository staging, JS/Node.js syntax & test handling, `LowCoverageGuard`, Python 3.13+ regex compatibility, and REPL container Node.js support on top of `v1.6.0` (`f55aced`).
