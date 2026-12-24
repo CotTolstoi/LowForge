@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import re
 import sys
 import textwrap
@@ -44,6 +45,8 @@ UNSAFE_CALL_NAMES = frozenset({
 _EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".lowforge"}
 _PATH_HINT_RE = re.compile(r"\b([A-Za-z0-9_./-]+\.py)\b")
 _MULTIPHASE_RE = re.compile(r"(?im)^(?:#{1,3}\s*(?:phase|stage)\s+[12]|\s*(?:phase|stage)\s+[12]\s*:)")
+LITE_MAX_TOTAL_FILES = 50
+LITE_MAX_PY_FILES = 30
 
 
 def _call_dotted_name(node: ast.AST) -> str:
@@ -114,15 +117,48 @@ def scan_actions_unsafe(actions: list[dict[str, Any]], workspace_root: Path | No
     return sorted(set(hits))
 
 
+def _count_workspace_files(workspace: Path, limit: int) -> int:
+    root = Path(workspace).resolve()
+    count = 0
+    for base, dirs, names in os.walk(root, followlinks=False):
+        base_path = Path(base)
+        dirs[:] = [
+            d for d in dirs
+            if not (base_path / d).is_symlink()
+            and d.lower() not in _EXCLUDED_DIRS
+            and not d.startswith(".")
+        ]
+        for name in names:
+            if name.startswith("."):
+                continue
+            fp = base_path / name
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            count += 1
+            if count >= limit:
+                return count
+    return count
+
+
 def _workspace_py_files(workspace: Path) -> list[str]:
     root = Path(workspace).resolve()
     result: list[str] = []
-    for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
-        rel = path.relative_to(root)
-        if path.is_symlink() or any(part.lower() in _EXCLUDED_DIRS or part.startswith(".") for part in rel.parts):
-            continue
-        result.append(rel.as_posix())
-    return result
+    for base, dirs, names in os.walk(root, followlinks=False):
+        base_path = Path(base)
+        dirs[:] = sorted(
+            d for d in dirs
+            if not (base_path / d).is_symlink()
+            and d.lower() not in _EXCLUDED_DIRS
+            and not d.startswith(".")
+        )
+        for name in sorted(names):
+            if not name.endswith(".py") or name.startswith("."):
+                continue
+            fp = base_path / name
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            result.append(fp.relative_to(root).as_posix())
+    return sorted(result)
 
 
 def _workspace_local_roots(workspace: Path, py_files: list[str]) -> set[str]:
@@ -233,9 +269,16 @@ def classify(
     if len(prompt) > 1500 or project.get("benchmark_stages") or _MULTIPHASE_RE.search(prompt):
         return ExecutionProfile(mode="standard", reason="prompt_too_large_or_multiphase"), []
 
+    if _count_workspace_files(workspace, limit=LITE_MAX_TOTAL_FILES + 1) > LITE_MAX_TOTAL_FILES:
+        return ExecutionProfile(mode="standard", reason="repo_too_large_for_lite"), []
+
     # Condition 1: <=5 modules (<500 LOC) OR 1-3 localized files (<300 LOC).
     all_py = _workspace_py_files(workspace)
     non_test_py = [p for p in all_py if not (Path(p).name.startswith("test_") or "/tests/" in f"/{p}")]
+    if not all_py or not non_test_py:
+        return ExecutionProfile(mode="standard", reason="no_python_sources"), []
+    if len(all_py) > LITE_MAX_PY_FILES:
+        return ExecutionProfile(mode="standard", reason="repo_too_large_for_lite"), []
     localized = localize_target_files(workspace, prompt)
 
     preload_paths: list[str] = []

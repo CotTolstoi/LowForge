@@ -11,6 +11,7 @@ from router.engine import _build_repl_initial_payload, validate_project
 from router.repl import container as container_mod
 from router.repl.blob_store import BlobStore
 from router.repl.edit_apply import apply_batch
+from router.repl.lite import classify as classify_lite
 from router.repl.pytest_digest import TestDigest
 from router.repl.repo_index import MAX_INDEXED_PY_FILES, RepoGraph
 from router.repl.session import Session
@@ -315,3 +316,33 @@ def test_verification_skips_blind_full_pytest_when_repl_verified_and_large_stati
     big_ws.apply([{"type": "write", "path": "m_000.py", "content": "X = 999\n"}])
     big_ver = Verification(big_ws, big_proj, threading.Event(), lambda _m: None, checker=checker)
     assert big_ver.static(final=True)[0] is True
+
+
+def test_lite_classifier_rejects_js_only_and_large_repos(tmp_path: Path) -> None:
+    js_repo = tmp_path / "js_repo"
+    js_repo.mkdir()
+    (js_repo / "package.json").write_text('{"name":"alphametics"}\n', encoding="utf-8")
+    (js_repo / "alphametics.js").write_text("export const solve = () => null;\n", encoding="utf-8")
+    (js_repo / "alphametics.spec.js").write_text("test('x', () => {});\n", encoding="utf-8")
+    prof_js, preload_js = classify_lite(js_repo, "Solve alphametics puzzle.", {"lite_host_checks": True})
+    assert prof_js.mode == "standard"
+    assert prof_js.reason == "no_python_sources"
+    assert preload_js == []
+
+    big_repo = tmp_path / "django_like"
+    big_repo.mkdir()
+    (big_repo / "manage.py").write_text("def main():\n    return 0\n", encoding="utf-8")
+    for idx in range(55):
+        (big_repo / f"asset_{idx:02d}.txt").write_text("data\n", encoding="utf-8")
+    prof_big, preload_big = classify_lite(big_repo, "Update manage.py", {"lite_host_checks": True})
+    assert prof_big.mode == "standard"
+    assert prof_big.reason == "repo_too_large_for_lite"
+    assert preload_big == []
+
+    small_py = tmp_path / "small_py"
+    small_py.mkdir()
+    (small_py / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (small_py / "test_calc.py").write_text("from calc import add\n\ndef test_ok():\n    assert add(1, 2) == 3\n", encoding="utf-8")
+    prof_small, preload_small = classify_lite(small_py, "Fix add in calc.py", {"lite_host_checks": True})
+    assert prof_small.mode == "lite"
+    assert preload_small == ["calc.py"]
