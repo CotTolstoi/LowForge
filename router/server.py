@@ -95,7 +95,7 @@ class Server(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'LowForge/1.0'
+    server_version = 'LowForge/' + VERSION
 
     def log_message(self, *args):
         pass  # Never log the initial URL fragment or credentials.

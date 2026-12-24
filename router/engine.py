@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from .checks import parse_commands, run_checks, excerpt, failure_feedback
+from .checks import parse_commands, run_checks, excerpt, register_secret_env, failure_feedback
 from .providers import Cancelled, ProviderError, Router
 from .store import ident
 from .workspace import Workspace, EditMatchError, files, linked, safe
@@ -589,6 +589,7 @@ class Engine:
 
     def _execute(self, run, models, stop, resume=False):
         task_started=time.monotonic()
+        register_secret_env(m.get('key_env') for m in models)
         project = run['project_config']
         if project.get('fast_path'):
             run['treatment_profile']='mode1_fast_path'

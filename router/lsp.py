@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from .checks import kill
+from .checks import kill, child_environment
 
 MAX_MESSAGE=4*1024*1024
 
@@ -22,7 +22,7 @@ class Client:
     def __enter__(self):
         try:
             self.process=subprocess.Popen(self.command,cwd=self.root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,env={**os.environ,'PYTHONUTF8':'1','CI':'1'},
+                stderr=subprocess.DEVNULL,env=child_environment({'PYTHONUTF8':'1','CI':'1'}),
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
                 start_new_session=os.name!='nt')
         except OSError as error:

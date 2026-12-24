@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from . import VERSION
 from .telemetry import image_markers, request_fields, response_fields
 
 
@@ -368,7 +369,7 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
             raise ProviderError('Streaming requires an explicit output-token cap',False,kind='output_limit')
         decoder=ChatStream(measured,started,cap,on_event,stop)
         measured.update(idle_timeout_seconds=idle_timeout,local_output_byte_limit=cap*4)
-    headers = {'Content-Type': 'application/json', 'User-Agent': 'LowForge/1.0'}
+    headers = {'Content-Type': 'application/json', 'User-Agent': 'LowForge/' + VERSION}
     if key:
         headers['Authorization'] = 'Bearer ' + key
     req = urllib.request.Request(normalize_base(base,allow_insecure_http) + route, headers=headers,

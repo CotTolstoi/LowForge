@@ -14,6 +14,23 @@ import time
 from .providers import Cancelled
 
 
+SECRET_ENV_PATTERN = re.compile(r'(?i)(?:^|_)(?:api_?key|access_?key|private_?key|token|secret|password|passwd)(?:_|$)|_key$')
+EXTRA_SECRET_ENV = set()
+
+
+def register_secret_env(names):
+    """Remember model-profile key_env names so checks never inherit them."""
+    EXTRA_SECRET_ENV.update(n.upper() for n in names if isinstance(n, str) and n.strip())
+
+
+def child_environment(extra=None):
+    """Process environment for untrusted checks/tools without API credentials."""
+    env = {k: v for k, v in os.environ.items()
+           if not SECRET_ENV_PATTERN.search(k) and k.upper() not in EXTRA_SECRET_ENV}
+    env.update(extra or {})
+    return env
+
+
 def excerpt(text,limit):
     if len(text)<=limit:return text
     marker='\n[Середину виводу скорочено; збережено початок і кінець]\n'
@@ -300,7 +317,7 @@ def run_checks(root, commands, timeout, stop, log, sandbox=None):
             for attempt in range(2):
                 try:
                     process = subprocess.Popen(args, cwd=host_cwd, stdout=output, stderr=subprocess.STDOUT,
-                        stdin=subprocess.DEVNULL, env={**os.environ, 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'CI': '1', 'NO_COLOR': '1'},
+                        stdin=subprocess.DEVNULL, env=child_environment({'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'CI': '1', 'NO_COLOR': '1'}),
                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                         start_new_session=os.name != 'nt')
                     break
