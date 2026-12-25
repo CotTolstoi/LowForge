@@ -39,7 +39,7 @@ from .source_text import read_source, split_lines
 from .test_tools import TestTools
 from .tool_registry import ToolHistory, render_result
 from ..redaction import redact
-from ..schemas import PROFILES, ExecutionProfile, ModelCapabilityProfile, flag_enabled
+from ..schemas import PROFILES, ExecutionProfile, ModelCapabilityProfile, flag_enabled, flag_tokens
 from ..verification import fingerprint
 from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, files as workspace_files
 from .verification_state import RequirementsMatrix, VerificationState, LowCoverageGuard, validate_spec_smoke_file
@@ -663,6 +663,7 @@ class Session:
             phase_budget, self.exploration_limit,
             patch_gate_enabled=gate_enabled,
             patch_gate_at=window[0] + PATCH_GATE_TIME_FRACTION * window[1] if window else None,
+            patch_gate_reasoning=flag_tokens("LOWFORGE_PATCH_GATE_REASONING"),
         )
         allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or count >= 100)
         self.verification = VerificationState(

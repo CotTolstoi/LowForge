@@ -77,6 +77,8 @@ class Progress:
     _pending_reread_notice: list[str] = field(default_factory=list)
     patch_gate_enabled: bool = True
     patch_gate_at: float | None = None
+    patch_gate_reasoning: int = 0
+    pre_edit_reasoning: int = 0
     clock: Callable[[], float] = time.monotonic
     patch_gate_reason: str | None = None
     patch_gate_reads_left: int = PATCH_GATE_READS
@@ -114,11 +116,26 @@ class Progress:
                 self.patch_gate_reason = "turns"
             else:
                 return False
-            self.patch_gate_events.append({
-                "action": "opened", "reason": self.patch_gate_reason,
-                "research_turns": self.research_turns_since_patch,
-            })
+            self._record_gate_opened()
         return True
+
+    def _record_gate_opened(self) -> None:
+        self.patch_gate_events.append({
+            "action": "opened", "reason": self.patch_gate_reason,
+            "research_turns": self.research_turns_since_patch,
+        })
+
+    def note_reasoning(self, tokens: int) -> None:
+        if not self.patches_applied:
+            self.pre_edit_reasoning += max(0, int(tokens or 0))
+
+    def _close_research_on_reasoning(self) -> None:
+        """Runs with the notices, after the turn's own tools, so the model is told before anything is refused."""
+        with self._patch_gate_lock:
+            if (self.patch_gate_enabled and 0 < self.patch_gate_reasoning <= self.pre_edit_reasoning
+                    and not self.patches_applied and self.patch_gate_reason is None):
+                self.patch_gate_reason = "reasoning"
+                self._record_gate_opened()
 
     def patch_gate_refusal(self, tool: str, args: dict[str, Any]) -> str | None:
         """Refuse further research while the gate is open, except a few reads of exact source text."""
@@ -264,6 +281,7 @@ class Progress:
             notices.append(f"{self.repl_turns_since_patch} exploration turns without a patch. "
                            "Synthesize findings and submit your next patch batch or report the blocker.")
         if self.patches_applied == 0:
+            self._close_research_on_reasoning()
             stall_at = self.stall_escalation_threshold()
             hard_at = self.hard_stall_threshold()
             if self.research_turns_since_patch >= max(stall_at, hard_at - 2):

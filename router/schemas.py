@@ -17,6 +17,7 @@ FEATURE_FLAG_DEFAULTS: dict[str, str] = {
     'LOWFORGE_PATCH_LSP': '0',
     'LOWFORGE_AUDIT_MODEL': '',
     'LOWFORGE_GPT6_CONFIG_UPDATE': '0',
+    'LOWFORGE_PATCH_GATE_REASONING': '0',
 }
 
 
@@ -31,6 +32,14 @@ def flag_enabled(name: str) -> bool:
     """Interpret feature flags consistently ('1', 'true', 'yes', 'on')."""
     raw = flag_value(name).strip().lower()
     return raw in ('1', 'true', 'yes', 'on')
+
+
+def flag_tokens(name: str) -> int:
+    """Read a token limit; empty, negative or malformed values mean off (0)."""
+    try:
+        return max(0, int(flag_value(name).strip().replace('_', '')))
+    except ValueError:
+        return 0
 
 
 @dataclass(frozen=True)

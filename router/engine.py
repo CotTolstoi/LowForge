@@ -1521,6 +1521,10 @@ class Engine:
                 guardrails.check_step_timeout(time.monotonic() - step_started)
                 if repl_session:
                     repl_session.turn(answer,router.calls-calls_before)
+                    note_reasoning = getattr(getattr(repl_session, 'progress', None), 'note_reasoning', None)
+                    if note_reasoning is not None:
+                        note_reasoning(sum(row.get('reasoning_tokens') or 0 for row in router.metrics.get('requests', [])
+                                           if row.get('call', 0) > calls_before))
                     unfinished_text = answer.get('_repl_plain') and not workspace.changes()
                     if answer.get('_repl_empty') or unfinished_text:
                         repl_session.pending=None
