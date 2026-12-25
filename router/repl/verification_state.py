@@ -341,6 +341,20 @@ def _normalize_test_target(raw: str) -> str:
     return text
 
 
+def _is_test_file(name: str) -> bool:
+    base = name.rsplit("/", 1)[-1]
+    return base == "tests.py" or (base.endswith(".py") and base.startswith("test_")) or base.endswith("_test.py")
+
+
+def _test_file_from_nodeid(nodeid: str) -> str:
+    """Return tests/pkg/test_x.py for the dotted JUnit id tests.pkg.test_x.TestCase::test_name."""
+    parts = nodeid.split("::", 1)[0].split(".")
+    for index, part in enumerate(parts, 1):
+        if part != "tests" and _is_test_file(part + ".py"):  # "tests" is usually the package
+            return "/".join(parts[:index]) + ".py"
+    return ""
+
+
 def _is_not_k_filter(k_expr: str) -> bool:
     text = str(k_expr or "").strip()
     if not text:
@@ -445,9 +459,13 @@ class VerificationState:
                             self.failed_selected_targets.add(nt)
                     for fg in getattr(digest, "failure_groups", ()) or ():
                         loc = str(getattr(fg, "location", "") or "").split(":", 1)[0].strip()
-                        if loc.endswith(".py"):
-                            self.failed_selected_targets.add(_normalize_test_target(loc))
                         nid = str(getattr(fg, "sample_nodeid", "") or "").strip()
+                        # The deepest frame is often production code or a helper, which no test target can cover.
+                        name = _normalize_test_target(loc)
+                        if not _is_test_file(name):
+                            name = "" if targets else _test_file_from_nodeid(nid)
+                        if name:
+                            self.failed_selected_targets.add(name)
                         if nid:
                             self.failed_selected_nodeids.add(nid)
                 self.selected_digest = digest
