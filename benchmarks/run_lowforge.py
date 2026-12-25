@@ -1,6 +1,5 @@
 """Run LowForge's real engine against one prepared benchmark fixture."""
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -8,50 +7,38 @@ import shutil
 import sys
 import tempfile
 import threading
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from benchmarks.run_codex import sanitize_output
 from benchmarks.strata_responses_bridge import Bridge
+from router import VERSION
 from router.checks import run_checks
 from router.workspace import Workspace, files, safe
 from router.verification import Verification
 from router.redaction import redact
-from router.engine import Engine, validate_project
-from router.providers import validate_model
-from router.store import Store, ident
+from router.engine import Engine
+from router.runner import (
+    HeadlessRunConfig,
+    build_model_profile,
+    run_headless,
+    wait_for_engine,
+)
+from router.store import ident
 
 ROOT = Path(__file__).resolve().parent
-
-
-def wait_for_engine(engine, deadline=None, clock=time.monotonic, sleep=time.sleep):
-    """Stop at the shared whole-run deadline, independent of the call budget."""
-    while engine.active:
-        remaining = deadline - clock() if deadline is not None else 0.2
-        if deadline is None:
-            sleep(0.2)
-            continue
-        if remaining <= 0:
-            engine.stop()
-            if engine.thread:
-                engine.thread.join(timeout=15)
-            return True
-        sleep(min(0.2, remaining))
-    return False
 
 
 def model_profile(model_id, base_url, timeout=240, key_env='', max_input_tokens=16000,
                   max_output_tokens=4096, roles=('plan','code'), structured_output=False,
                   allow_insecure_http=False, model_options=None):
     """Build a validated, secret-free provider profile for a benchmark run."""
-    record = {'id': ident(), 'name': f'{model_id} benchmark', 'model': model_id,
-        'base': base_url, 'roles': list(roles), 'enabled': True, 'key_env': key_env,
-        'timeout': timeout, 'max_output': max_output_tokens, 'context_chars': min(500000, max(48000, max_input_tokens * 3)),
-        'max_input_tokens': max_input_tokens, 'structured_output': structured_output,
-        'allow_insecure_http': allow_insecure_http}
-    if model_options:
-        record.update({k: v for k, v in model_options.items() if v not in ('', None)})
-    return validate_model(record)
+    return build_model_profile(
+        model_id, base_url, timeout=timeout, key_env=key_env,
+        max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens,
+        roles=roles, structured_output=structured_output,
+        allow_insecure_http=allow_insecure_http, model_options=model_options,
+        name=f'{model_id} benchmark',
+    )
 
 
 def select_route(gateway_base,direct_base,bypass_gateway):
@@ -156,15 +143,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
     harness_sha256=source_hash.hexdigest()
     if sandbox_preflight and not sandbox_image:
         raise ValueError('Sandbox preflight requires a Docker image')
-    if runtime_root is not None:
-        runtime_root = Path(runtime_root).resolve()
-        runtime_root.mkdir(parents=True, exist_ok=True)
-    data_dir = Path(tempfile.mkdtemp(prefix='lfb-', dir=runtime_root))
-    store = Store(data_dir)
-    engine = None
     bridge=None
-    started_at = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-    started = time.monotonic()
     effective_base=select_route(base_url,direct_base_url,bypass_gateway)
     effective_key_env=(direct_key_env or key_env) if bypass_gateway else key_env
     route_mode='bridge' if strata_chat_bridge else 'direct' if bypass_gateway else 'configured'
@@ -182,17 +161,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
     profile = model_profile(model_id, effective_base, timeout, effective_key_env,
                             max_input_tokens, max_output_tokens, roles, structured_output,
                             allow_insecure_http, model_options=model_options)
-    project = validate_project({'id': ident(), 'name': 'Benchmark ' + task_id,
-        'goal': goal, 'root': str(folder), 'commands': task.get('acceptance_command', ''),
-        'max_steps': max_steps, 'max_calls': max_calls, 'check_timeout': 120,
-        'review': False, 'publish_approval': False, 'model_preflight': False,
-        'resource_profile': resource_profile, 'lite_host_checks': bool(lite_host_checks),
-        **verification_sandbox(sandbox_image),
-        'fast_path':fast_path,
-        'benchmark_stages': list(implementation_stages),
-        'benchmark_read_recovery': benchmark_read_recovery,
-        'editable_test_files': merged_editable_tests}, data_dir)
-    store.put('model', profile)
+    models_to_store = [profile]
     if audit_model:
         audit_opts = {
             'api_protocol': audit_api_protocol or profile.get('api_protocol', 'chat_completions'),
@@ -211,9 +180,9 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             allow_insecure_http=allow_insecure_http,
             model_options=audit_opts,
         )
-        store.put('model', audit_profile)
-    store.put('project', project)
-    try:
+        models_to_store.append(audit_profile)
+
+    def _preflight_hook(data_dir):
         if sandbox_preflight:
             probe = data_dir / 'probe'
             probe.mkdir()
@@ -225,30 +194,79 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             )
             if not ok:
                 raise RuntimeError('Docker mount preflight failed: ' + report)
-        engine = Engine(store) if host_final_verifier is None else Engine(store, final_verifier=host_final_verifier)
-        run_record = engine.start(project['id'])
-        if wait_for_engine(engine, started + run_timeout if run_timeout is not None else None):
-            status = 'timeout'
-            run_record = store.get('run', run_record['id'])
-        else:
-            run_record = store.get('run', run_record['id'])
-            status = 'complete' if run_record.get('status') == 'done' else run_record.get('status', 'failed')
+
+    def _post_run_hook(data_dir, store, engine, run_record, project, status, elapsed):
         interrupted_verification = None
         if verify_on_interruption and status == 'failed' and run_record.get('work_dir') and not engine.thread.is_alive():
             termination = run_record.get('termination_kind')
             if termination in {'invalid_prompt', 'step_budget', 'call_budget'}:
                 try:
                     retained = Workspace.resume(folder, Path(run_record['work_dir']).parent)
-                    interrupted_verification = verify_interrupted_candidate(retained, project, termination,
-                                                                            final_verifier=host_final_verifier)
+                    interrupted_verification = verify_interrupted_candidate(
+                        retained, project, termination, final_verifier=host_final_verifier)
                 except (ValueError, OSError) as error:
                     interrupted_verification = {
                         'status': 'verification_failed', 'termination_kind': termination,
                         'report': redact(error),
                     }
-        elapsed = round(time.monotonic() - started, 3)
-        events = json.dumps(store.events(run_record['id']), ensure_ascii=False)
-        log = sanitize_output(events, folder)
+        check_history = None
+        candidate_snapshot_sha256 = None
+        if candidate_snapshot is not None:
+            check_dir = data_dir / 'runs' / run_record['id'] / 'checks'
+            if not engine.thread.is_alive():
+                check_history = [
+                    json.loads(path.read_text(encoding='utf-8'))
+                    for path in sorted(check_dir.glob('check-*.json'))
+                ]
+            work_dir = run_record.get('work_dir')
+            if work_dir and not engine.thread.is_alive():
+                candidate_snapshot_sha256 = save_candidate_snapshot(Path(work_dir), candidate_snapshot)
+        return {
+            'interrupted_verification': interrupted_verification,
+            'check_history': check_history,
+            'candidate_snapshot_sha256': candidate_snapshot_sha256,
+        }
+
+    try:
+        sandbox_cfg = verification_sandbox(sandbox_image)
+        headless_cfg = HeadlessRunConfig(
+            workspace=folder,
+            goal=goal,
+            models=models_to_store,
+            commands=task.get('acceptance_command', ''),
+            name='Benchmark ' + task_id,
+            max_steps=max_steps,
+            max_calls=max_calls,
+            check_timeout=120,
+            run_timeout=run_timeout,
+            resource_profile=resource_profile,
+            lite_host_checks=bool(lite_host_checks),
+            command_sandbox=sandbox_cfg['command_sandbox'],
+            sandbox_image=sandbox_cfg['sandbox_image'],
+            sandbox_network=sandbox_cfg['sandbox_network'],
+            fast_path=fast_path,
+            benchmark_stages=list(implementation_stages),
+            benchmark_read_recovery=benchmark_read_recovery,
+            editable_test_files=merged_editable_tests,
+            runtime_root=runtime_root,
+            cleanup_data_dir=True,
+            otel_output=otel_output,
+        )
+        outcome = run_headless(
+            headless_cfg,
+            engine_cls=Engine,
+            final_verifier=host_final_verifier,
+            preflight_hook=_preflight_hook,
+            post_run_hook=_post_run_hook,
+        )
+        run_record = outcome['run_record']
+        project = outcome['project']
+        status = outcome['status']
+        started_at = outcome['started_at']
+        elapsed = outcome['elapsed']
+        hook_data = outcome['hook_data'] or {}
+        interrupted_verification = hook_data.get('interrupted_verification')
+        log = sanitize_output(outcome['events'], folder)
         raw_usage = run_record.get('usage') or {}
         input_tokens = raw_usage.get('input_tokens')
         output_tokens = raw_usage.get('output_tokens')
@@ -280,7 +298,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             config['bridge_max_tool_calls']=bridge_max_tool_calls
             config['bridge_action_protocol']='lowforge-actions'
         config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
-        result = {'schema_version': 1, 'tool': 'LowForge', 'tool_version': '1.6.6',
+        result = {'schema_version': 1, 'tool': 'LowForge', 'tool_version': VERSION,
             'task_id': task_id, 'model': model_id, 'started_at': started_at,
             'endpoint': endpoint,'api_protocol':profile.get('api_protocol','chat_completions'),
             'command_sandbox':project['command_sandbox'],'sandbox_image':project['sandbox_image'],
@@ -323,25 +341,12 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             'audit_model': audit_model or None,
             'kpis': run_record.get('kpis'),
             'repl_completion_events': run_record.get('repl_completion_events', []),
-            'otel_telemetry_path': str(otel_output) if otel_output else run_record.get('otel_telemetry_path'),
+            'otel_telemetry_path': outcome['otel_telemetry_path'],
             'output_tail': log[-max(12000,min(int(output_tail_limit),300000)):]}
-        if otel_output is not None:
-            otel_src = run_record.get('otel_telemetry_path')
-            if otel_src and Path(otel_src).is_file():
-                otel_dest = Path(otel_output)
-                otel_dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(otel_src, otel_dest)
         if candidate_snapshot is not None:
-            check_dir = data_dir / 'runs' / run_record['id'] / 'checks'
-            if not engine.thread.is_alive():
-                result['check_history'] = [
-                    json.loads(path.read_text(encoding='utf-8'))
-                    for path in sorted(check_dir.glob('check-*.json'))
-                ]
-            result['candidate_snapshot_sha256'] = None
-            work_dir = run_record.get('work_dir')
-            if work_dir and not engine.thread.is_alive():
-                result['candidate_snapshot_sha256'] = save_candidate_snapshot(Path(work_dir), candidate_snapshot)
+            if hook_data.get('check_history') is not None:
+                result['check_history'] = hook_data['check_history']
+            result['candidate_snapshot_sha256'] = hook_data.get('candidate_snapshot_sha256')
         if bridge:
             result['max_tool_calls']=bridge_max_tool_calls
             result['max_model_requests']=bridge_max_requests
@@ -350,12 +355,8 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             result['output_tokens']=bridge.usage['output_tokens']
         return result
     finally:
-        if engine:
-            engine.close()
-        store.close()
         if bridge:
             bridge.close()
-        shutil.rmtree(data_dir, ignore_errors=True)
 
 
 def main(argv=None):
