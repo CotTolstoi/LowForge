@@ -143,8 +143,8 @@ Continue implementing and verifying until all requirements are complete.
 
 ### Standard Loop
 
-1. Use the host repository AST outline in the initial context to choose relevant modules and signatures. Keep reasoning brief on routine file reads and test re-runs.
-2. Batch related source reads and code searches via read_files(paths=[...], grep_pattern=..., symbol_queries=...) (32,000-char budget per call). Reserve py_repl for reproducing bugs, targeted tests, and behavioral assertions.
+1. Use the host repository AST outline in the initial context to choose relevant modules and signatures. Keep reasoning brief and concise during file search/read turns and test re-runs.
+2. Batch related source reads, directory listings, and code/test searches via read_files(paths=[...], grep_pattern=..., symbol_queries=...) (32,000-char budget per call). Reserve py_repl for reproducing bugs, targeted tests, and behavioral assertions — never scan whole repos or dump large files/outputs in py_repl.
 3. Batch independent edits across 3–4 files per submit_actions call (up to 12 actions); for multi-phase or >4-file tasks, keep reasoning concise and apply edits incrementally after reading instead of designing every file before your first edit. Fix Auto Fast Gate errors.
 4. If host Auto Fast Gate already passed all tests on the current revision and every requirement in the prompt is covered, finish directly without re-running lf.test.run().
    Otherwise run print(lf.test.run()) after edits (on large or networkless repositories, run print(lf.test.run(targets=['path/to/relevant_test.py'], k='...')) instead of the full suite).
@@ -1487,7 +1487,22 @@ class Engine:
                         guardrails.check_step_timeout(time.monotonic() - step_started)
                         if answer.get('_repl_recovery'):
                             feedback += '\n' + answer['_repl_recovery']
-                        repl_completion_event('tool_executed',revision,tool=tool_name,manual_pytest=bool(manual_check))
+                        if tool_name == 'read_files':
+                            _rf_args = answer.get('_repl_args') or {}
+                            _rf_paths = _rf_args.get('paths') or []
+                            repl_completion_event(
+                                'tool_executed',
+                                revision,
+                                tool=tool_name,
+                                manual_pytest=False,
+                                paths=[str(p) for p in _rf_paths[:6]],
+                                paths_count=len(_rf_paths),
+                                has_grep=bool(_rf_args.get('grep_pattern')),
+                                has_symbols=bool(_rf_args.get('symbol_queries')),
+                                has_line_range=bool(_rf_args.get('start_line') is not None or _rf_args.get('end_line') is not None),
+                            )
+                        else:
+                            repl_completion_event('tool_executed',revision,tool=tool_name,manual_pytest=bool(manual_check))
                         if hasattr(router,'_json_trace'):
                             router._json_trace('executed_tool', call=router.calls, tool=answer['_repl_tool'],
                                                verification=bool(repl_session.verification.digest))
@@ -1509,17 +1524,22 @@ class Engine:
                         had_repl_call = False
                         finish_payload: dict[str, Any] | None = None
                         parallel_events: list[dict[str, Any]] = []
+                        parallel_output_events: list[dict[str, Any]] = []
                         parallel_lock = threading.Lock()
 
                         def _run_read(call: dict[str, Any]) -> str:
                             args = call.get('args') or {}
                             paths = args.get('paths') or []
-                            out = repl_session.action({'_repl_tool': 'read_files', '_repl_args': args}, current_rev)
+                            out = repl_session.action({'_repl_tool': 'read_files', '_repl_args': args, '_repl_parallel_batch': True}, current_rev)
                             status = 'rejected' if str(out).startswith('read_files rejected:') else 'ok'
                             with parallel_lock:
                                 parallel_events.append({
                                     'tool': 'read_files',
+                                    'paths': [str(p) for p in paths[:6]] if isinstance(paths, list) else [],
                                     'paths_count': len(paths) if isinstance(paths, list) else 0,
+                                    'has_grep': bool(args.get('grep_pattern')),
+                                    'has_symbols': bool(args.get('symbol_queries')),
+                                    'has_line_range': bool(args.get('start_line') is not None or args.get('end_line') is not None),
                                     'status': status,
                                 })
                             return out
@@ -1613,6 +1633,8 @@ class Engine:
                                 repl_completion_event('profile_escalated', current_rev, reason=f'tool:{tname}')
                             out = repl_session.action({'_repl_tool': tname, '_repl_args': call['args']}, current_rev)
                             with parallel_lock:
+                                if tname in ('py_repl', 'py_poll') and getattr(repl_session, 'last_output_metrics', None):
+                                    parallel_output_events.append(dict(repl_session.last_output_metrics))
                                 parallel_events.append({
                                     'tool': tname,
                                     'status': 'ok',
@@ -1625,6 +1647,8 @@ class Engine:
                             submit_fn=_run_submit,
                             repl_fn=_run_repl,
                         )
+                        for oev in parallel_output_events:
+                            repl_completion_event('repl_output', current_rev, **oev)
                         for pev in parallel_events:
                             repl_completion_event('tool_executed', current_rev, **pev)
                         if (getattr(repl_session, 'profile', None)

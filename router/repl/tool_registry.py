@@ -28,7 +28,9 @@ def transport_instructions(native: bool) -> str:
 
 
 def retry_guidance(native: bool) -> str:
-    return transport_instructions(native) + " Use py_repl for all repository inspection."
+    if native:
+        return transport_instructions(True) + " Use read_files for repository inspection and py_repl for targeted tests/assertions."
+    return transport_instructions(False) + " Use py_repl for all repository inspection."
 
 
 def _safe_relative(value: ast.AST) -> bool:

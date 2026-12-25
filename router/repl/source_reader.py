@@ -278,7 +278,11 @@ def read_files(
                 if len(section) + len(line) > available:
                     if n == start:
                         raise ValueError(f"{name}:{n} exceeds the budget for a single numbered line")
-                    continuation = f"\nremaining_lines: {name}, start_line={n}, end_line={end}. Call read_files again.\n"
+                    continuation = (
+                        f"\nremaining_lines: {name}, start_line={n}, end_line={end}. "
+                        "Call read_files again, or use symbol_queries / grep_pattern on this file "
+                        "to jump directly to target definitions instead of paging linearly.\n"
+                    )
                     break
                 section += line
                 served_end = n
