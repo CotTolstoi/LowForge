@@ -1,30 +1,42 @@
-# Development beta builds
+# Building LowForge
 
-The product version is defined in `router/__init__.py`. The current version
-`1.4.0-dev` identifies development of v1.4, not a stable release declaration.
-The development checkout is `LowForge-v1.4`; older siblings remain historical.
+The product version is defined in `router/__init__.py` and repeated in
+`pyproject.toml`. To install and run LowForge, see [README.md](README.md).
 
-After committing and reviewing changes, build from a clean checkout:
+## Releases
+
+Pushing a tag that starts with `v` runs `.github/workflows/release.yml`. The
+workflow archives the tagged source, adds a SHA-256 file, and publishes a GitHub
+release. The release notes come from the matching section in `CHANGELOG.md`.
+
+Before you tag a release:
+
+1. Update the version in `router/__init__.py`, `pyproject.toml`,
+   `REPL_SETUP.md`, and the tests that check it.
+2. Add a section for the version to `CHANGELOG.md`.
+3. Run the full offline test suite. It must pass without failures or warnings.
+
+## Windows source package
+
+`tools/dev/build_beta.py` builds a smaller ZIP for running the web interface on
+Windows. Run it from a clean, committed checkout:
 
 ```powershell
 python tools/dev/build_beta.py --output ../releases
 ```
 
-The builder packages committed application bytes, a Windows launcher, beta
-instructions and `BUILD-MANIFEST.json`. It records the exact source commit,
-version and SHA-256 of each payload file. Archive ordering, timestamps and
-permissions are fixed, so identical sources and Python/zlib toolchains produce
-identical archives. It refuses to replace existing archives. Tests, provider
-configuration, runtime data and benchmark results are not distributed.
+The ZIP contains the committed application files, a Windows launcher, short
+instructions, and `BUILD-MANIFEST.json`, which records the source commit, the
+version, and the SHA-256 of each file. File order, timestamps, and permissions
+are fixed, so the same source and the same Python and zlib versions produce the
+same archive. The script does not replace an existing archive. Tests, provider
+settings, runtime data, and benchmark results are not included.
 
-The generated `START.bat` clears only `router\__pycache__` before startup and
-stops if that cache cannot be removed. This prevents timestamp/size collisions
-from loading stale bytecode after an in-place ZIP overlay. The beta README
-recommends updating into a new folder and copying `.router-data` before first
-launch; direct `python main.py` after an in-place overlay requires manually
-clearing `router\__pycache__` first.
+To update an installed package, extract the new one into a new folder and copy
+`.router-data` into it before the first launch. `START.bat` clears
+`router\__pycache__` so that old bytecode is not loaded. If you extract over an
+existing folder and start `python main.py` directly, delete that cache first.
 
-Build twice into separate temporary directories and compare SHA-256 to verify
-reproducibility. Extract into a fresh directory, check each manifest hash and
-run `python main.py --help` before release. A full runtime/UI check remains a
-separate release check. Do not infer test success from archive CRC validation.
+To check a package, build it twice into separate folders and compare the SHA-256
+values. Then extract it into a new folder, check the hashes in the manifest, and
+run `python main.py --help`. This does not replace testing the application.
