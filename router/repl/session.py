@@ -586,12 +586,8 @@ class Session:
         if self.profile.mode == "standard":
             return
         self._start_runtime()
-        response = self.container.request("exec", code="lf.test.collect()", workspace_rev=revision, timeout_sec=70)
-        count_text = str(response.get("stdout", "")).strip()
-        if response.get("status") == "ok" and count_text.isdecimal():
-            self.verification.collected = int(count_text)
-        else:
-            self.verification.collected = 0
+        self.verification.collected, note = self._collect_tests(revision)
+        if note:
             self.collection_notice = (
                 "Pytest collection degraded during escalation; "
                 "run targeted tests with lf.test.run(targets=[...])."
@@ -620,11 +616,20 @@ class Session:
                 raw_log = ""
         return digest, (digest.filtered_log or raw_log)
 
+    def _collect_tests(self, revision: str) -> tuple[int, str]:
+        """Number of tests in the workspace, and why that number cannot be trusted (empty if it can)."""
+        response = self.container.request("exec", code="print(lf.test.collect(), lf.test.last_collection_warning)",
+                                          workspace_rev=revision, timeout_sec=70)
+        count, _, note = str(response.get("stdout", "")).strip().partition(" ")
+        if response.get("status") == "ok" and count.isdecimal():
+            return int(count), note.strip()
+        return 0, f"collection degraded ({response.get('error') or response.get('status')})"
+
     def enter_phase(self, phase: int, revision: str, remaining_calls: int | None = None) -> None:
         if phase == self.phase:
             return
         degraded_note = ""
-        deferred = False
+        deferred = uncounted = False
         detected_runner = "pytest"
         is_django = (self.workspace / "tests" / "runtests.py").is_file()
         is_large_py = bool(getattr(getattr(self, "repo_graph", None), "lazy", False))
@@ -642,15 +647,9 @@ class Session:
             deferred = tools.last_collection_deferred
             detected_runner = tools.detected_runner
         else:
-            response = self.container.request("exec", code="lf.test.collect()",
-                                              workspace_rev=revision, timeout_sec=70)
-            count_text = str(response.get("stdout", "")).strip()
-            if response.get("status") == "ok" and count_text.isdecimal():
-                count = int(count_text)
-            else:
-                count = 0
-                err_info = response.get("error") or response.get("status")
-                degraded_note = f"collection degraded ({err_info})"
+            count, degraded_note = self._collect_tests(revision)
+            uncounted = "(exit 124," in degraded_note  # too slow to list, which does not mean that there are none
+            deferred = uncounted
         if self.phase is None and getattr(self, "_phase_start_python_fresh", False):
             self._phase_start_python_fresh = False
         else:
@@ -682,6 +681,11 @@ class Session:
                 f"Phase {phase + 1}: Django test runner detected (tests/runtests.py); skipped full pytest "
                 "collection. After editing, run targeted tests via "
                 "print(lf.test.run(targets=['tests/.../test_file.py'])) to record verification."
+            )
+        elif uncounted:
+            self.collection_notice = (
+                f"Phase {phase + 1}: listing all tests took too long, so their number is unknown; "
+                "run targeted tests via print(lf.test.run(targets=['path/to/test_file.py'])) after editing."
             )
         elif deferred:
             self.collection_notice = (

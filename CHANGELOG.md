@@ -26,7 +26,12 @@ All notable changes to LowForge are documented in this file.
 - **Search:** `read_files` searches cover whole packages (they stopped after 600 files), share the match limit between files, and say what was left out. Callers are correct in large projects.
 - **Honest status:** a run is `unverified` when the agent's own last check failed, nothing changed, or every test was skipped. An unrelated passing test no longer clears a failure. The result lists its evidence in `verification_evidence`.
 - **Changed or hidden tests:** `verification_evidence` names edited tests, changed test settings and a failed full test run. A run is `unverified` when a changed setting can hide existing tests, or when the change made a test file impossible to import.
+- **Slow test listing:** when listing the tests takes too long, the model is told that their number is unknown. It used to hear that there were none, which relaxed the checks before finishing.
 - **Project layouts:** `src/` packages are importable in every check; test files of Go, Ruby, C#, Java and Kotlin are recognised.
+
+### Fixed: sandbox and files
+- **Orphan containers:** if LowForge is killed, its sandbox ends by itself after about a minute. The stopped container is not removed.
+- **Encodings:** files that declare another encoding, such as latin-1, can be read and edited and keep it. A file whose encoding is unknown is refused and stays unchanged. Form feeds are kept.
 
 ### Changed
 - **Speed:** the sandbox reuses compiled bytecode, so imports and test runs start faster.

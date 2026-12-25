@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -249,3 +250,22 @@ def test_a_summary_may_mention_a_tool_call_tag():
 
     turn = decode_tool_turn({"content": "Done. The parser now reads the <tool_call> tag."}, json_object, native=True)
     assert turn
+
+
+@pytest.mark.parametrize("stdout, notice, deferred", [
+    ("12 ", "pytest collected 12 tests.", False),
+    ("0 pytest collection degraded (exit 124, log x)", "their number is unknown", True),
+    ("0 pytest collection degraded (exit 2, log x)", "collected 0 tests (pytest collection degraded (exit 2", False),
+])
+def test_a_slow_test_listing_is_not_reported_as_no_tests(tmp_path, stdout, notice, deferred):
+    from tests.test_v173_patch_gate import _phase_session
+
+    sess = _phase_session(tmp_path)
+    sess.run_window = None
+    (tmp_path / "tests/runtests.py").unlink(missing_ok=True)
+    sess.repo_graph = None
+    sess.profile = SimpleNamespace(mode="standard")
+    sess.container = SimpleNamespace(request=lambda *_a, **_k: {"status": "ok", "stdout": stdout + "\n"})
+    sess.enter_phase(0, "rev")
+    assert notice in sess.collection_notice
+    assert sess.verification.collection_deferred is deferred
