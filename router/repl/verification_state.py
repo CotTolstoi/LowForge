@@ -437,6 +437,9 @@ class VerificationState:
         if self.failed_selected_rev is not None and self.failed_selected_rev != rev:
             self.clear_revision_failures()
 
+        if digest.passed > 0 and not digest.failed and not digest.errors:
+            self.only_skipped_rev = None  # real tests passed after all
+
         if digest.scope == "all":
             if _is_empty_zero_test_overwrite(self.digest, digest):
                 return False

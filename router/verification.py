@@ -678,7 +678,9 @@ class Verification:
                 remaining=[command for command in self.commands[name]
                            if not is_test_runner(command) or Path(str(command[0])).stem.casefold()=='cargo']
                 if remaining:
-                    results.append(self.run(name,final,force,commands=remaining))
+                    item=self.run(name,final,force,commands=remaining)
+                    if not re.search(r'\b[1-9]\d* passed',item['report']):item['test_runner']=False  # zero tests ran
+                    results.append(item)
                 else:
                     item={'name':name,'label':STAGE_LABELS.get(name,'Повна регресія'),
                           'ok':True,'status':'not_applicable','signature':fingerprint(snapshot),

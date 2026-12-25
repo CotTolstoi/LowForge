@@ -91,7 +91,8 @@ class ChatStream:
                 wire,cid=call.get('index'),call.get('id')
                 index=self.slots.get(wire,wire)
                 known=self.tools.get(index)
-                if type(index) is not int or known and cid and known['id'] and known['id']!=cid:
+                begins=cid and (call.get('function') or {}).get('name')  # some servers send a new id with every chunk
+                if type(index) is not int or known and begins and known['id'] and known['id']!=cid:
                     index=max((k for k in self.tools),default=-1)+1  # Some servers omit or repeat the index.
                     self.slots[wire]=index
                 target=self.tools.setdefault(index,{'id':'','type':'function','function':{'name':'','arguments':''}})

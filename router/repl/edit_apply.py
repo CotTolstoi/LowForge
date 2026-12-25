@@ -113,6 +113,9 @@ def reindent_like(old: str, matched: str, new: str) -> str:
     pairs = [(_indent(o), _indent(m)) for o, m in zip(old.splitlines(), matched.splitlines()) if o.strip()]
     if not pairs or all(o == m for o, m in pairs):
         return new
+    first = next((ln for ln in new.splitlines() if ln.strip()), "")
+    if pairs[0][0] != pairs[0][1] and _indent(first) == pairs[0][1]:
+        return new  # new already uses the file's own indentation
     rest = pairs[1:] or pairs
     o0, m0 = rest[0]
     if m0.endswith(o0) and all(m == m0[: len(m0) - len(o0)] + o for o, m in rest):

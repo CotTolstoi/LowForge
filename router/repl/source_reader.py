@@ -215,7 +215,7 @@ def read_files(
         try:
             if not path.is_file():
                 raise ValueError("Expected a regular file")
-            raw_text = path.read_text(encoding="utf-8")
+            raw_text = path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError, ValueError) as error:
             reason = str(error) if type(error) is ValueError else type(error).__name__
             if len(resolved) == 1:

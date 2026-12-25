@@ -1,6 +1,7 @@
 """Own the lifecycle of a network-isolated REPL container."""
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import tempfile
@@ -95,9 +96,10 @@ class ReplContainer:
 
     def _precompile(self) -> None:
         """Warm the pycache in the background; without it every new Python process compiles from source."""
-        subprocess.run(["docker", "exec", "--detach", "--env", "PYTHONDONTWRITEBYTECODE=", self.name,
-                        "timeout", "120", "nice", "python", "-W", "ignore", "-c", _WARM_PYCACHE],
-                       capture_output=True, timeout=10)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):  # only an optimisation
+            subprocess.run(["docker", "exec", "--detach", "--env", "PYTHONDONTWRITEBYTECODE=", self.name,
+                            "timeout", "120", "nice", "python", "-W", "ignore", "-c", _WARM_PYCACHE],
+                           capture_output=True, timeout=10)
 
     def _ready(self) -> None:
         deadline = time.monotonic() + 10

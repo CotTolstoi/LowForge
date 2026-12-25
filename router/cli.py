@@ -161,8 +161,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.json_out is not None:
         try:  # Find out before the run, not after the work is done and paid for.
             Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
+            existed = Path(args.json_out).exists()
             with Path(args.json_out).open("a", encoding="utf-8"):
                 pass
+            if not existed:  # an empty .json inside the project would fail the structure check
+                Path(args.json_out).unlink()
         except OSError as error:
             print(f"Cannot write --json-out: {error}", file=sys.stderr)
             return 2
@@ -172,7 +175,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     if threading.current_thread() is threading.main_thread():
         for name in ("SIGTERM", "SIGHUP"):  # e.g. `timeout`, a cancelled CI job, a closed terminal
-            if hasattr(signal, name):
+            if hasattr(signal, name) and signal.getsignal(getattr(signal, name)) is not signal.SIG_IGN:  # nohup
                 signal.signal(getattr(signal, name), interrupt)
     try:
         outcome = run_headless(run_cfg, engine_cls=Engine)

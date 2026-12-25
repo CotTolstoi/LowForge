@@ -1772,6 +1772,14 @@ class Engine:
                             run['execution_profile'] = {'mode': 'standard', 'reason': 'extra_reads_exceeded',
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', current_rev, reason='extra_reads_exceeded')
+                        if getattr(repl_session, 'profile', None) and repl_session.profile.mode == 'lite':
+                            from .repl.lite import scan_actions_unsafe
+                            unsafe_hits = scan_actions_unsafe([], workspace_root=workspace.work, changed_paths=workspace.changes())
+                            if unsafe_hits:
+                                repl_session.escalate(f'unsafe_patch:{unsafe_hits[0]}', current_rev, router.limit - router.calls)
+                                project.update(command_sandbox='docker', sandbox_image=repl_image, sandbox_network=False, repl_strict=True)
+                                run['execution_profile'] = {'mode': 'standard', 'reason': repl_session.profile.reason,
+                                                            'escalated_turn': repl_session.profile.escalated_turn}
                         repl_session.commit_batch(ordered_results)
                         maybe_compact_repl(current_rev)
                         batch_sig = fingerprint([
@@ -2405,6 +2413,9 @@ class Engine:
                 only_skipped = repl_session and getattr(repl_session.verification,'only_skipped_rev',None) == final_rev
                 if not workspace.changes() or only_skipped:
                     has_test_evidence=False  # Tests of an unchanged project, or skipped ones, confirm nothing.
+                full = getattr(repl_session.verification, 'digest', None) if repl_session else None
+                if final_digest is None and full is not None and full.workspace_rev == final_rev and (full.failed or full.errors):
+                    has_test_evidence=False  # The latest full suite run on this revision failed.
                 if own_check == 'failed' and self.final_verifier is None:
                     has_test_evidence=False  # The model's own check contradicts the change and was never resolved.
                 if repl_session:

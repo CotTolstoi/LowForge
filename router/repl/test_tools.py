@@ -456,7 +456,8 @@ class TestTools:
         if not pytest:
             # A script such as tests/runtests.py puts only its own folder on sys.path, unlike "python -m pytest".
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.workspace), env.get("PYTHONPATH", "")]))
-        elif (Path(self.workspace) / "src").is_dir():
+        elif (src := Path(self.workspace) / "src").is_dir() and not {p.stem for p in src.iterdir()} & sys.stdlib_module_names:
+            # src/logging.py and the like would replace the standard library and stop Python itself.
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(self.workspace) / "src"), env.get("PYTHONPATH", "")]))
         command = [sys.executable, *(["-m", "pytest"] if pytest else []), *args]
         process = subprocess.Popen(command,

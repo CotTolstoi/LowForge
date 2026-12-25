@@ -10,11 +10,19 @@ _PATTERNS=(
 )
 
 
+def _mask_value(match):
+    """Keep plain code such as `self._password = raw_password`: a variable name is not a credential."""
+    text=match.group(0)
+    if re.fullmatch(r'_[A-Za-z_]+ = [A-Za-z.]*[_.][A-Za-z_.]*',text):
+        return text
+    return match.group(1)+'[REDACTED]'
+
+
 def redact(value):
     """Mask common credential forms while preserving useful context around them."""
     text=str(value)
     text=_PATTERNS[0].sub('[REDACTED_AWS_KEY]',text)
     text=_PATTERNS[1].sub(r'\1[REDACTED]',text)
-    text=_PATTERNS[2].sub(r'\1[REDACTED]',text)
+    text=_PATTERNS[2].sub(_mask_value,text)
     text=_PATTERNS[3].sub('[REDACTED_API_KEY]',text)
     return _PATTERNS[4].sub('[REDACTED_PRIVATE_KEY]',text)

@@ -259,6 +259,8 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             preflight_hook=_preflight_hook,
             post_run_hook=_post_run_hook,
         )
+        if outcome['exit_code'] == 130:
+            raise KeyboardInterrupt  # Ctrl-C ends a whole series, not only the current task.
         run_record = outcome['run_record']
         project = outcome['project']
         status = outcome['status']

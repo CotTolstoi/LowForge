@@ -1048,19 +1048,29 @@ class RepoGraph:
         is_test: bool = False,
     ) -> Matches:
         by_file: list[list[dict[str, Any]]] = []
+        counts: list[int] = []
         for rel in targets:
             lines = self._lines.get(rel)
             if lines is None:
                 lines = self._source_text(rel).splitlines()
             found = []
+            total = 0
             for idx, line in enumerate(lines, 1):
-                if rx.search(line):
+                match = rx.search(line)
+                if match:
+                    total += 1
+                    if len(found) >= limit:
+                        continue
+                    if len(line) > 400:  # e.g. minified code: one line must not use up the whole answer
+                        at = max(0, match.start() - 100)
+                        line = f"[...]{line[at:at + 300]}[...]"
                     hit: dict[str, Any] = {"path": rel, "line": idx, "text": line}
                     if is_test:
                         hit["is_test"] = True
                     found.append(hit)
             if found:
                 by_file.append(found)
+                counts.append(total)
         # Share the limit between files, so that one noisy file cannot hide all the others.
         quota = [0] * len(by_file)
         room = max(0, limit)
@@ -1070,7 +1080,7 @@ class RepoGraph:
                     quota[index] += 1
                     room -= 1
         hits = Matches(hit for q, found in zip(quota, by_file) for hit in found[:q])
-        hits.omitted = {found[0]["path"]: len(found) - q for q, found in zip(quota, by_file) if len(found) > q}
+        hits.omitted = {found[0]["path"]: total - q for q, found, total in zip(quota, by_file, counts) if total > q}
         return hits
 
     def grep(

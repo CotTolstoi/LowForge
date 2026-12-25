@@ -210,6 +210,12 @@ def _terminate_windows_tree(root_pid):
     return terminated
 
 
+def src_importable(root):
+    """PYTHONPATH precedes the standard library, so src/logging.py and the like would stop Python itself."""
+    src=Path(root)/'src'
+    return src.is_dir() and not {path.stem for path in src.iterdir()}&sys.stdlib_module_names
+
+
 def sandbox_command(root, command, image, allow_network=False, extra_mounts=None, *, strict=False):
     """Run one configured check in a networkless, read-only Docker container."""
     workspace_source = str(Path(root).resolve())
@@ -252,7 +258,7 @@ def sandbox_command(root, command, image, allow_network=False, extra_mounts=None
             else:
                 command_args[index] = '/workspace/' + target.relative_to(root).as_posix()
     # A src/ layout is importable in py_repl, so it must be here too.
-    src_path=['--env','PYTHONPATH=/workspace/src'] if (Path(workspace_source)/'src').is_dir() else []
+    src_path=['--env','PYTHONPATH=/workspace/src'] if src_importable(workspace_source) else []
     args=['docker', 'run', '--rm']
     if not allow_network:args.append('--network=none')
     if strict:

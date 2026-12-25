@@ -108,8 +108,12 @@ def _discard_run_files(data_dir: Path, run_record: dict[str, Any]) -> str | None
         except OSError:
             return str(work)
         kept = str(target)
-    if staged:
-        shutil.rmtree(folder, ignore_errors=True)
+    if staged:  # the log names the backup of the overwritten originals, so it stays
+        for item in folder.iterdir() if folder.is_dir() else ():
+            if item.name != "backup":
+                shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
+        if not (folder / "backup").is_dir():
+            shutil.rmtree(folder, ignore_errors=True)
     shutil.rmtree(data_dir, ignore_errors=True)
     return kept
 
@@ -217,5 +221,7 @@ def run_headless(
         if engine:
             engine.close()
         store.close()
-        if config.cleanup_data_dir:
+        # A second signal, or a worker that never stopped: the state of the working copy is unknown, so keep it.
+        if config.cleanup_data_dir and (outcome or engine is None or engine.thread is None) and not (
+                engine and engine.thread and engine.thread.is_alive()):
             outcome["unpublished_work_dir"] = _discard_run_files(data_dir, outcome.get("run_record") or {})

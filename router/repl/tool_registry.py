@@ -455,7 +455,7 @@ def decode_tool_turn(assistant: dict[str, Any], parse_object: Callable[..., dict
                 recovered = _passive_recover_tool_call(content, parse_object)
                 if recovered is not None:
                     return recovered
-                if re.search(r"<tool_call>|<function=|\uff5cDSML\uff5c|\[TOOL_CALLS\]", content):
+                if re.search(r"(?m)^\s*(?:<tool_call>|<function=)|\uff5cDSML\uff5c|\[TOOL_CALLS\]", content):
                     raise ValueError("The tool call arrived as plain text; call the tool natively")
                 return {"summary":content.strip(), "actions":[], "finish":True, "_repl_plain":True}
             return {"_repl_empty":True}

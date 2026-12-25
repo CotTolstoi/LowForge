@@ -1050,6 +1050,9 @@ class Workspace:
         for name in names:
             source=safe(self.work,name)
             if source.is_file():
+                st=source.stat()
+                if (st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_ino)==self._work_stats.get(name):
+                    self._baseline_hashes[name]=_hash_file(source,st.st_size)  # still the original content
                 target=safe(folder,name)
                 target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(source,target)

@@ -249,6 +249,9 @@ def _call_name(node: ast.AST) -> str:
     return ".".join(reversed(parts))
 
 
+_BUILTIN_METHODS = {*dir(str), *dir(list), *dir(dict)}
+
+
 def _behavioral_contract_check(code: str) -> bool:
     """Require assertions over a project call; pytest and inspection alone do not qualify."""
     try:
@@ -270,6 +273,10 @@ def _behavioral_contract_check(code: str) -> bool:
            for call in ast.walk(assertion.test) if isinstance(call, ast.Call)):
         return True
 
+    direct = {child.id for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+              and isinstance(node.value, ast.Call) and is_project_call(node.value)
+              for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+              for child in ast.walk(target) if isinstance(child, ast.Name)}
     # Follow assignments, so `r = api.call(...); v = float(r.x[0]); assert v == 1` also counts.
     derived: set[str] = set()
     assignments = [(node.targets if isinstance(node, ast.Assign) else [node.target], node.value)
@@ -281,11 +288,13 @@ def _behavioral_contract_check(code: str) -> bool:
             names = {child.id for target in targets for child in ast.walk(target) if isinstance(child, ast.Name)}
             if names <= derived:
                 continue
-            if any((isinstance(child, ast.Call) and is_project_call(child))
+            # Text methods do not start a chain: slicing the source of a file is inspection, not behaviour.
+            if any((isinstance(child, ast.Call) and is_project_call(child)
+                    and _call_name(child.func).rsplit(".", 1)[-1] not in _BUILTIN_METHODS)
                    or (isinstance(child, ast.Name) and child.id in derived) for child in ast.walk(value)):
                 derived |= names
                 grew = True
-    return any(isinstance(node, ast.Name) and node.id in derived
+    return any(isinstance(node, ast.Name) and node.id in derived | direct
                for assertion in assertions for node in ast.walk(assertion.test))
 
 
