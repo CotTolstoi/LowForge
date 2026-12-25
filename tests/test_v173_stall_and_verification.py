@@ -178,7 +178,7 @@ def test_p1_parallel_repl_calls_completion_loop_and_pre_edit_stall_exit(
             "name": "p",
             "root": str(root),
             "goal": "Fix app.py",
-            "commands": "",
+            "commands": "{python} -m compileall -q .",
             "max_steps": 12,
             "max_calls": 12,
             "review": False,
@@ -212,7 +212,7 @@ def test_p1_parallel_repl_calls_completion_loop_and_pre_edit_stall_exit(
     loop_run, _ = run_scenario("loop", tmp_path / "loop_case")
     assert loop_run["status"] == "loop_detected"
     assert loop_run["termination_kind"] == "loop_detected"
-    assert loop_run["calls"] == 5
+    assert loop_run["calls"] == 6
 
     stall_run, stall_events = run_scenario("stall", tmp_path / "stall_case")
     assert stall_run["status"] == "blocked"
@@ -273,10 +273,18 @@ def test_p2_failed_selected_digest_protected_from_narrower_or_unrelated_overwrit
 
     responses = [fail_digest, pass_unrelated]
     idx = {"i": 0}
-    sess.container = SimpleNamespace(request=lambda op, **kw: {
-        "status": "ok", "stdout": "", "stderr": "", "error": None, "blobs_created": [],
-        "test_digests": [dict(responses[idx["i"]])] if not idx.update({"i": idx["i"] + 1}) else [],
-    })
+
+    def fake_req(op, **kw):
+        if "smoke_imports" in str(kw.get("code", "")):
+            return {"status": "ok", "stdout": "", "stderr": "", "error": None, "blobs_created": []}
+        row = dict(responses[idx["i"]])
+        idx["i"] += 1
+        return {
+            "status": "ok", "stdout": "", "stderr": "", "error": None, "blobs_created": [],
+            "test_digests": [row],
+        }
+
+    sess.container = SimpleNamespace(request=fake_req)
 
     sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run(targets=['tests/_core/test_plot.py', 'tests/test_relational.py']))"}}, "rev1")
     assert sess.verification.failed_selected_rev == "rev1"

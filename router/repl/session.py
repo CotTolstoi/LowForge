@@ -788,7 +788,7 @@ class Session:
                             digest,
                             targets=sel_targets,
                             k_expr=sel_k,
-                            behavioral_smoke_rev=self.behavioral_smoke_revision,
+                            behavioral_smoke_rev=getattr(self, "behavioral_smoke_revision", None),
                             synthetic_error=synthetic_no_targets,
                         )
                     elif not _is_empty_zero_test_overwrite(self.verification.digest, digest):
@@ -802,7 +802,7 @@ class Session:
                             digest,
                             targets=sel_targets,
                             k_expr=sel_k,
-                            behavioral_smoke_rev=self.behavioral_smoke_revision,
+                            behavioral_smoke_rev=getattr(self, "behavioral_smoke_revision", None),
                             synthetic_error=synthetic_no_targets,
                         )
                     elif not _is_empty_zero_test_overwrite(self.verification.selected_digest, digest):
@@ -861,7 +861,10 @@ class Session:
                     "\nSuggested targeted test files: " + ", ".join(candidates)
                 )
         if (digests or runner_passed) and answer["_repl_tool"] in ("py_repl", "py_poll"):
-            passing = self.verification.passing_digest(revision, behavioral_smoke_rev=self.behavioral_smoke_revision)
+            passing = self.verification.passing_digest(
+                revision,
+                behavioral_smoke_rev=getattr(self, "behavioral_smoke_revision", None),
+            )
             if passing is not None:
                 verified_revs = getattr(self, "_verified_hook_revisions", None)
                 if verified_revs is None:
@@ -954,7 +957,10 @@ class Session:
 
     def sync_completion(self, revision: str) -> CompletionLoop:
         digest = (
-            self.verification.passing_digest(revision, behavioral_smoke_rev=self.behavioral_smoke_revision)
+            self.verification.passing_digest(
+                revision,
+                behavioral_smoke_rev=getattr(self, "behavioral_smoke_revision", None),
+            )
             or self.verification.digest
             or self.verification.selected_digest
         )
@@ -1002,7 +1008,7 @@ class Session:
         return self.verification.finish_blocker(
             revision,
             self.workspace,
-            behavioral_smoke_rev=self.behavioral_smoke_revision,
+            behavioral_smoke_rev=getattr(self, "behavioral_smoke_revision", None),
         )
 
     def commit(self, result: str, *, repl: bool = False) -> None:

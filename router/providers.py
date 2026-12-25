@@ -743,11 +743,9 @@ class Router:
         return cost
 
     def _finalize_usage_and_cost(self, model, response, metric):
-        if not isinstance(response, dict):
+        if not isinstance(response, dict) or metric.get('usage_accounted'):
             return
         metric.update(response_fields(response))
-        if metric.get('usage_accounted'):
-            return
         usage = response.get('usage') or {}
         for field, name in (('prompt_tokens', 'input_tokens'), ('completion_tokens', 'output_tokens')):
             value = usage.get(field, 0)
