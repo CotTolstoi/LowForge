@@ -309,10 +309,26 @@ def validate_model(data):
         ('supports_prompt_cache_options', False),
         ('supports_cache_breakpoints', False),
         ('supports_parallel_tool_calls', True),
+        ('supports_stream_options', True),
+        ('supports_reasoning_effort', True),
+        ('send_parallel_tool_calls', True),
+        ('merge_extra_body', False),
     ):
         result[name] = data.get(name, default)
         if type(result[name]) is not bool:
             raise ValueError(name + ' must be a boolean')
+    default_is_deepseek = _is_deepseek(result)
+    for name, default in (
+        ('supports_prompt_cache_key', not default_is_deepseek),
+        ('supports_thinking_param', default_is_deepseek),
+    ):
+        result[name] = data.get(name, default)
+        if type(result[name]) is not bool:
+            raise ValueError(name + ' must be a boolean')
+    send_ollama_options = data.get('send_ollama_options')
+    if send_ollama_options is not None and type(send_ollama_options) is not bool:
+        raise ValueError('send_ollama_options must be a boolean or null')
+    result['send_ollama_options'] = send_ollama_options
     if result['api_protocol']=='responses' and (result['stream'] or result['response_protocol']=='native'):
         raise ValueError('Responses currently requires stream=false and a text or JSON response protocol')
     if type(result['structured_output']) is not bool:
@@ -339,6 +355,22 @@ def validate_model(data):
         raise ValueError('options must be a JSON object')
     if options is not None:
         result['options'] = copy.deepcopy(options)
+    pricing = data.get('pricing')
+    if pricing is not None:
+        if not isinstance(pricing, dict):
+            raise ValueError('pricing must be a JSON object')
+        validated_pricing = {}
+        for pkey in ('input_per_1m_usd', 'cached_input_per_1m_usd', 'output_per_1m_usd'):
+            if pkey in pricing:
+                pval = pricing[pkey]
+                if type(pval) is bool or not isinstance(pval, (int, float)) or pval < 0:
+                    raise ValueError(f'pricing.{pkey} must be a non-negative number')
+                validated_pricing[pkey] = float(pval)
+        if validated_pricing:
+            validated_pricing.setdefault('input_per_1m_usd', 0.0)
+            validated_pricing.setdefault('output_per_1m_usd', 0.0)
+            validated_pricing.setdefault('cached_input_per_1m_usd', validated_pricing['input_per_1m_usd'])
+            result['pricing'] = validated_pricing
     return result
 
 
@@ -789,17 +821,21 @@ class Router:
                 continue
             key = self.keys.get(model['id']) or os.environ.get(model['key_env'], '')
             output_cap=min(model['max_output'],MAX_CODING_OUTPUT_TOKENS) if role=='code' else model['max_output']
+            responses=model.get('api_protocol')=='responses'
             body = {'model': model['model'], 'messages': messages, 'max_tokens': output_cap, 'stream': model['stream']}
-            if model['stream']:body['stream_options']={'include_usage':True}
+            if model['stream'] and not responses and model.get('supports_stream_options', True):
+                body['stream_options']={'include_usage':True}
             effort = model['reasoning_effort']
-            if role == 'audit' and _is_deepseek(model):
+            if role == 'audit' and model.get('supports_thinking_param', _is_deepseek(model)):
                 override = os.environ.get('LOWFORGE_AUDIT_REASONING_EFFORT', '').strip().lower()
                 if override in ('low', 'medium', 'high', 'xhigh', 'max'):
                     effort = override
                 else:
                     effort = ''
-                    body['thinking'] = {'type': 'disabled'}
-            if effort:body['reasoning_effort']=effort
+                    if not responses:
+                        body['thinking'] = {'type': 'disabled'}
+            if effort and model.get('supports_reasoning_effort', True):
+                body['reasoning_effort']=effort
             if tool_history is not None:
                 from .schemas import PROFILES, resolve_capability_profile
                 if tool_history.capability_profile is None:
@@ -807,11 +843,11 @@ class Router:
                         model.get('capability_profile') or resolve_capability_profile(model['model']).name
                     )
                 locked_profile = PROFILES.get(tool_history.capability_profile) or PROFILES['fast_low_reasoning']
-                if not _is_deepseek(model):
+                if model.get('supports_prompt_cache_key', not _is_deepseek(model)):
                     body['prompt_cache_key'] = tool_history.cache_key
                 if model.get('supports_prompt_cache_options', False):
                     body['prompt_cache_options'] = {'mode': 'explicit', 'ttl': '30m'}
-                if model.get('supports_cache_breakpoints', False):
+                if not responses and model.get('supports_cache_breakpoints', False):
                     body['cache_breakpoints'] = tool_history.cache_breakpoints()
                 if not native_repl and model.get('supports_json_object',True):
                     body['response_format']={'type':'json_object'}
@@ -838,7 +874,8 @@ class Router:
                             and model.get('supports_parallel_tool_calls', True)
                             and locked_profile.parallel_tool_calls
                         )
-                    body['parallel_tool_calls']=tool_history.parallel_tool_calls
+                    if model.get('send_parallel_tool_calls', True):
+                        body['parallel_tool_calls']=tool_history.parallel_tool_calls
                 else:
                     body['tools']=[{'type':'function','function':{'name':'submit_actions',
                         'description':'Submit the next batch of project actions and verification flags to the host.',
@@ -852,14 +889,21 @@ class Router:
                 or ':11434' in model.get('base', '').lower()
                 or 'ollama' in model.get('model', '').lower()
             )
-            if is_ollama or isinstance(model.get('options'), dict):
+            send_ollama = model.get('send_ollama_options')
+            if not responses and (send_ollama is True or (send_ollama is None and (is_ollama or isinstance(model.get('options'), dict)))):
                 opts = dict(model.get('options') or {})
                 num_ctx = opts.get('num_ctx', 0)
                 if type(num_ctx) is not int or num_ctx < 32768:
                     opts['num_ctx'] = 32768
                 body['options'] = opts
-            if isinstance(model.get('extra_body'), dict) and model['extra_body']:
-                body['extra_body'] = copy.deepcopy(model['extra_body'])
+            if not responses and isinstance(model.get('extra_body'), dict) and model['extra_body']:
+                if model.get('merge_extra_body', False):
+                    protected = {'model', 'messages', 'tools', 'stream', 'max_tokens', 'max_completion_tokens'}
+                    for ek, ev in model['extra_body'].items():
+                        if ek not in protected:
+                            body[ek] = copy.deepcopy(ev)
+                else:
+                    body['extra_body'] = copy.deepcopy(model['extra_body'])
             self.calls += 1
             if self.json_diagnostics and self.calls == 1:
                 self._json_trace('system_prompt', call=self.calls, protocol=protocol,
