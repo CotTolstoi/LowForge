@@ -83,8 +83,8 @@ def read(ws: Workspace, **arguments) -> str:
 
 def test_cut_grep_results_and_impossible_ranges_are_announced(tmp_path) -> None:
     ws = make(tmp_path, {"many.py": "hit = 1\n" * 60, "few.py": "hit = 1\n" * 3})
-    assert "INCOMPLETE" in read(ws, paths=["many.py"], grep_pattern="hit")
-    assert "INCOMPLETE" not in read(ws, paths=["few.py"], grep_pattern="hit")
+    assert "10 more matches not shown" in read(ws, paths=["many.py"], grep_pattern="hit")
+    assert "not shown" not in read(ws, paths=["few.py"], grep_pattern="hit")
     assert "ignored" in read(ws, paths=["few.py"], grep_pattern="hit", start_line=1, end_line=2)
     assert "has 3 lines" in read(ws, paths=["few.py"], start_line=90, end_line=99)
     both = read(ws, paths=["few.py", "missing.py"])

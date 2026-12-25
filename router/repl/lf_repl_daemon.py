@@ -97,6 +97,19 @@ class Daemon:
         self.namespace = {"lf": self.sdk, "__name__": "__lf_repl__"}
         self.workspace_revision = revision
 
+    def _kill_strays(self) -> None:
+        """Kill what a dead worker left behind: pytest runs in its own session, so killpg does not reach it."""
+        assert self.fork_client is not None
+        keep = {1, os.getpid(), self.fork_client.proc.pid}
+        if not Path("/.dockerenv").exists():
+            return  # Only inside the sandbox container is every other process ours.
+        for name in os.listdir("/proc"):
+            if name.isdigit() and int(name) not in keep:
+                try:
+                    os.kill(int(name), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
     def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         op = request.get("op")
         if op == "ping":
@@ -172,7 +185,15 @@ class Daemon:
                     job_id=job.id,
                     error={"type": "ExecutionCancelled", "message": "Execution cancelled", "tb": ""},
                 )
-            return self.fork_client.request({**request, "job_id": job.id})
+            revision = str(request.get("workspace_rev", ""))
+            if self.workspace_revision not in (None, revision):
+                self._kill_strays()  # lf.test jobs of the previous revision
+            self.workspace_revision = revision
+            result = self.fork_client.request({**request, "job_id": job.id})
+            if result.get("status") == "timeout" or (result.get("error") or {}).get("type") in (
+                    "ChildCrashed", "ExecutionCancelled"):
+                self._kill_strays()
+            return result
         started = time.monotonic()
         stdout, stderr = io.StringIO(), io.StringIO()
         turn = str(request.get("req_id") or job.id)

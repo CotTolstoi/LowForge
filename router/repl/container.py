@@ -14,6 +14,25 @@ from .client import ReplClient
 DEFAULT_REPL_IMAGE = "lowforge-repl:1.6-wsl"
 
 
+# PYTHONPYCACHEPREFIX hides the bytecode shipped with the interpreter and site-packages, and workers do not
+# write any: link the shipped files into the prefix, then compile the workspace. Hash-checked files are
+# ignored as soon as their source changes, whatever its timestamp, so an edit can never load old code.
+_WARM_PYCACHE = """
+import compileall, os, py_compile, sys, sysconfig
+for root in {sysconfig.get_path(name) for name in ("stdlib", "purelib", "platlib")}:
+    for folder, _dirs, names in os.walk(root):
+        if os.path.basename(folder) == "__pycache__":
+            target = sys.pycache_prefix + os.path.dirname(folder)
+            os.makedirs(target, exist_ok=True)
+            for name in names:
+                try:
+                    os.symlink(os.path.join(folder, name), os.path.join(target, name))
+                except OSError:
+                    pass
+compileall.compile_dir("/workspace", quiet=2, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+"""
+
+
 class ReplContainer:
     def __init__(self, workspace: Path, skills: Path, session: Path, image: str = DEFAULT_REPL_IMAGE):
         self.workspace = workspace.resolve(strict=True)
@@ -69,9 +88,16 @@ class ReplContainer:
         self.started = True
         try:
             self._ready()
+            self._precompile()
         except BaseException:
             self.close()
             raise
+
+    def _precompile(self) -> None:
+        """Warm the pycache in the background; without it every new Python process compiles from source."""
+        subprocess.run(["docker", "exec", "--detach", "--env", "PYTHONDONTWRITEBYTECODE=", self.name,
+                        "timeout", "120", "nice", "python", "-W", "ignore", "-c", _WARM_PYCACHE],
+                       capture_output=True, timeout=10)
 
     def _ready(self) -> None:
         deadline = time.monotonic() + 10
@@ -88,11 +114,16 @@ class ReplContainer:
     def request(self, op: str, **kwargs: Any) -> dict[str, Any]:
         try:
             return self.client.request(op, **kwargs)
-        except OSError:
+        except OSError as error:
             inspect = subprocess.run(["docker", "inspect", "--format={{.State.Running}}", self.name],
                                      capture_output=True, text=True, timeout=10, check=True)
             if inspect.stdout.strip() != "false":
-                raise
+                # The sandbox is alive but busy: tell the model instead of losing the whole run.
+                return {"status": "timeout", "job_id": None, "stdout": "", "stderr": "",
+                        "error": {"type": "ReplBusy", "tb": "", "message":
+                                  f"The sandbox did not answer in time ({type(error).__name__}). Another job is "
+                                  "probably still running; poll or cancel it, then retry."},
+                        "blobs_created": [], "duration_ms": 0, "repl_restarted": False}
             subprocess.run(["docker", "start", self.name], capture_output=True, check=True, timeout=30)
             self._ready()
             return {"status": "error", "job_id": None, "stdout": "", "stderr": "",

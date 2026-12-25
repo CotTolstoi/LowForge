@@ -759,7 +759,11 @@ class Session:
             op = "exec"
         else:
             op = "cancel" if args.pop("cancel") else "poll"
+        if op == "exec" and re.search(r"\blf\.test\.run\b", code):
+            # lf.test.run() stops itself after 45 s with a log; the shorter default here would discard that log.
+            args["timeout_sec"] = max(int(args.get("timeout_sec") or 30), 60)
         result = self.container.request(op, workspace_rev=revision, **args)
+        reset_note = self._repl_reset_note(op, revision, result)
         if answer["_repl_tool"] == "py_repl" and _behavioral_contract_check(code):
             if result.get("status") == "ok":
                 self.behavioral_smoke_revision = revision
@@ -844,7 +848,7 @@ class Session:
                         )
                     elif not _is_empty_zero_test_overwrite(self.verification.selected_digest, digest):
                         self.verification.selected_digest = digest
-        redirect = ""
+        redirect = reset_note
         if answer["_repl_tool"] in ("py_repl", "py_poll"):
             ids = result.get("blobs_created", [])
             streams = {row["kind"]: row["char_len"] for row in self.blobs.list()
@@ -938,6 +942,20 @@ class Session:
                 compact_digests.append(item)
             text += "\n" + render_result({"test_digests": compact_digests})
         return text + redirect
+
+    def _repl_reset_note(self, op: str, revision: str, result: dict[str, Any]) -> str:
+        """Every new workspace revision, timeout or crash starts a fresh interpreter; say so when it matters."""
+        previous, self._repl_seen_revision = getattr(self, "_repl_seen_revision", None), revision
+        kind = (result.get("error") or {}).get("type")
+        if op != "exec":
+            return ""
+        if result.get("status") == "timeout" or kind in ("ChildCrashed", "ReplRestarted"):
+            return ("\n[HARNESS HOOK] The py_repl interpreter was reset: variables, imports and output printed "
+                    "before the interruption are gone (possible causes: time limit, 1 GB memory limit).")
+        if kind == "NameError" and previous not in (None, revision):
+            return ("\n[HARNESS HOOK] Your edit started a fresh py_repl interpreter; re-run the imports and "
+                    "definitions this check needs.")
+        return ""
 
     def after_patch(self, changed: list[str], revision: str,
                     batch_report: dict[str, Any] | None = None) -> None:

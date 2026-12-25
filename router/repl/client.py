@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from .wire import exchange
@@ -11,6 +11,7 @@ from .wire import exchange
 class ReplClient:
     def __init__(self, path: Path):
         self.path = path
+        self.check_stop: Callable[[], None] | None = None
 
     def request(self, op: str, *, workspace_rev: str = "", code: str = "",
                 timeout_sec: int = 30, background: bool = False, job_id: str = "",
@@ -24,4 +25,5 @@ class ReplClient:
                                     "workspace_rev": workspace_rev,
                                     "job_id": job_id, "wait_sec": wait_sec},
                         timeout=(timeout_sec if op == "exec" and not background
-                                 else wait_sec if op in {"poll", "cancel"} else 3) + 5)
+                                 else wait_sec if op in {"poll", "cancel"} else 3) + 5,
+                        check_stop=self.check_stop)

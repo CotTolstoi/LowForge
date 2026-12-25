@@ -18,7 +18,7 @@ CONTRACT_SMOKE_HOOK = (
     "user prompt against your diff, and run ONE concise py_repl behavioral check (<= 40-50 lines) "
     "using Python assert statements over project calls (plain print does not count) to verify public "
     "symbols, signatures, return shapes, error cases, and every new/changed requirement not covered "
-    "by existing tests. py_repl preserves state across turns, so if one assertion needs adjustment, "
+    "by existing tests. py_repl keeps its state until the next edit, so if one assertion needs adjustment, "
     "re-run only that targeted check instead of re-emitting the whole script. Patch any missing "
     "requirements and re-run lf.test.run(); otherwise finish."
 )
@@ -398,6 +398,7 @@ class VerificationState:
     narrowed_passing_rev: str | None = None
     narrowed_passing_digest: TestDigest | None = None
     _unrelated_selected_rejected_rev: str | None = None
+    only_skipped_rev: str | None = None
 
     def clear_revision_failures(self) -> None:
         self.failed_selected_rev = None
@@ -562,6 +563,7 @@ class VerificationState:
             skipped = int(match.group(1))
         elif match := re.search(r"(?m)^\s*(?:[#ℹi]\s+)?skipped\s+(\d+)\b", text):
             skipped = int(match.group(1))
+        self.only_skipped_rev = workspace_rev if passed <= 0 < skipped else None
         if passed <= 0:
             passed = max(1, int(self.collected or 1))
         digest = TestDigest(

@@ -10,15 +10,22 @@ from typing import Any
 from ..workspace import linked, safe
 
 READ_BUDGET = 32_000
-GREP_PATH_HITS = 50
-GREP_PROD_HITS = 30
-GREP_TEST_HITS = 20
 _SAFE_ARCHIVE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _DIR_LIST_SKIP = {
     ".git", ".hg", ".svn", ".venv", "venv", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", "node_modules",
 }
 _DIR_LIST_CAP = 80
+
+
+def _omitted_note(hits: Any, what: str, advice: str) -> str:
+    """Say what a capped search left out; silence would read as "there is nothing else"."""
+    omitted = getattr(hits, "omitted", None) or {}
+    if not omitted:
+        return ""
+    names = ", ".join(f"{name} (+{count})" for name, count in list(omitted.items())[:12])
+    more = f" and {len(omitted) - 12} more" if len(omitted) > 12 else ""
+    return f"[{sum(omitted.values())} more matches not shown, by {what}: {names}{more}. {advice}]\n"
 
 
 def _format_directory_listing(name: str, path: Path, root: Path) -> str:
@@ -138,7 +145,7 @@ def read_files(
             matches = graph.query_symbols(symbol_queries)
             sym_lines = ["--- symbol_queries ---\n"]
             if not matches:
-                sym_lines.append("(no symbol matches)\n")
+                sym_lines.append("(no top-level or class-level definitions outside test directories; try grep_pattern)\n")
             else:
                 for item in matches:
                     callers = ", ".join(item["callers"]) if item["callers"] else "none"
@@ -146,6 +153,7 @@ def read_files(
                         f"{item['path']}:{item['start_line']}-{item['end_line']} | "
                         f"{item['qualname']} | {item['signature']} | callers: [{callers}]\n"
                     )
+            sym_lines.append(_omitted_note(matches, "query", "Use Class.method or fewer queries."))
             sym_sec = "".join(sym_lines)
             available = READ_BUDGET - sum(map(len, sections)) - reserve
             if len(sym_sec) <= available:
@@ -155,22 +163,7 @@ def read_files(
 
         if grep_pattern:
             scope_paths = [name for name, _p, is_arc in resolved if not is_arc] or None
-            # One hit over each cap tells a complete result from a cut one.
-            hits = graph.grep(grep_pattern, paths=scope_paths, max_hits=GREP_PATH_HITS + 1 if scope_paths else 52,
-                              prod_limit=GREP_PROD_HITS + 1, test_limit=GREP_TEST_HITS + 1)
-            capped: list[str] = []
-            if scope_paths:
-                if len(hits) > GREP_PATH_HITS:
-                    hits = hits[:GREP_PATH_HITS]
-                    capped.append(f"first {GREP_PATH_HITS} matches")
-            else:
-                prod = [h for h in hits if not h.get("is_test")]
-                tests = [h for h in hits if h.get("is_test")]
-                if len(prod) > GREP_PROD_HITS:
-                    capped.append(f"first {GREP_PROD_HITS} production matches")
-                if len(tests) > GREP_TEST_HITS:
-                    capped.append(f"first {GREP_TEST_HITS} test matches")
-                hits = [*prod[:GREP_PROD_HITS], *tests[:GREP_TEST_HITS]]
+            hits = graph.grep(grep_pattern, paths=scope_paths)
             if scope_paths is None:
                 prod_hits = [h for h in hits if not h.get("is_test")]
                 test_hits = [h for h in hits if h.get("is_test")]
@@ -196,13 +189,7 @@ def read_files(
                         grep_lines.append(f"{hit['path']}:{hit['line']}|{hit['text']}\n")
             if start_line or end_line:
                 grep_lines.append("(start_line/end_line are ignored together with grep_pattern)\n")
-            if capped:
-                last = hits[-1]["path"] if scope_paths else ""
-                grep_lines.append(
-                    f"[INCOMPLETE: only the {' and '.join(capped)} are shown"
-                    + (f", search stopped in {last}" if last else "")
-                    + "; narrow grep_pattern or paths to see the rest]\n"
-                )
+            grep_lines.append(_omitted_note(hits, "file", "Narrow grep_pattern or paths to see them."))
             grep_sec = "".join(grep_lines)
             available = READ_BUDGET - sum(map(len, sections)) - reserve
             if len(grep_sec) <= available:

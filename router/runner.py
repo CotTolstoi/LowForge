@@ -164,12 +164,11 @@ def run_headless(
     if config.guardrails is not None:
         project_payload["guardrails"] = config.guardrails
 
-    project = validate_project(project_payload, data_dir)
-    for model in config.models:
-        store.put("model", model)
-    store.put("project", project)
-
     try:
+        project = validate_project(project_payload, data_dir)
+        for model in config.models:
+            store.put("model", model)
+        store.put("project", project)
         if preflight_hook is not None:
             preflight_hook(data_dir)
         engine = engine_cls(store) if final_verifier is None else engine_cls(store, final_verifier=final_verifier)
@@ -177,10 +176,15 @@ def run_headless(
             engine.run_window = (started, float(config.run_timeout))
         run_record = engine.start(project["id"])
         deadline = started + config.run_timeout if config.run_timeout is not None else None
-        if wait_for_engine(engine, deadline):
+        try:
+            timed_out, interrupted = wait_for_engine(engine, deadline), False
+        except KeyboardInterrupt:
+            engine.close()
+            timed_out, interrupted = False, True
+        if timed_out or interrupted:
             run_record = store.get("run", run_record["id"])
             # The worker may have published while the deadline passed.
-            status = "complete" if run_record.get("status") == "done" else "timeout"
+            status = "complete" if run_record.get("status") == "done" else "timeout" if timed_out else "stopped"
         else:
             run_record = store.get("run", run_record["id"])
             status = "complete" if run_record.get("status") == "done" else run_record.get("status", "failed")
@@ -199,7 +203,7 @@ def run_headless(
         outcome.update({
             "started_at": started_at,
             "status": status,
-            "exit_code": 0 if status == "complete" else 1,
+            "exit_code": 0 if status == "complete" else 130 if interrupted else 1,
             "elapsed": elapsed,
             "run_record": run_record,
             "project": project,

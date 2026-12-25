@@ -45,6 +45,10 @@ class AstTools:
                 and not any(part.startswith(".") or part == "__pycache__"
                             for part in item.relative_to(self.workspace).parts)]
 
+    def _mentions(self, path: str, name: str) -> bool:
+        """Cheap test that saves parsing (and caching) every file of a large repository."""
+        return name.encode() in self._path(path).read_bytes()
+
     def outline(self, path: str) -> list[dict[str, Any]]:
         return [{"name": node.name, "kind": type(node).__name__, "line": node.lineno,
                  "end_line": node.end_lineno} for node in ast.walk(self._tree(path))
@@ -54,6 +58,8 @@ class AstTools:
         matches: list[dict[str, Any]] = []
         for source in ([path] if path else self._paths()):
             try:
+                if path is None and not self._mentions(source, name):
+                    continue
                 matches.extend({**entry, "path": source} for entry in self.outline(source) if entry["name"] == name)
             except (SyntaxError, OSError):
                 if path:
@@ -68,6 +74,8 @@ class AstTools:
         result = []
         for path in self._paths(glob):
             try:
+                if not self._mentions(path, name):
+                    continue
                 tree = self._tree(path)
             except (SyntaxError, OSError):
                 continue

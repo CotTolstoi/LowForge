@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import signal
 import sys
+import threading
 from typing import Any
 
 from . import VERSION
@@ -152,8 +155,30 @@ def _cmd_run(args: argparse.Namespace) -> int:
         guardrails=guardrails,
         cleanup_data_dir=True,
     )
+    key_env = models[0].get("key_env")
+    if key_env and not os.environ.get(key_env):
+        print(f"Warning: the environment variable {key_env} (key_env of provider {provider_name!r}) is not set.", file=sys.stderr)
+    if args.json_out is not None:
+        try:  # Find out before the run, not after the work is done and paid for.
+            Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
+            with Path(args.json_out).open("a", encoding="utf-8"):
+                pass
+        except OSError as error:
+            print(f"Cannot write --json-out: {error}", file=sys.stderr)
+            return 2
+
+    def interrupt(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):  # e.g. `timeout`, a cancelled CI job, a closed terminal
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), interrupt)
     try:
         outcome = run_headless(run_cfg, engine_cls=Engine)
+    except KeyboardInterrupt:
+        print("LowForge run interrupted.", file=sys.stderr)
+        return 130
     except (OSError, ValueError) as error:
         print(f"LowForge run failed: {redact(error)}", file=sys.stderr)
         return 2
@@ -184,7 +209,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
     }
     if args.json_out is not None:
         out_path = Path(args.json_out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if result["unpublished_work_dir"]:
         print("The project was not changed. The unfinished changes are in " + result["unpublished_work_dir"], file=sys.stderr)

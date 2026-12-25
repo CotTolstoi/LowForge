@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +20,7 @@ from router.repl import lf_repl_daemon as daemon_mod
 from router.repl import session as session_mod
 from router.repl.pytest_digest import TestDigest
 from router.repl.test_tools import _parse_unittest_output
+from router.repl.verification_state import VerificationState
 from router.runner import HeadlessRunConfig, run_headless
 from router.verification import is_test
 from tests.test_router import model
@@ -94,6 +97,7 @@ def drive(tmp_path, monkeypatch):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         script, requests = iter(turns), []
+        sys.modules.pop("app", None)  # the in-process sandbox shares this interpreter's modules
 
         def transport(base, route, key, body, timeout):
             requests.append(json.dumps(body["messages"], ensure_ascii=False))
@@ -255,3 +259,42 @@ def test_narration_after_a_wrong_edit_does_not_end_the_run(drive) -> None:
                     submit(edit("return 3", "return 2")), SUITE, FINISH])
     assert result.run["status"] == "done", result.run.get("error")
     assert result.app == "def value():\n    return 2\n"
+
+
+def test_a_run_without_changes_is_never_verified(drive) -> None:
+    passing = {"tests/test_a.py": "def test_a():\n    assert True\n"}
+    result = drive([SUITE, py("import app\nassert app.value() == 1"), FINISH], passing)
+    assert result.run["status"] == "done" and result.run["changed"] == []
+    assert result.run["verification_status"] == "unverified"
+
+
+def test_skipped_tests_do_not_count_as_verification() -> None:
+    state = VerificationState(collected=2, detected_runner="node")
+    state.record_host_pass("rev", "ok 1 # SKIP\n# pass 0\n# skipped 2\n")
+    assert state.only_skipped_rev == "rev"
+
+
+def test_src_layout_is_importable_in_the_tests(drive) -> None:
+    files = {"src/pkg/__init__.py": "", "tests/test_a.py": "import pkg\nfrom app import value\ndef test_a():\n    assert value() == 2\n"}
+    result = drive([PATCH, py("print(lf.test.run(targets=['tests/test_a.py']))"), FINISH], files)
+    assert result.run["status"] == "done" and result.run["verification_status"] == "verified"
+
+
+def test_src_layout_is_importable_in_the_final_check(tmp_path) -> None:
+    (tmp_path / "src").mkdir()
+    command = checks.sandbox_command(tmp_path, ["{python}", "-m", "pytest"], {"backend": "docker", "image": "test-repl"})
+    assert "PYTHONPATH=/workspace/src" in command
+
+
+def test_interrupt_returns_a_stopped_result_and_keeps_the_changes(drive, monkeypatch) -> None:
+    from router import runner
+
+    def interrupted(engine, deadline, **kwargs):
+        while not engine.store.get("run", engine.active or "").get("changed") if engine.active else False:
+            time.sleep(0.02)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "wait_for_engine", interrupted)
+    result = drive([PATCH, *[py(f"print({i})") for i in range(25)]], cleanup_data_dir=True)
+    assert result.outcome["exit_code"] == 130 and result.outcome["status"] == "stopped"
+    assert result.app == APP

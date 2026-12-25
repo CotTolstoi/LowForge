@@ -456,6 +456,8 @@ class TestTools:
         if not pytest:
             # A script such as tests/runtests.py puts only its own folder on sys.path, unlike "python -m pytest".
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.workspace), env.get("PYTHONPATH", "")]))
+        elif (Path(self.workspace) / "src").is_dir():
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(self.workspace) / "src"), env.get("PYTHONPATH", "")]))
         command = [sys.executable, *(["-m", "pytest"] if pytest else []), *args]
         process = subprocess.Popen(command,
                                    cwd=self.workspace, env=env, start_new_session=os.name == "posix",
@@ -675,6 +677,8 @@ class TestTools:
                 obs_archive_dir=self.obs_archive_dir,
                 turn_id=turn,
             )
+            if status == 124:
+                digest.filtered_log = f"[test run stopped after its {timeout}s time limit]\n{digest.filtered_log}"
             return digest
 
         paths = []
@@ -741,6 +745,8 @@ class TestTools:
             obs_archive_dir=self.obs_archive_dir,
             turn_id=turn,
         )
+        if status == 124:
+            digest.filtered_log = f"[test run stopped after its {timeout}s time limit]\n{digest.filtered_log}"
         return digest
 
     def run(self, targets: list[str] | None = None, k: str | None = None,

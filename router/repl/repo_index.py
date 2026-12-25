@@ -475,6 +475,14 @@ class SymbolDef:
     signature: str
 
 
+class Matches(list):
+    """Search results plus a per-key count of the matches that were left out."""
+
+    def __init__(self, items: Any = ()) -> None:
+        super().__init__(items)
+        self.omitted: dict[str, int] = {}
+
+
 class RepoGraph:
     """Task-independent AST dependency graph with PageRank 4k outline and navigation."""
 
@@ -864,113 +872,110 @@ class RepoGraph:
         return "\n".join(chosen) + marker
 
     def query_symbols(self, queries: list[str], *, max_results: int = 20) -> list[dict[str, Any]]:
-        """Return matching symbol definitions with line ranges, signatures, and 1-hop callers."""
-        results: list[dict[str, Any]] = []
-        seen: set[tuple[str, str, int]] = set()
-        if self.lazy:
-            for query in queries:
-                q = str(query or "").strip()
-                if not q:
-                    continue
-                tail = q.rsplit(".", 1)[-1]
-                decl_rx = re.compile(
-                    r"(?m)^\s*(?:async\s+def|def|class)\s+\w*" + re.escape(tail),
-                    re.I,
-                )
-                matched_paths: list[str] = []
-                ordered = sorted(
-                    self._candidate_paths,
-                    key=lambda p: (0 if tail.lower() in p.lower() else 1, p.count("/"), p),
-                )
-                for rel in ordered:
-                    if rel in self._parsed_files:
-                        if any(tail.lower() in s.qualname.lower() for s in self._defs.get(rel, ())):
-                            matched_paths.append(rel)
-                    else:
-                        target = self.root / rel
-                        try:
-                            if target.is_file() and not target.is_symlink() and target.stat().st_size <= MAX_FILE:
-                                text = target.read_text(encoding="utf-8-sig")
-                                if decl_rx.search(text):
-                                    matched_paths.append(rel)
-                        except (OSError, UnicodeError):
-                            continue
-                    if len(matched_paths) >= 40:
-                        break
-                for rel in matched_paths:
-                    self.ensure_indexed(rel)
-                ql = q.lower()
-                exact: list[SymbolDef] = []
-                partial: list[SymbolDef] = []
-                for rel in matched_paths:
-                    for sym in self._defs.get(rel, ()):
-                        if sym.qualname == q or sym.name == q:
-                            exact.append(sym)
-                        elif ql in sym.qualname.lower() or ql in sym.name.lower():
-                            partial.append(sym)
-                for sym in [*exact, *partial]:
-                    key = (sym.path, sym.qualname, sym.start_line)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    callers = sorted(
-                        src
-                        for src, ref_map in self._refs.items()
-                        if src != sym.path and sym.name in ref_map
-                    )
-                    results.append({
-                        "query": q,
-                        "path": sym.path,
-                        "start_line": sym.start_line,
-                        "end_line": sym.end_line,
-                        "qualname": sym.qualname,
-                        "kind": sym.kind,
-                        "signature": sym.signature,
-                        "callers": callers[:8],
-                    })
-                    if len(results) >= max_results:
-                        return results
-            return results
-        all_defs = [
-            sym
-            for path in self.ranked_files()
-            for sym in self._defs.get(path, ())
-        ]
-        for query in queries:
-            q = str(query or "").strip()
+        """Return matching symbol definitions with line ranges, signatures, and 1-hop callers.
+
+        Exact matches of every query come before partial matches of any query; the returned list's
+        ``omitted`` attribute maps each query to the number of matches that did not fit.
+        """
+        wanted: list[tuple[str, list[SymbolDef], list[SymbolDef]]] = []
+        for query in dict.fromkeys(queries):
+            q = re.sub(r"^(?:async\s+def|def|class)\s+", "", str(query or "").strip()).split("(", 1)[0].strip()
             if not q:
                 continue
-            ql = q.lower()
+            if self.lazy:
+                self._index_candidates(q.rsplit(".", 1)[-1])
             exact: list[SymbolDef] = []
             partial: list[SymbolDef] = []
-            for sym in all_defs:
-                if sym.qualname == q or sym.name == q:
-                    exact.append(sym)
-                elif ql in sym.qualname.lower() or ql in sym.name.lower():
-                    partial.append(sym)
-            for sym in [*exact, *partial]:
-                key = (sym.path, sym.qualname, sym.start_line)
-                if key in seen:
-                    continue
-                seen.add(key)
-                callers = sorted(
-                    src
-                    for src, ref_map in self._refs.items()
-                    if src != sym.path and sym.name in ref_map
-                )
-                results.append({
-                    "query": q,
-                    "path": sym.path,
-                    "start_line": sym.start_line,
-                    "end_line": sym.end_line,
-                    "qualname": sym.qualname,
-                    "kind": sym.kind,
-                    "signature": sym.signature,
-                    "callers": callers[:8],
-                })
-                if len(results) >= max_results:
-                    return results
+            ql = q.lower()
+            for path in self.ranked_files():
+                for sym in self._defs.get(path, ()):
+                    if sym.qualname == q or sym.name == q:
+                        exact.append(sym)
+                    elif ql in sym.qualname.lower():
+                        partial.append(sym)
+            wanted.append((str(query), exact, partial))
+        chosen: list[tuple[str, SymbolDef]] = []
+        seen: set[tuple[str, str, int]] = set()
+        for column in (1, 2):
+            queues = [(row[0], iter(row[column])) for row in wanted]
+            while queues and len(chosen) < max_results:
+                alive = []
+                for query, pending in queues:
+                    sym = next((s for s in pending if (s.path, s.qualname, s.start_line) not in seen), None)
+                    if sym is None:
+                        continue
+                    alive.append((query, pending))
+                    if len(chosen) < max_results:
+                        seen.add((sym.path, sym.qualname, sym.start_line))
+                        chosen.append((query, sym))
+                queues = alive
+        order = {row[0]: index for index, row in enumerate(wanted)}
+        chosen.sort(key=lambda item: order[item[0]])
+        callers = self._callers({sym.name for _query, sym in chosen})
+        results = Matches({
+            "query": query,
+            "path": sym.path,
+            "start_line": sym.start_line,
+            "end_line": sym.end_line,
+            "qualname": sym.qualname,
+            "kind": sym.kind,
+            "signature": sym.signature,
+            "callers": [path for path in callers.get(sym.name, ()) if path != sym.path][:8],
+        } for query, sym in chosen)
+        for query, exact, partial in wanted:
+            hidden = sum((s.path, s.qualname, s.start_line) not in seen for s in [*exact, *partial])
+            if hidden:
+                results.omitted[query] = hidden
         return results
+
+    def _index_candidates(self, tail: str) -> None:
+        """Parse the lazy candidates that declare ``tail``: exact declarations first, then up to 40 partial ones."""
+        exact_rx = re.compile(r"(?m)^\s*(?:async\s+def|def|class)\s+" + re.escape(tail) + r"\b")
+        partial_rx = re.compile(r"(?m)^\s*(?:async\s+def|def|class)\s+\w*" + re.escape(tail), re.I)
+        partial: list[str] = []
+        for rel in sorted(self._candidate_paths,
+                          key=lambda p: (0 if tail.lower() in p.lower() else 1, p.count("/"), p)):
+            if rel in self._parsed_files:
+                continue
+            text = self._source_text(rel)
+            if exact_rx.search(text):
+                self.ensure_indexed(rel)
+            elif len(partial) < 40 and partial_rx.search(text):
+                partial.append(rel)
+        for rel in partial:
+            self.ensure_indexed(rel)
+
+    def _source_text(self, rel: str) -> str:
+        if rel in self._files:
+            return self._files[rel]
+        target = self.root / rel
+        try:
+            if target.is_symlink() or target.stat().st_size > MAX_FILE:
+                return ""
+            return target.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            return ""
+
+    def _callers(self, names: set[str]) -> dict[str, list[str]]:
+        """Files that mention each name; a lazy graph has parsed only a few files, so it scans their text."""
+        found: dict[str, list[str]] = {}
+        if not names:
+            return found
+        if not self.lazy:
+            for name in names:
+                found[name] = sorted(src for src, refs in self._refs.items() if name in refs)
+            return found
+        rx = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b")
+        for rel in self._candidate_paths:
+            text = self._source_text(rel)
+            if rel in self._refs:
+                present = names & self._refs[rel].keys()
+            else:
+                present = {name for name in names if name in text}
+                present = present and present & set(rx.findall(text))
+            for name in present:
+                found.setdefault(name, []).append(rel)
+        return found
 
     def _expand_grep_paths(self, paths: list[str]) -> list[str]:
         targets: list[str] = []
@@ -1028,10 +1033,6 @@ class RepoGraph:
                         continue
                     rel = fpath.relative_to(self.root).as_posix()
                     dir_files.append(rel)
-                    if len(dir_files) >= 600:
-                        break
-                if len(dir_files) >= 600:
-                    break
             for rel in sorted(dir_files):
                 if rel not in seen:
                     seen.add(rel)
@@ -1045,31 +1046,31 @@ class RepoGraph:
         limit: int,
         *,
         is_test: bool = False,
-    ) -> list[dict[str, Any]]:
-        hits: list[dict[str, Any]] = []
-        if limit <= 0:
-            return hits
+    ) -> Matches:
+        by_file: list[list[dict[str, Any]]] = []
         for rel in targets:
             lines = self._lines.get(rel)
             if lines is None:
-                target = self.root / rel
-                if target.is_file() and not target.is_symlink():
-                    try:
-                        if target.stat().st_size > MAX_FILE:
-                            continue
-                        lines = target.read_text(encoding="utf-8-sig").splitlines()
-                    except (OSError, UnicodeError):
-                        lines = []
-                else:
-                    lines = []
+                lines = self._source_text(rel).splitlines()
+            found = []
             for idx, line in enumerate(lines, 1):
                 if rx.search(line):
                     hit: dict[str, Any] = {"path": rel, "line": idx, "text": line}
                     if is_test:
                         hit["is_test"] = True
-                    hits.append(hit)
-                    if len(hits) >= limit:
-                        return hits
+                    found.append(hit)
+            if found:
+                by_file.append(found)
+        # Share the limit between files, so that one noisy file cannot hide all the others.
+        quota = [0] * len(by_file)
+        room = max(0, limit)
+        while room and any(q < len(f) for q, f in zip(quota, by_file)):
+            for index, found in enumerate(by_file):
+                if room and quota[index] < len(found):
+                    quota[index] += 1
+                    room -= 1
+        hits = Matches(hit for q, found in zip(quota, by_file) for hit in found[:q])
+        hits.omitted = {found[0]["path"]: len(found) - q for q, found in zip(quota, by_file) if len(found) > q}
         return hits
 
     def grep(
@@ -1108,7 +1109,9 @@ class RepoGraph:
         ]
         rem = min(test_limit, max_hits - len(prod_hits))
         test_hits = self._scan_grep_targets(rx, test_targets, rem, is_test=True)
-        return [*prod_hits, *test_hits]
+        hits = Matches([*prod_hits, *test_hits])
+        hits.omitted = {**prod_hits.omitted, **test_hits.omitted}
+        return hits
 
 
 def build_pagerank_repo_map(root: Path, target_tokens: int = 4000) -> str:

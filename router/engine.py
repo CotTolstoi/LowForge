@@ -150,7 +150,7 @@ Continue implementing and verifying until all requirements are complete.
 4. If host Auto Fast Gate already passed all tests on the current revision and every requirement in the prompt is covered, finish directly without re-running lf.test.run().
    Otherwise run print(lf.test.run()) after edits (on large or networkless repositories, run print(lf.test.run(targets=['path/to/relevant_test.py'], k='...')) instead of the full suite).
    If an existing test fails only due to a missing offline plugin/network or because it explicitly asserts the old buggy behavior the task requires changing, do NOT revert your correct production fix: run compatible tests via lf.test.run(targets=[...], k='not <conflicting_test>') and verify the new behavior with a concise py_repl assert (<= 40-50 lines; plain print does not qualify). Never use -k to hide real regressions in your change.
-   py_repl preserves state across turns, so re-run only a failing assertion rather than re-emitting the whole script. If the phase collected zero tests, follow Fast Gate and smoke checks.
+   py_repl keeps variables and imports only until the next edit or timeout (each edit starts a fresh interpreter). Between edits re-run only a failing assertion rather than re-emitting the whole script. If the phase collected zero tests, follow Fast Gate and smoke checks.
 '''
 
 
@@ -619,7 +619,8 @@ class Engine:
             else:
                 for command in [c for group in stages(project).values() for c in group]:
                     exe = sys.executable if command[0] == '{python}' else command[0]
-                    if not shutil.which(exe):
+                    in_image = os.environ.get('LOWFORGE_REPL_IMAGE') or project.get('command_sandbox') == 'docker'
+                    if not in_image and not shutil.which(exe):
                         raise ValueError('Не знайдено інструмент перевірки: ' + command[0])
             if previous and previous.get('project_config',{}).get('git_branch'):
                 if not Path(project['root']).is_dir():
@@ -679,7 +680,7 @@ class Engine:
     def close(self):
         self.stop()
         if self.thread:
-            self.thread.join(timeout=15)
+            self.thread.join(timeout=5)
             if self.thread.is_alive() and self.repl_session is not None:
                 # The worker is blocked in a sandbox call; removing the container releases it.
                 try:
@@ -881,6 +882,10 @@ class Engine:
                     session_kwargs['run_window'] = self.run_window
                 if 'patch_gate' in session_params:
                     session_kwargs['patch_gate'] = not resume
+                def check_repl_stop():
+                    if stop.is_set():
+                        raise Cancelled()
+
                 repl_session=Session(workspace.work,workspace.work.parent / 'repl',repl_image,
                                      catalog, project.get('mcp_servers',[]),
                                      language_servers,project['max_calls'],
@@ -888,6 +893,8 @@ class Engine:
                                      project.get('active_skills',[]),
                                      **session_kwargs)
                 self.repl_session=repl_session
+                if hasattr(getattr(repl_session, 'container', None), 'client'):
+                    repl_session.container.client.check_stop = check_repl_stop
                 repl_session.start()
                 run['execution_profile']={'mode':exec_profile.mode,'reason':exec_profile.reason}
                 if exec_profile.mode == 'standard':
@@ -2394,6 +2401,9 @@ class Engine:
                             save()
                     continue
                 has_test_evidence=has_current_test_evidence(verification,workspace) or final_digest is not None
+                only_skipped = repl_session and getattr(repl_session.verification,'only_skipped_rev',None) == final_rev
+                if not workspace.changes() or only_skipped:
+                    has_test_evidence=False  # Tests of an unchanged project, or skipped ones, confirm nothing.
                 if own_check == 'failed' and self.final_verifier is None:
                     has_test_evidence=False  # The model's own check contradicts the change and was never resolved.
                 if repl_session:

@@ -251,6 +251,8 @@ def sandbox_command(root, command, image, allow_network=False, extra_mounts=None
                 raise ValueError('Docker-перевірка не має доступу до зовнішнього шляху: ' + value)
             else:
                 command_args[index] = '/workspace/' + target.relative_to(root).as_posix()
+    # A src/ layout is importable in py_repl, so it must be here too.
+    src_path=['--env','PYTHONPATH=/workspace/src'] if (Path(workspace_source)/'src').is_dir() else []
     args=['docker', 'run', '--rm']
     if not allow_network:args.append('--network=none')
     if strict:
@@ -265,14 +267,14 @@ def sandbox_command(root, command, image, allow_network=False, extra_mounts=None
                      '--tmpfs','/tmp/lf_run:rw,nosuid,nodev,size=512m,mode=1777',
                      '--env','PYTHONDONTWRITEBYTECODE=1',
                      '--env','PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache',
-                     '--env','TMPDIR=/tmp/lf_run',
+                     '--env','TMPDIR=/tmp/lf_run',*src_path,
                      '--env','HOME=/tmp/lf_run','--mount',
                      f'type=bind,source={workspace_source},target=/workspace,readonly',
                      *mount_args,'--workdir','/workspace','--entrypoint',command_args[0],image,*command_args[1:]]
     return args+['--cap-drop=ALL',
             '--security-opt=no-new-privileges', '--pids-limit=256', '--memory=2g', '--cpus=2',
             '--env', 'CI=1', '--env', 'PYTHONDONTWRITEBYTECODE=1',
-            '--env', 'PYTHONPYCACHEPREFIX=/tmp/pycache', '--env', 'NO_COLOR=1',
+            '--env', 'PYTHONPYCACHEPREFIX=/tmp/pycache', '--env', 'NO_COLOR=1', *src_path,
             '--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,size=512m',
             '--mount', f'type=bind,source={workspace_source},target=/workspace',
             *mount_args, '--workdir', '/workspace', image, *command_args]
