@@ -450,6 +450,9 @@ class TestTools:
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
                "PYTHONPYCACHEPREFIX": str(self.run_dir / "pycache"),
                "TMPDIR": str(temp), "TEMP": str(temp), "TMP": str(temp)}
+        if not pytest:
+            # A script such as tests/runtests.py puts only its own folder on sys.path, unlike "python -m pytest".
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.workspace), env.get("PYTHONPATH", "")]))
         command = [sys.executable, *(["-m", "pytest"] if pytest else []), *args]
         process = subprocess.Popen(command,
                                    cwd=self.workspace, env=env, start_new_session=os.name == "posix",
