@@ -27,6 +27,7 @@ class ChatStream:
     def add(self, field, text):
         if not isinstance(text,str):self.fail('Invalid SSE text delta','invalid_stream')
         self.generated_bytes+=len(text.encode('utf-8'))
+        self.metric['generated_bytes']=self.generated_bytes
         if isinstance(field,str):
             self.metric['decoded_text_bytes']=self.metric.get('decoded_text_bytes',0)+len(text.encode('utf-8'))
         # Independent memory ceiling when upstream ignores its token budget.

@@ -1479,7 +1479,7 @@ class Engine:
                 save()
                 step_started = time.monotonic()
                 tokens_before = int(router.usage.get('input_tokens', 0)) + int(router.usage.get('output_tokens', 0))
-                guardrails.check_cost(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)))
+                guardrails.check_cost(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)) + getattr(router, 'unreported_cost_usd', 0.0))
                 try:
                     calls_before=router.calls
                     repl_options={'tool_history':repl_session.history} if repl_session else {}
@@ -1515,7 +1515,7 @@ class Engine:
                         deferred_steps+=1
                         continue
                     raise
-                guardrails.check_cost(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)))
+                guardrails.check_cost(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)) + getattr(router, 'unreported_cost_usd', 0.0))
                 step_tokens = (int(router.usage.get('input_tokens', 0)) + int(router.usage.get('output_tokens', 0))) - tokens_before
                 guardrails.check_step_tokens(step_tokens)
                 guardrails.check_step_timeout(time.monotonic() - step_started)

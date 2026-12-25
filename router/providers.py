@@ -671,6 +671,7 @@ class Router:
         self.calls = 0
         self.limit = 30
         self.cost_usd = 0.0
+        self.unreported_cost_usd = 0.0  # estimate for replies without usage; only the cost limit uses it
         self.usage = {'input_tokens': 0, 'output_tokens': 0}
         if any(m.get('pricing') for m in self.models):
             self.usage['cost_usd'] = 0.0
@@ -821,7 +822,10 @@ class Router:
         metric.update(response_fields(response))
         usage = response.get('usage') or {}
         if not usage:
+            from .guardrails import compute_request_cost_usd
             metric['usage_missing'] = True
+            self.unreported_cost_usd += compute_request_cost_usd(
+                metric.get('estimated_input_tokens') or 0, (metric.get('generated_bytes') or 0)//4, 0, model.get('pricing'))
         for field, name in (('prompt_tokens', 'input_tokens'), ('completion_tokens', 'output_tokens')):
             value = usage.get(field)
             if type(value) is int and value >= 0:

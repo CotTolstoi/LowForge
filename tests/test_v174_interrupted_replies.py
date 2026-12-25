@@ -125,6 +125,14 @@ def test_dropped_stream_is_retryable_and_marked_as_unpriced(reply) -> None:
     assert compute_run_kpis({"model_metrics": router.metrics})["requests_usage_missing"] == 1
 
 
+def test_cost_limit_counts_an_estimate_for_replies_without_usage() -> None:
+    _, router = fail((CLOSE + PART, RESET), pricing=PRICES)
+    assert router.cost_usd == 0  # the report stays exact
+    assert router.unreported_cost_usd > 0
+    _, router = fail((CLOSE + event({"content": "x"}, usage=USAGE), RESET), pricing=PRICES)
+    assert router.cost_usd > 0 and router.unreported_cost_usd == 0
+
+
 def test_usage_reported_before_the_drop_is_counted_once() -> None:
     error, router = fail(CLOSE + event({"content": "{"}, usage={"prompt_tokens": 100, "completion_tokens": 1})
                          + event({"content": "\""}, usage=USAGE))
