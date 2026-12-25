@@ -66,7 +66,8 @@ def test_json_out_probe_leaves_no_file_in_the_project(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "run_headless", fake)
     config = tmp_path / "c.toml"
-    config.write_text('[model]\nprovider = "x"\nname = "m"\n[providers.x]\nbase_url = "http://127.0.0.1:9/v1"\n')
+    config.write_text('[providers.mock]\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\n'
+                      'roles = ["code"]\nallow_insecure_http = true\n')
     handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM))}
     try:
         cli.main(["run", str(tmp_path), "--goal", "t", "--config", str(config), "--json-out", str(out)])
