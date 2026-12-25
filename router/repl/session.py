@@ -35,6 +35,7 @@ from .ingress import admit
 from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log
 from .repo_index import RepoGraph, build_repo_ast_index
 from .skills import SAFE_STEM, Skills
+from .source_text import read_source, split_lines
 from .test_tools import TestTools
 from .tool_registry import ToolHistory, render_result
 from ..redaction import redact
@@ -203,7 +204,7 @@ def _snapshot_python_sources(root: Path) -> dict[str, str]:
             try:
                 if path.stat().st_size > MAX_FILE:
                     continue
-                snapshot[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
+                snapshot[path.relative_to(root).as_posix()] = read_source(path)
             except (OSError, UnicodeError):
                 continue
     return dict(sorted(snapshot.items()))
@@ -328,7 +329,7 @@ class ServedFileRegistry:
         epoch: int,
         text: str,
     ) -> None:
-        total_lines = len(text.splitlines())
+        total_lines = len(split_lines(text))
         existing = self._entries.get(path)
         merged_ranges = list(line_ranges)
         if existing and existing.sha256 == sha256 and existing.compact_epoch == epoch:
@@ -357,7 +358,7 @@ class ServedFileRegistry:
     ) -> None:
         # Window registration replaces prior ranges when sha changed so partial diffs
         # or error windows never falsely claim the full file is in context.
-        total_lines = len(text.splitlines())
+        total_lines = len(split_lines(text))
         self._entries[path] = ServedEntry(
             sha256=sha256,
             workspace_rev=workspace_rev,

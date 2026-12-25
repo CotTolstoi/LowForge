@@ -8,11 +8,13 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .source_text import split_lines
+
 RUFF_BUG_RULES = "E9,F63,F7,F82,B006,B007,B015"
 
 
 def _numbered_context(text: str, center_line: int | None, radius: int = 5) -> str:
-    lines = text.splitlines()
+    lines = split_lines(text)
     if not lines:
         return ""
     anchor = max(1, min(len(lines), center_line or 1))
@@ -54,8 +56,9 @@ def ruff_check(root: Path, paths: list[str], timeout: float = 5.0) -> dict[str, 
         candidate = (resolved_root / rel).resolve()
         try:
             if candidate.is_relative_to(resolved_root) and candidate.is_file():
+                candidate.read_bytes().decode("utf-8")  # ruff reads nothing else, even with a coding comment
                 py_paths.append(rel)
-        except OSError:
+        except (OSError, UnicodeError):
             continue
 
     if not py_paths:

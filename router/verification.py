@@ -498,7 +498,9 @@ class Verification:
                     text=self.workspace.text(name)
                     if suffix=='.json':json.loads(text)
                     else:ast.parse(text,filename=name)
-                except (ValueError,SyntaxError,UnicodeError) as error:problems.append(name+': '+str(error))
+                except UnicodeError as error:
+                    if name in changed_set:problems.append(name+': '+str(error))  # else it was like that before the run
+                except (ValueError,SyntaxError) as error:problems.append(name+': '+str(error))
             if suffix in ('.js','.mjs','.cjs') and not (skip_untouched_js and name not in changed_set):scripts.append(['node','--check',name])
             if suffix=='.html':
                 parser=Assets();parser.feed(self.workspace.text(name))

@@ -12,6 +12,8 @@ import re
 import sys
 from typing import Any
 
+from .source_text import read_source, split_lines
+
 MAX_FILE = 512 * 1024
 MAX_REPO_INDEX_CHARS = 4000
 MAX_INDEXED_PY_FILES = 2500
@@ -535,12 +537,12 @@ class RepoGraph:
             if target.stat().st_size > MAX_FILE:
                 self._remove_file(rel)
                 return
-            text = target.read_text(encoding="utf-8-sig")
+            text = read_source(target)
         except (OSError, UnicodeError):
             self._remove_file(rel)
             return
         self._files[rel] = text
-        self._lines[rel] = text.splitlines()
+        self._lines[rel] = split_lines(text)
 
         try:
             tree = ast.parse(text, filename=rel)
@@ -952,7 +954,7 @@ class RepoGraph:
         try:
             if target.is_symlink() or target.stat().st_size > MAX_FILE:
                 return ""
-            return target.read_text(encoding="utf-8-sig")
+            return read_source(target)
         except (OSError, UnicodeError):
             return ""
 
@@ -1052,7 +1054,7 @@ class RepoGraph:
         for rel in targets:
             lines = self._lines.get(rel)
             if lines is None:
-                lines = self._source_text(rel).splitlines()
+                lines = split_lines(self._source_text(rel))
             found = []
             total = 0
             for idx, line in enumerate(lines, 1):
@@ -1204,7 +1206,7 @@ class ImportGraph:
 
         for rel, path in candidates:
             try:
-                tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=rel)
+                tree = ast.parse(read_source(path), filename=rel)
             except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
                 continue
             pkg_parts = list(Path(rel).parent.parts)

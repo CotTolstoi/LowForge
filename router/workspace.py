@@ -13,6 +13,8 @@ import stat
 import subprocess
 import time
 
+from .repl.source_text import declared_encoding, decode_source, read_source
+
 class EditMatchError(ValueError):
     """An exact edit has zero or multiple matches; the batch is unchanged."""
 
@@ -300,21 +302,31 @@ def files(root, *, skipped=None, strict_limits=False):
 
 
 def encode_like(path, text):
-    """Encode text for path, keeping the existing file's BOM and line endings."""
+    """Encode text for path, keeping the existing file's encoding, BOM and line endings."""
     try:
         raw = Path(path).read_bytes()
-        exact = raw.decode('utf-8-sig')
-    except (OSError, UnicodeError):
-        return text.encode('utf-8')
+    except OSError:
+        raw = b''
+    encoding = declared_encoding(text.encode('utf-8', 'replace'))
+    try:
+        if not raw.isascii():
+            raw.decode('utf-8')
+            encoding = 'utf-8'  # whatever the comment says, the file is UTF-8
+    except UnicodeError:
+        pass
+    try:
+        exact = decode_source(raw)
+    except UnicodeError:
+        return text.encode(encoding)
     bom = b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') and not text.startswith('\ufeff') else b''
     if '\r' not in exact:
-        return bom + text.encode('utf-8')
+        return bom + text.encode(encoding)
     parts = re.split(r'(\r\n|\r|\n)', exact)
     old, ends = parts[::2], parts[1::2]
     main = max(('\r\n', '\n', '\r'), key=ends.count)
     new = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
     if len(set(ends)) == 1:
-        return bom + main.join(new).encode('utf-8')
+        return bom + main.join(new).encode(encoding)
     # Mixed endings: every unchanged line keeps its own terminator.
     chosen = [main] * len(new)
     head = 0
@@ -330,7 +342,7 @@ def encode_like(path, text):
         for k in range(size):
             if a + k < len(ends):
                 chosen[b + k] = ends[a + k]
-    return bom + ''.join(line + (chosen[i] if i < len(new) - 1 else '') for i, line in enumerate(new)).encode('utf-8')
+    return bom + ''.join(line + (chosen[i] if i < len(new) - 1 else '') for i, line in enumerate(new)).encode(encoding)
 
 
 def _copy_windows_dacl(source, destination):
@@ -496,7 +508,7 @@ class Workspace:
             self._text_cache.pop(name);self._text_cache[name]=cached
             return cached[1]
         if cached:self._text_cache_bytes-=self._text_cache.pop(name)[2]
-        value=p.read_text(encoding='utf-8-sig')
+        value=read_source(p)
         if stat.st_size<=MAX_TEXT_CACHE:
             while self._text_cache_bytes+stat.st_size>MAX_TEXT_CACHE:
                 oldest=next(iter(self._text_cache));self._text_cache_bytes-=self._text_cache.pop(oldest)[2]
@@ -1199,7 +1211,7 @@ class Workspace:
             if path.suffix.lower() in ARTIFACT_SUFFIXES:
                 warnings.append(f'Можливий build-артефакт: {name}')
             if size>MAX_FILE:continue
-            try:lines=path.read_text(encoding='utf-8-sig').splitlines()
+            try:lines=read_source(path).splitlines()
             except (OSError,UnicodeError):continue
             for number,line in enumerate(lines,1):
                 folded=line.casefold()

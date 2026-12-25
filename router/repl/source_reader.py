@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..workspace import linked, safe
+from .source_text import read_source, split_lines
 
 READ_BUDGET = 32_000
 _SAFE_ARCHIVE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -99,8 +100,8 @@ def _is_virtual_obs_archive(name: str) -> bool:
 
 
 def _changed_line_ratio(old_text: str, new_text: str) -> float:
-    old_lines = old_text.splitlines()
-    new_lines = new_text.splitlines()
+    old_lines = split_lines(old_text)
+    new_lines = split_lines(new_text)
     total = max(1, len(old_lines), len(new_lines))
     matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
     unchanged = sum(size for _, _, size in matcher.get_matching_blocks())
@@ -215,16 +216,18 @@ def read_files(
         try:
             if not path.is_file():
                 raise ValueError("Expected a regular file")
-            raw_text = path.read_text(encoding="utf-8-sig")
+            raw_text = read_source(path)
         except (OSError, UnicodeError, ValueError) as error:
-            reason = str(error) if type(error) is ValueError else type(error).__name__
+            reason = (str(error) if type(error) is ValueError else
+                      "not UTF-8 text; use open(path, encoding=...) in py_repl" if isinstance(error, UnicodeError) else
+                      type(error).__name__)
             if len(resolved) == 1:
                 raise ValueError(f"Cannot read {name}: {reason}") from error
             # One bad path must not discard the other files of the same call.
             sections.append(f"--- {name} ---\n(cannot read: {reason})\n")
             continue
 
-        lines = raw_text.splitlines()
+        lines = split_lines(raw_text)
         sha256 = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
         sha8 = sha256[:8]
         start = start_line or 1
@@ -257,7 +260,7 @@ def read_files(
                 ):
                     diff_body = "\n".join(
                         difflib.unified_diff(
-                            entry.text.splitlines(),
+                            split_lines(entry.text),
                             lines,
                             fromfile=f"a/{name}@turn{entry.loaded_turn}",
                             tofile=f"b/{name}@rev:{sha8}",

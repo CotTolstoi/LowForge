@@ -6,6 +6,7 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Any
 
+from .repl.source_text import read_source
 from .schemas import flag_value
 from .workspace import Workspace, safe
 
@@ -64,12 +65,12 @@ def build_clean_diff(workspace: Workspace, max_chars: int = 14_000) -> str:
         new_text = ""
         if old_path is not None and old_path.is_file():
             try:
-                old_text = old_path.read_text(encoding="utf-8-sig")
+                old_text = read_source(old_path)
             except (OSError, UnicodeError):
                 continue
         if new_path.is_file():
             try:
-                new_text = new_path.read_text(encoding="utf-8-sig")
+                new_text = read_source(new_path)
             except (OSError, UnicodeError):
                 continue
         diff = list(

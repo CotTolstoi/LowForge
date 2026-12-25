@@ -83,3 +83,59 @@ def test_cut_grep_results_and_impossible_ranges_are_announced(tmp_path) -> None:
     assert "has 3 lines" in read(ws, paths=["few.py"], start_line=90, end_line=99)
     both = read(ws, paths=["few.py", "missing.py"])
     assert "hit = 1" in both and "cannot read" in both
+
+
+LATIN = "# -*- coding: latin-1 -*-\n# caf\xe9\ndef old():\n    return 1\n"
+
+
+def test_a_file_in_its_declared_encoding_keeps_it(tmp_path) -> None:
+    ws = make(tmp_path, {"old.py": LATIN.replace("\n", "\r\n").encode("latin-1")})
+    assert "2|# caf\xe9" in read(ws, paths=["old.py"])
+    assert RepoGraph(ws.work).query_symbols(["old"])
+    assert apply_batch(ws, [edit("return 1", "return '\xfc'", "old.py")]).committed == ["old.py"]
+    assert (ws.work / "old.py").read_bytes() == LATIN.replace("1\n", "'\xfc'\n").replace("\n", "\r\n").encode("latin-1")
+
+
+def test_new_text_follows_the_declared_encoding_of_an_ascii_file(tmp_path) -> None:
+    ws = make(tmp_path, {"app.py": "# coding: latin-1\nA = 1\n", "utf.py": "# coding: latin-1\nA = 1  # \xe9\n".encode()})
+    apply_batch(ws, [edit("A = 1", "A = '\xe9'"), edit("A = 1", "A = 2", "utf.py")])
+    namespace: dict = {}
+    exec(compile((ws.work / "app.py").read_bytes(), "app.py", "exec"), namespace)
+    assert namespace["A"] == "\xe9"
+    assert (ws.work / "utf.py").read_bytes() == "# coding: latin-1\nA = 2  # \xe9\n".encode()
+
+
+@pytest.mark.parametrize("content, new, hint", [
+    (LATIN.encode("latin-1"), "return '\u2019'", "use ASCII or an escape"),
+    (b"# caf\xe9\nreturn 1\n", "return 2", "It is unchanged"),
+])
+def test_an_edit_that_would_damage_the_encoding_is_refused(tmp_path, content, new, hint) -> None:
+    ws = make(tmp_path, {"old.py": content})
+    result = apply_batch(ws, [edit("return 1", new, "old.py")])
+    assert result.failed == ["old.py"] and hint in result.outcomes[0].suggestion
+    assert (ws.work / "old.py").read_bytes() == content
+
+
+def test_an_undecodable_file_fails_verification_only_if_the_run_changed_it(tmp_path) -> None:
+    import threading
+    from router.verification import Verification
+
+    ws = make(tmp_path, {"app.py": "A = 1\n", "data/bad.py": b"# caf\xe9\n"})
+    check = Verification(ws, {"commands": "true"}, threading.Event(), print)
+    assert check.static(final=True)[0]
+    (ws.work / "app.py").write_bytes(b"# caf\xe9\n")
+    assert "app.py" in check.static(final=True)[1]
+
+
+FEED = "def value():\n    return 1\n\n\f\ndef other():\n    return 'a\u2028b'\n"
+
+
+def test_form_feeds_do_not_shift_line_numbers_and_survive_edits(tmp_path) -> None:
+    ws = make(tmp_path, {"app.py": FEED})
+    assert "5|def other():" in read(ws, paths=["app.py"])
+    assert RepoGraph(ws.work).grep("def other")[0]["line"] == 5
+    lines = {"type": "edit_lines", "path": "app.py", "edits": [{"start_line": 6, "end_line": 6, "new_lines": "    return 'c\u2028d'\n"}]}
+    assert apply_batch(ws, [lines]).committed == ["app.py"]
+    assert (ws.work / "app.py").read_bytes() == FEED.replace("a\u2028b", "c\u2028d").encode()
+    # Old text that leaves the form feed out must not remove it from the file.
+    assert apply_batch(ws, [edit("  return 1\n\n\ndef other():\n", "  return 2\n\n\ndef other():\n")]).failed == ["app.py"]

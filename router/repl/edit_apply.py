@@ -13,6 +13,7 @@ from typing import Any, Callable
 from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, atomic, encode_like, safe, safe_spec_smoke
 from .host_checks import ruff_check, syntax_check
 from .source_reader import _line_hash
+from .source_text import read_source, split_lines
 
 BATCH_SOFT_LIMIT = 4
 
@@ -44,7 +45,7 @@ class SeekResult:
 
 
 def _normalize_unicode_line(line: str) -> str:
-    return line.translate(_UNICODE_TRANS).replace("\u2026", "...").strip()
+    return line.translate(_UNICODE_TRANS).replace("\u2026", "...").strip(" \t")
 
 
 def seek_sequence(source: str, pattern: str) -> SeekResult:
@@ -58,11 +59,11 @@ def seek_sequence(source: str, pattern: str) -> SeekResult:
             return SeekResult(status="ambiguous", level="exact", count=source.count(pattern))
         return SeekResult(status="matched", start=first, end=first + len(pattern), level="exact", count=1)
 
-    pat_lines = pattern.splitlines()
+    pat_lines = split_lines(pattern)
     if not pat_lines:
         return SeekResult(status="no_match")
 
-    src_lines_keep = source.splitlines(keepends=True)
+    src_lines_keep = split_lines(source, keepends=True)
     if len(src_lines_keep) < len(pat_lines):
         return SeekResult(status="no_match")
 
@@ -77,7 +78,7 @@ def seek_sequence(source: str, pattern: str) -> SeekResult:
     m = len(pat_lines)
     levels: list[tuple[str, Callable[[str], str]]] = [
         ("trailing_ws", lambda s: s.rstrip(" \t")),
-        ("trimmed", lambda s: s.strip()),
+        ("trimmed", lambda s: s.strip(" \t")),
         ("unicode", _normalize_unicode_line),
     ]
 
@@ -110,7 +111,7 @@ def _indent(line: str) -> str:
 
 def reindent_like(old: str, matched: str, new: str) -> str:
     """Carry the indentation shift between edit.old and the text it matched over to edit.new."""
-    pairs = [(_indent(o), _indent(m)) for o, m in zip(old.splitlines(), matched.splitlines()) if o.strip()]
+    pairs = [(_indent(o), _indent(m)) for o, m in zip(split_lines(old), split_lines(matched)) if o.strip()]
     if not pairs or all(o == m for o, m in pairs):
         return new
     first = next((ln for ln in new.splitlines() if ln.strip()), "")
@@ -124,7 +125,7 @@ def reindent_like(old: str, matched: str, new: str) -> str:
         add, cut = "", o0[: len(o0) - len(m0)]
     else:
         return new
-    lines = new.splitlines(keepends=True)
+    lines = split_lines(new, keepends=True)
     out = [add + ln.removeprefix(cut) if ln.strip() else ln for ln in lines]
     if out and lines[0].strip() and _indent(lines[0]) == pairs[0][0]:
         out[0] = pairs[0][1] + lines[0].lstrip(" \t")
@@ -187,7 +188,7 @@ def file_rev(text: str) -> str:
 
 
 def _fresh_window(text: str, center_line: int | None = None, window: int = 20, *, line_style: str = "plain") -> str:
-    lines = text.splitlines()
+    lines = split_lines(text)
     rev = file_rev(text)
     if not lines:
         return f"rev:{rev} (empty file)"
@@ -205,8 +206,8 @@ def _fresh_window(text: str, center_line: int | None = None, window: int = 20, *
 
 
 def _compact_diff(path: str, old: str, new: str) -> str:
-    old_lines = old.splitlines()
-    new_lines = new.splitlines()
+    old_lines = split_lines(old)
+    new_lines = split_lines(new)
     diff_lines = list(
         difflib.unified_diff(
             old_lines,
@@ -225,10 +226,10 @@ def _compact_diff(path: str, old: str, new: str) -> str:
 
 
 def _diff_line_ranges(old: str, new: str) -> list[tuple[int, int]]:
-    new_lines = new.splitlines()
+    new_lines = split_lines(new)
     if not new_lines:
         return []
-    matcher = difflib.SequenceMatcher(None, old.splitlines(), new_lines)
+    matcher = difflib.SequenceMatcher(None, split_lines(old), new_lines)
     ranges: list[tuple[int, int]] = []
     for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
@@ -331,7 +332,7 @@ def _fail_outcome(
         ).strip()
     window = _fresh_window(current_text, center_line=center_line, line_style=line_style) if current_text else ""
     if registry is not None and current_text:
-        lines = current_text.splitlines()
+        lines = split_lines(current_text)
         half = 10
         anchor = max(1, min(len(lines), center_line or 1))
         start = max(1, anchor - half)
@@ -440,7 +441,7 @@ def apply_batch(
         existed = target.is_file()
         if existed:
             try:
-                old_text = target.read_text(encoding="utf-8-sig")
+                old_text = read_source(target)
             except (OSError, UnicodeError) as err:
                 outcomes.append(
                     FileOutcome(
@@ -448,7 +449,11 @@ def apply_batch(
                         status="failed",
                         code="E_INVALID",
                         retryable=False,
-                        suggestion=f"Cannot read existing file: {err}",
+                        suggestion=(
+                            f"{path} is not UTF-8 and has no coding comment that names its encoding, so an edit would "
+                            "damage it. It is unchanged; make the change in another file."
+                            if isinstance(err, UnicodeError) else f"Cannot read existing file: {err}"
+                        ),
                     )
                 )
                 failed.append(path)
@@ -525,7 +530,7 @@ def apply_batch(
                             f"({len(existing_chunk.encode('utf-8'))})."
                         ),
                         current_text=old_text,
-                        center_line=len(old_text.splitlines()) or 1,
+                        center_line=len(split_lines(old_text)) or 1,
                         failure_counts=counts,
                         was_edit_op=False,
                         registry=registry,
@@ -645,7 +650,7 @@ def apply_batch(
                         epoch=epoch,
                     )
                     break
-                lines = working.splitlines()
+                lines = split_lines(working)
                 had_trailing_nl = working.endswith("\n")
                 parsed_hunks: list[dict[str, Any]] = []
                 hunk_error: tuple[str, str, int, str] | None = None
@@ -725,7 +730,7 @@ def apply_batch(
                     break
                 # Apply strictly bottom-up so earlier line indices never shift.
                 for hunk in sorted(parsed_hunks, key=lambda item: item["start_line"], reverse=True):
-                    replacement = hunk["new_lines"].splitlines() if hunk["new_lines"] != "" else []
+                    replacement = split_lines(hunk["new_lines"]) if hunk["new_lines"] != "" else []
                     lines[hunk["start_line"] - 1 : hunk["end_line"]] = replacement
                 working = "\n".join(lines) + ("\n" if had_trailing_nl and lines else "")
             elif kind == "delete":
@@ -819,6 +824,12 @@ def apply_batch(
         else:
             try:
                 atomic(target, encode_like(target, working))
+            except UnicodeEncodeError as err:
+                outcomes.append(FileOutcome(path=path, status="failed", code="E_INVALID", retryable=True,
+                                            suggestion=f"{path} declares {err.encoding}, which cannot store "
+                                            f"{err.object[err.start]!a}. Nothing was changed; use ASCII or an escape sequence."))
+                failed.append(path)
+                continue
             except (OSError, ValueError) as err:
                 # E.g. a directory at this path: siblings are already committed, so report, do not raise.
                 outcomes.append(FileOutcome(path=path, status="failed", code="E_INVALID", retryable=False,
@@ -831,7 +842,7 @@ def apply_batch(
             diff_text = _compact_diff(path, old_text, working)
             if registry is not None:
                 is_full_write = len(file_actions) == 1 and file_actions[0].get("type") == "write"
-                line_count = max(1, len(working.splitlines()))
+                line_count = max(1, len(split_lines(working)))
                 ranges = [(1, line_count)] if is_full_write else _diff_line_ranges(old_text, working)
                 registry.register_window(
                     path,
