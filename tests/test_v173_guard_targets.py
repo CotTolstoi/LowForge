@@ -50,3 +50,20 @@ def test_failure_without_explicit_targets_keeps_its_test_file():
     assert state.failed_selected_targets == {"tests/test_a.py"}
     state.record_digest(_passed(), targets=["tests/test_b.py"], k_expr="not test_old", behavioral_smoke_rev=REV)
     assert state.finish_blocker(REV, behavioral_smoke_rev=REV) is not None
+
+
+@pytest.mark.parametrize("rerun", ["pkg/tests/", "pkg/tests", "pkg"])
+def test_rerunning_the_directory_covers_the_failing_file_inside_it(rerun):
+    state = _state()
+    state.record_digest(_failed("pkg/tests/test_a.py:9"), targets=["pkg/tests/"])
+    assert "pkg/tests/test_a.py" in state.finish_blocker(REV)
+    assert state.record_digest(_passed(), targets=[rerun], k_expr="not test_old", behavioral_smoke_rev=REV)
+    assert state.finish_blocker(REV, behavioral_smoke_rev=REV) is None
+
+
+@pytest.mark.parametrize("rerun", ["pkg/tests/test_a.py", "pkg/tests_extra", "pkg/test"])
+def test_a_narrower_or_sibling_path_does_not_cover_the_directory(rerun):
+    state = _state()
+    state.record_digest(_failed("pkg/tests/test_a.py:9"), targets=["pkg/tests/"])
+    state.record_digest(_passed(), targets=[rerun], k_expr="not test_old", behavioral_smoke_rev=REV)
+    assert state.finish_blocker(REV, behavioral_smoke_rev=REV) is not None

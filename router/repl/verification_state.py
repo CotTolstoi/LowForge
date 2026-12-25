@@ -338,7 +338,7 @@ def _normalize_test_target(raw: str) -> str:
     text = str(raw or "").strip().replace("\\", "/").lstrip("./")
     if "::" in text:
         text = text.split("::", 1)[0]
-    return text
+    return text.rstrip("/")
 
 
 def _is_test_file(name: str) -> bool:
@@ -411,7 +411,9 @@ class VerificationState:
     def _targets_cover_failures(self, targets: list[str] | None) -> bool:
         norm_new = {_normalize_test_target(t) for t in (targets or []) if _normalize_test_target(t)}
         if self.failed_selected_targets:
-            return bool(norm_new) and self.failed_selected_targets.issubset(norm_new)
+            # Running a directory runs every test file below it.
+            return all(any(failed == new or failed.startswith(new + "/") for new in norm_new)
+                       for failed in self.failed_selected_targets)
         return not norm_new
 
     def _nodeids_cover_failures(self, digest: TestDigest) -> bool:
@@ -630,6 +632,11 @@ class VerificationState:
         return None
 
     def _failed_selected_blocker(self) -> str:
+        targets = sorted(self.failed_selected_targets)
+        together = f" Cover these in one run: targets={targets[:8]}." if 0 < len(targets) <= 8 else ""
+        return self._failed_selected_advice() + together
+
+    def _failed_selected_advice(self) -> str:
         if self.detected_runner in ("django_runtests", "unittest"):
             return (
                 "Targeted unittest run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
