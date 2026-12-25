@@ -165,6 +165,8 @@ class _PersistentHTTPPool:
             connection = None
             response = None
             for attempt in range(2):
+                if self._closed:
+                    raise Cancelled()  # Never resend a request that close() interrupted.
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError()
@@ -219,12 +221,24 @@ class _PersistentHTTPPool:
             self._lock.release()
 
     def close(self):
+        """Close promptly even while another thread is blocked reading a stalled response."""
         self._closed = True
-        with self._lock:
+        connection = self._connection
+        sock = connection.sock if connection is not None else None
+        if sock is not None and self._lock.locked():
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)  # Wakes the reader, which then releases the lock.
+            except OSError:
+                pass
+        if not self._lock.acquire(timeout=2):
+            return  # The daemon request thread closes its own connection when it ends.
+        try:
             if self._connection is not None:
                 self._connection.close()
                 self._connection = None
             self._origin = None
+        finally:
+            self._lock.release()
 
 
 def _retry_after_seconds(value):
