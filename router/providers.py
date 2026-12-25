@@ -420,9 +420,19 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
             if streaming and 'text/event-stream' not in (response.headers.get('Content-Type') or ''):
                 raise ProviderError('Provider did not return SSE for stream=true',False,kind='invalid_stream')
             chunks=[];size=0
+            drain_deadline=None
             while True:
-                if stop is not None and stop.is_set():raise Cancelled()
+                if stop is not None and stop.is_set():
+                    if response.status==200 and not streaming:
+                        if drain_deadline is None:
+                            drain_deadline=min(deadline,time.monotonic()+0.5)
+                        if time.monotonic()>=drain_deadline:
+                            raise Cancelled()
+                    else:
+                        raise Cancelled()
                 remaining=deadline-time.monotonic()
+                if drain_deadline is not None:
+                    remaining=min(remaining,drain_deadline-time.monotonic())
                 if remaining<=0:
                     raise ProviderError(f'API total timeout after {timeout}s',True,kind='timeout',
                         error_type='total_timeout',elapsed_seconds=time.monotonic()-started)
@@ -675,11 +685,20 @@ class Router:
         threading.Thread(target=send,daemon=True).start()
         deadline=time.monotonic()+model['timeout']+1
         while not done.wait(.1):
-            if self.stop.is_set():raise Cancelled()
+            if self.stop.is_set():
+                done.wait(0.5)
+                break
             if time.monotonic()>=deadline:
                 result['error']=ProviderError('Вичерпано час очікування API. Сервер ще може обчислювати відповідь.',False)
                 break
-        if self.stop.is_set():raise Cancelled()
+        if self.stop.is_set():
+            metric['wait_seconds']=round(time.monotonic()-started,4)
+            if done.is_set() and 'value' in result:
+                self._finalize_usage_and_cost(model,result['value'],metric)
+                metric['status']='ok'
+            else:
+                metric['status']='cancelled'
+            raise Cancelled()
         metric['wait_seconds']=round(time.monotonic()-started,4)
         if 'error' in result:raise result['error']
         return result['value']
@@ -722,6 +741,27 @@ class Router:
         if 'cost_usd' in self.usage or cost > 0.0:
             self.usage['cost_usd'] = self.cost_usd
         return cost
+
+    def _finalize_usage_and_cost(self, model, response, metric):
+        if not isinstance(response, dict):
+            return
+        metric.update(response_fields(response))
+        if metric.get('usage_accounted'):
+            return
+        usage = response.get('usage') or {}
+        for field, name in (('prompt_tokens', 'input_tokens'), ('completion_tokens', 'output_tokens')):
+            value = usage.get(field, 0)
+            if type(value) is int and value >= 0:
+                self.usage[name] += value
+                metric[name] = value
+        details = usage.get('prompt_tokens_details') or usage.get('input_tokens_details') or {}
+        cached = details.get('cached_tokens') if isinstance(details, dict) else None
+        if cached is None:
+            cached = usage.get('prompt_cache_hit_tokens')
+        if type(cached) is int and cached >= 0:
+            metric['cached_input_tokens'] = cached
+        self._account_cost(model, metric)
+        metric['usage_accounted'] = True
 
     def has_role(self, role):
         return any(role in m['roles'] for m in self.models)
@@ -1067,19 +1107,8 @@ class Router:
                     if tool_history is None:
                         response=self._continue_truncated(model,key,body,response,metric,role)
                     choice=response['choices'][0]
-                usage = response.get('usage') or {}
-                if not protocol_fallback_done and not metric.get('usage_accounted'):
-                    for field, name in (('prompt_tokens', 'input_tokens'), ('completion_tokens', 'output_tokens')):
-                        value = usage.get(field, 0)
-                        if type(value) is int and value >= 0:
-                            self.usage[name] += value
-                            metric[name]=value
-                    details=usage.get('prompt_tokens_details') or usage.get('input_tokens_details') or {}
-                    cached=details.get('cached_tokens') if isinstance(details,dict) else None
-                    if cached is None:
-                        cached=usage.get('prompt_cache_hit_tokens')
-                    if type(cached) is int and cached>=0:metric['cached_input_tokens']=cached
-                    self._account_cost(model, metric)
+                if not protocol_fallback_done:
+                    self._finalize_usage_and_cost(model, response, metric)
                 if not protocol_fallback_done:
                     text = None
                     parse_failure = None
