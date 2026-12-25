@@ -139,6 +139,7 @@ def otel_request_record(
         'lowforge.run_id': rid,
         'lowforge.call': int(request_metric.get('call') or 0),
         'lowforge.cached_tokens_ratio': cached_ratio,
+        'lowforge.cost_usd': round(float(request_metric.get('cost_usd') or 0.0), 8),
     }
 
 
@@ -187,6 +188,12 @@ def compute_run_kpis(run: dict[str, Any]) -> dict[str, Any]:
     else:
         audit_false_blocker_rate = 0.0
 
+    usage = run.get('usage') or {}
+    if isinstance(usage.get('cost_usd'), (int, float)) and not isinstance(usage.get('cost_usd'), bool):
+        total_cost_usd = round(float(usage['cost_usd']), 8)
+    else:
+        total_cost_usd = round(sum(float(r.get('cost_usd') or 0.0) for r in requests), 8)
+
     return {
         'status': str(run.get('status') or ''),
         'calls': calls,
@@ -195,6 +202,7 @@ def compute_run_kpis(run: dict[str, Any]) -> dict[str, Any]:
         'total_output_tokens': total_output,
         'total_cached_input_tokens': total_cached,
         'total_reasoning_tokens': total_reasoning,
+        'total_cost_usd': total_cost_usd,
         'cache_hit_ratio': cache_hit_ratio,
         'edit_apply_fail_rate': edit_apply_fail_rate,
         'termination_lag_steps': termination_lag_steps,

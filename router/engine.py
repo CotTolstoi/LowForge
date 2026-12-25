@@ -13,8 +13,10 @@ import subprocess
 import sys
 import threading
 import time
+from typing import Any
 
 from .checks import parse_commands, run_checks, excerpt, register_secret_env, failure_feedback
+from .guardrails import RunGuardrails, validate_guardrails
 from .providers import Cancelled, ProviderError, Router
 from .store import ident
 from .workspace import Workspace, EditMatchError, file_paths, files, linked, safe
@@ -497,6 +499,7 @@ def validate_project(data, data_folder):
     if normalized_stages and result.get('fast_path'):
         raise ValueError('Implementation stages cannot be combined with fast_path')
     result['benchmark_stages'] = normalized_stages
+    result['guardrails'] = validate_guardrails(data.get('guardrails'))
     return result
 
 
@@ -694,6 +697,7 @@ class Engine:
         try:
             router = self.router_factory(models, stop, log, keys=dict(self.keys))
             router.limit = project['max_calls']
+            guardrails = RunGuardrails.from_dict(project.get('guardrails'))
             if hasattr(router,'configure_adaptive'):
                 complex_goal=(project.get('verification_profile')=='client' or project.get('review') or
                               bool(project.get('e2e_commands')) or len(criteria(project))>=4)
@@ -702,8 +706,11 @@ class Engine:
             if resume:
                 router.calls = int(run.get('calls',0))
                 if isinstance(run.get('usage'),dict):
-                    router.usage.update({key:value for key,value in run['usage'].items()
-                                         if key in router.usage and type(value) is int and value>=0})
+                    for key, value in run['usage'].items():
+                        if key in ('input_tokens', 'output_tokens') and type(value) is int and value >= 0:
+                            router.usage[key] = value
+                        elif key == 'cost_usd' and isinstance(value, (int, float)) and type(value) is not bool and value >= 0:
+                            router.usage[key] = float(value)
                 if isinstance(run.get('model_metrics'),dict):
                     old=run['model_metrics']
                     if isinstance(old.get('requests'),list):
@@ -1330,6 +1337,9 @@ class Engine:
                     repl_session.enter_phase(phase,revision,router.limit-router.calls)
                 run['step'] = step
                 save()
+                step_started = time.monotonic()
+                tokens_before = int(router.usage.get('input_tokens', 0)) + int(router.usage.get('output_tokens', 0))
+                guardrails.check_cost(router.usage.get('cost_usd', 0.0))
                 try:
                     calls_before=router.calls
                     repl_options={'tool_history':repl_session.history} if repl_session else {}
@@ -1365,6 +1375,10 @@ class Engine:
                         deferred_steps+=1
                         continue
                     raise
+                guardrails.check_cost(router.usage.get('cost_usd', 0.0))
+                step_tokens = (int(router.usage.get('input_tokens', 0)) + int(router.usage.get('output_tokens', 0))) - tokens_before
+                guardrails.check_step_tokens(step_tokens)
+                guardrails.check_step_timeout(time.monotonic() - step_started)
                 if repl_session:
                     repl_session.turn(answer,router.calls-calls_before)
                     if answer.get('_repl_empty'):
@@ -1421,6 +1435,13 @@ class Engine:
                         elif (current_loop.evidence == prior_evidence and current_loop.observe(
                                 'tool',fingerprint({'tool':tool_name,'arguments':answer['_repl_args']}))=='loop_detected'):
                             stop_repl_loop('five consecutive repeated tool turns without a new workspace revision or test evidence')
+                        if not manual_check:
+                            guardrails.observe_tool_turn(
+                                fingerprint({'tool':tool_name,'arguments':answer['_repl_args']}),
+                                revision,
+                                current_loop.evidence,
+                            )
+                        guardrails.check_step_timeout(time.monotonic() - step_started)
                         if answer.get('_repl_recovery'):
                             feedback += '\n' + answer['_repl_recovery']
                         repl_completion_event('tool_executed',revision,tool=tool_name,manual_pytest=bool(manual_check))
@@ -1574,6 +1595,16 @@ class Engine:
                             repl_completion_event('profile_escalated', current_rev, reason='extra_reads_exceeded')
                         repl_session.commit_batch(ordered_results)
                         maybe_compact_repl(current_rev)
+                        batch_sig = fingerprint([
+                            {'tool': c.get('tool'), 'args': c.get('args'), 'payload': c.get('payload')}
+                            for c in answer['_repl_calls']
+                        ])
+                        guardrails.observe_tool_turn(
+                            batch_sig,
+                            current_rev,
+                            repl_session.sync_completion(current_rev).evidence,
+                        )
+                        guardrails.check_step_timeout(time.monotonic() - step_started)
                         feedback = '\n'.join(text for _, text in ordered_results)
                         run['feedback'] = feedback
                         save()

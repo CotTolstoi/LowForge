@@ -616,7 +616,7 @@ class Router:
         self.cooldowns = {}
         self.calls = 0
         self.limit = 30
-        self.usage = {'input_tokens': 0, 'output_tokens': 0}
+        self.usage = {'input_tokens': 0, 'output_tokens': 0, 'cost_usd': 0.0}
         self.metrics = {'roles': {}, 'models': {}, 'quality': {}, 'retries': 0, 'requests': [],
                        'routing': {'adaptive':False,'complexity':'standard','decisions':[]}}
         self.last_server_model=''
@@ -705,6 +705,19 @@ class Router:
             item['failures']+=0 if ok else 1
             item['seconds']=round(item['seconds']+elapsed,3)
 
+    def _account_cost(self, model, metric):
+        from .guardrails import compute_request_cost_usd
+
+        cost = compute_request_cost_usd(
+            metric.get('input_tokens') or 0,
+            metric.get('output_tokens') or 0,
+            metric.get('cached_input_tokens') or 0,
+            model.get('pricing'),
+        )
+        metric['cost_usd'] = cost
+        self.usage['cost_usd'] = round(float(self.usage.get('cost_usd', 0.0)) + cost, 8)
+        return cost
+
     def has_role(self, role):
         return any(role in m['roles'] for m in self.models)
 
@@ -729,6 +742,12 @@ class Router:
                 count=usage.get(field,0)
                 if type(count) is int and count>=0:
                     self.usage[name]+=count;metric[name]=count
+            details=usage.get('prompt_tokens_details') or usage.get('input_tokens_details') or {}
+            cached=details.get('cached_tokens') if isinstance(details,dict) else None
+            if cached is None:
+                cached=usage.get('prompt_cache_hit_tokens')
+            if type(cached) is int and cached>=0:metric['cached_input_tokens']=cached
+            self._account_cost(model, metric)
             original_metric['usage_accounted']=True
             metric['finish_reason']=choice.get('finish_reason')
             if choice.get('finish_reason') not in ('length','max_tokens'):
@@ -972,6 +991,12 @@ class Router:
                     count=usage_value.get(usage_field,0)
                     if type(count) is int and count>=0:
                         self.usage[usage_name]+=count;retry_metric[usage_name]=count
+                details=usage_value.get('prompt_tokens_details') or usage_value.get('input_tokens_details') or {}
+                cached=details.get('cached_tokens') if isinstance(details,dict) else None
+                if cached is None:
+                    cached=usage_value.get('prompt_cache_hit_tokens')
+                if type(cached) is int and cached>=0:retry_metric['cached_input_tokens']=cached
+                self._account_cost(model, retry_metric)
                 retry_metric['fallback_seconds']=round(time.monotonic()-fallback_started,4)
                 choice=value['choices'][0]
                 if choice.get('finish_reason') in ('length','max_tokens'):
@@ -1049,6 +1074,7 @@ class Router:
                     if cached is None:
                         cached=usage.get('prompt_cache_hit_tokens')
                     if type(cached) is int and cached>=0:metric['cached_input_tokens']=cached
+                    self._account_cost(model, metric)
                 if not protocol_fallback_done:
                     text = None
                     parse_failure = None
