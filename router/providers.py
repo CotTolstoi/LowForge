@@ -616,7 +616,10 @@ class Router:
         self.cooldowns = {}
         self.calls = 0
         self.limit = 30
-        self.usage = {'input_tokens': 0, 'output_tokens': 0, 'cost_usd': 0.0}
+        self.cost_usd = 0.0
+        self.usage = {'input_tokens': 0, 'output_tokens': 0}
+        if any(m.get('pricing') for m in self.models):
+            self.usage['cost_usd'] = 0.0
         self.metrics = {'roles': {}, 'models': {}, 'quality': {}, 'retries': 0, 'requests': [],
                        'routing': {'adaptive':False,'complexity':'standard','decisions':[]}}
         self.last_server_model=''
@@ -715,7 +718,9 @@ class Router:
             model.get('pricing'),
         )
         metric['cost_usd'] = cost
-        self.usage['cost_usd'] = round(float(self.usage.get('cost_usd', 0.0)) + cost, 8)
+        self.cost_usd = round(float(getattr(self, 'cost_usd', 0.0)) + cost, 8)
+        if 'cost_usd' in self.usage or cost > 0.0:
+            self.usage['cost_usd'] = self.cost_usd
         return cost
 
     def has_role(self, role):

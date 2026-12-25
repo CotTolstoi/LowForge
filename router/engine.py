@@ -668,7 +668,12 @@ class Engine:
             run['timings']={**run.get('timings',{}),'queue_seconds':round(max(0,time.time()-queued_at),3)}
         def sync_model_metrics():
             if router:
-                run.update(calls=router.calls, usage=router.usage, model_metrics=router.metrics)
+                run.update(
+                    calls=router.calls,
+                    usage=router.usage,
+                    cost_usd=float(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)) or 0.0),
+                    model_metrics=router.metrics,
+                )
 
         def save():
             run.update(updated=time.time())
@@ -705,12 +710,16 @@ class Engine:
                 router.configure_adaptive(project.get('adaptive_routing',False),complexity)
             if resume:
                 router.calls = int(run.get('calls',0))
+                resumed_cost = run.get('cost_usd')
+                if isinstance(resumed_cost, (int, float)) and type(resumed_cost) is not bool and resumed_cost >= 0:
+                    router.cost_usd = float(resumed_cost)
                 if isinstance(run.get('usage'),dict):
                     for key, value in run['usage'].items():
                         if key in ('input_tokens', 'output_tokens') and type(value) is int and value >= 0:
                             router.usage[key] = value
                         elif key == 'cost_usd' and isinstance(value, (int, float)) and type(value) is not bool and value >= 0:
                             router.usage[key] = float(value)
+                            router.cost_usd = float(value)
                 if isinstance(run.get('model_metrics'),dict):
                     old=run['model_metrics']
                     if isinstance(old.get('requests'),list):
@@ -1339,7 +1348,7 @@ class Engine:
                 save()
                 step_started = time.monotonic()
                 tokens_before = int(router.usage.get('input_tokens', 0)) + int(router.usage.get('output_tokens', 0))
-                guardrails.check_cost(router.usage.get('cost_usd', 0.0))
+                guardrails.check_cost(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)))
                 try:
                     calls_before=router.calls
                     repl_options={'tool_history':repl_session.history} if repl_session else {}
@@ -1375,7 +1384,7 @@ class Engine:
                         deferred_steps+=1
                         continue
                     raise
-                guardrails.check_cost(router.usage.get('cost_usd', 0.0))
+                guardrails.check_cost(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)))
                 step_tokens = (int(router.usage.get('input_tokens', 0)) + int(router.usage.get('output_tokens', 0))) - tokens_before
                 guardrails.check_step_tokens(step_tokens)
                 guardrails.check_step_timeout(time.monotonic() - step_started)

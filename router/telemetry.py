@@ -189,7 +189,9 @@ def compute_run_kpis(run: dict[str, Any]) -> dict[str, Any]:
         audit_false_blocker_rate = 0.0
 
     usage = run.get('usage') or {}
-    if isinstance(usage.get('cost_usd'), (int, float)) and not isinstance(usage.get('cost_usd'), bool):
+    if isinstance(run.get('cost_usd'), (int, float)) and not isinstance(run.get('cost_usd'), bool):
+        total_cost_usd = round(float(run['cost_usd']), 8)
+    elif isinstance(usage.get('cost_usd'), (int, float)) and not isinstance(usage.get('cost_usd'), bool):
         total_cost_usd = round(float(usage['cost_usd']), 8)
     else:
         total_cost_usd = round(sum(float(r.get('cost_usd') or 0.0) for r in requests), 8)

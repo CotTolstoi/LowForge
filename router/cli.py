@@ -174,7 +174,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "steps": run_record.get("step"),
         "duration_seconds": outcome["elapsed"],
         "usage": usage,
-        "cost_usd": float(usage.get("cost_usd") or 0.0),
+        "cost_usd": float(run_record.get("cost_usd") if run_record.get("cost_usd") is not None else (usage.get("cost_usd") or 0.0)),
         "kpis": run_record.get("kpis"),
         "changed": list(run_record.get("changed") or []),
         "error": redact(run_record.get("error") or "") or None,
