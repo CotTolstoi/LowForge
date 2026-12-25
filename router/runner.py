@@ -28,9 +28,7 @@ def wait_for_engine(
             sleep(0.2)
             continue
         if remaining <= 0:
-            engine.stop()
-            if engine.thread:
-                engine.thread.join(timeout=15)
+            engine.close()
             return True
         sleep(min(0.2, remaining))
     return False
@@ -97,6 +95,25 @@ class HeadlessRunConfig:
     otel_output: Path | None = None
 
 
+def _discard_run_files(data_dir: Path, run_record: dict[str, Any]) -> str | None:
+    """Delete the run's temporary files, but keep the working copy when it holds changes that were not published."""
+    staged = run_record.get("staged_run_dir")
+    folder = Path(staged) if staged else data_dir
+    work = Path(str(run_record.get("work_dir") or ""))
+    kept = None
+    if run_record.get("unpublished_changes") and run_record.get("work_dir") and work.is_dir():
+        target = folder.with_name(folder.name + "-unpublished")
+        try:
+            work.rename(target)
+        except OSError:
+            return str(work)
+        kept = str(target)
+    if staged:
+        shutil.rmtree(folder, ignore_errors=True)
+    shutil.rmtree(data_dir, ignore_errors=True)
+    return kept
+
+
 def run_headless(
     config: HeadlessRunConfig,
     *,
@@ -118,6 +135,7 @@ def run_headless(
 
     store = Store(data_dir)
     engine = None
+    outcome: dict[str, Any] = {}
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     started = time.monotonic()
 
@@ -160,8 +178,9 @@ def run_headless(
         run_record = engine.start(project["id"])
         deadline = started + config.run_timeout if config.run_timeout is not None else None
         if wait_for_engine(engine, deadline):
-            status = "timeout"
             run_record = store.get("run", run_record["id"])
+            # The worker may have published while the deadline passed.
+            status = "complete" if run_record.get("status") == "done" else "timeout"
         else:
             run_record = store.get("run", run_record["id"])
             status = "complete" if run_record.get("status") == "done" else run_record.get("status", "failed")
@@ -177,7 +196,7 @@ def run_headless(
         hook_data = None
         if post_run_hook is not None:
             hook_data = post_run_hook(data_dir, store, engine, run_record, project, status, elapsed)
-        return {
+        outcome.update({
             "started_at": started_at,
             "status": status,
             "exit_code": 0 if status == "complete" else 1,
@@ -188,10 +207,11 @@ def run_headless(
             "otel_telemetry_path": otel_path,
             "hook_data": hook_data,
             "data_dir": str(data_dir),
-        }
+        })
+        return outcome
     finally:
         if engine:
             engine.close()
         store.close()
         if config.cleanup_data_dir:
-            shutil.rmtree(data_dir, ignore_errors=True)
+            outcome["unpublished_work_dir"] = _discard_run_files(data_dir, outcome.get("run_record") or {})

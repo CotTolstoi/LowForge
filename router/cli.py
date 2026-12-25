@@ -137,8 +137,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"Provider error: {error}", file=sys.stderr)
         return 2
 
-    max_calls = args.max_calls if args.max_calls is not None else int(defaults.get("max_calls", 12))
-    max_steps = args.max_steps if args.max_steps is not None else int(defaults.get("max_steps", 5))
+    max_calls = args.max_calls if args.max_calls is not None else int(defaults["max_calls"])
+    max_steps = args.max_steps if args.max_steps is not None else int(defaults["max_steps"])
     run_cfg = HeadlessRunConfig(
         workspace=workspace,
         goal=goal,
@@ -177,13 +177,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "usage": usage,
         "cost_usd": float(run_record.get("cost_usd") if run_record.get("cost_usd") is not None else (usage.get("cost_usd") or 0.0)),
         "kpis": run_record.get("kpis"),
-        "changed": list(run_record.get("changed") or []),
+        "changed": list(run_record.get("changed") or []) if outcome["status"] == "complete" else [],
+        "unpublished_changes": list(run_record.get("unpublished_changes") or []),
+        "unpublished_work_dir": outcome.get("unpublished_work_dir"),
         "error": redact(run_record.get("error") or "") or None,
     }
     if args.json_out is not None:
         out_path = Path(args.json_out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if result["unpublished_work_dir"]:
+        print("The project was not changed. The unfinished changes are in " + result["unpublished_work_dir"], file=sys.stderr)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return int(result["exit_code"])
 

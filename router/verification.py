@@ -186,7 +186,8 @@ def fingerprint(snapshot):
 def is_test(name):
     parts=Path(name).parts
     base=Path(name).name.lower()
-    return any(p.lower() in ('test','tests','__tests__') for p in parts) or base.startswith('test_') or base.endswith('_test.py') or '.test.' in base or '.spec.' in base or base=='tests.js'
+    return any(p.lower() in ('test','tests','__tests__') for p in parts) or base.startswith('test_') or base.endswith('_test.py') or '.test.' in base or '.spec.' in base or base in ('tests.js','tests.py') or \
+        base.endswith(('_test.go','_spec.rb','_test.rb')) or bool(re.search(r'[a-z0-9_]Tests?\.(?:cs|java|kt)$',Path(name).name))
 
 
 def _workspace_snapshot(workspace):
@@ -673,7 +674,9 @@ class Verification:
             # Test commands with no test files are not evidence; skip them and use the
             # isolated host-generated cases below, while still running build/lint checks.
             for name in names:
-                remaining=[command for command in self.commands[name] if not is_test_runner(command)]
+                # Rust keeps unit tests inside source files, so `cargo test` may have tests that is_test() cannot see.
+                remaining=[command for command in self.commands[name]
+                           if not is_test_runner(command) or Path(str(command[0])).stem.casefold()=='cargo']
                 if remaining:
                     results.append(self.run(name,final,force,commands=remaining))
                 else:

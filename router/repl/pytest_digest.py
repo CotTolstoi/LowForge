@@ -36,6 +36,8 @@ class TestDigest:
     full_log_blob_id: str = ""
     passed_nodeids: list[str] = field(default_factory=list)
     filtered_log: str = ""
+    targets: list[str] | None = None  # selector of this run; None when the runtime image predates it
+    k_expr: str = ""
 
     def __repr__(self) -> str:
         groups = self.failure_groups
@@ -96,6 +98,8 @@ def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
             if match:
                 candidate = Path(match[1])
                 if not candidate.is_absolute() or candidate.is_relative_to(workspace):
+                    if candidate.is_absolute():
+                        candidate = candidate.relative_to(workspace)
                     location = f"{candidate}:{match[2] or match[3]}"
                     break
         exception = node.get("type", "")

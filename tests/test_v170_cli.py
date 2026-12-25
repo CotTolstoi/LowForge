@@ -185,4 +185,4 @@ def test_cli_run_complete_status_and_main_routing(
     assert payload["status"] == "complete"
     assert payload["verification_status"] == "verified"
     assert payload["calls"] == 2
-    assert payload["cost_usd"] == pytest.approx(0.00164, abs=1e-7)
+    assert payload["cost_usd"] == pytest.approx(0.0009, abs=1e-7)

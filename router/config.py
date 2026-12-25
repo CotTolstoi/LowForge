@@ -16,15 +16,15 @@ DEFAULT_DEFAULTS: dict[str, Any] = {
     "provider": "",
     "audit_provider": "",
     "resource_profile": "balanced",
-    "max_calls": 12,
-    "max_steps": 5,
+    "max_calls": 60,
+    "max_steps": 60,
     "timeout": 240,
     "allow_insecure_http": False,
 }
 
 DEFAULT_GUARDRAILS: dict[str, Any] = {
     "max_cost_usd": 0.50,
-    "max_step_seconds": 180.0,
+    "max_step_seconds": 600.0,
     "max_step_tokens": 0,
     "circuit_breaker_repeats": 3,
 }
@@ -275,7 +275,7 @@ def _normalize_provider(
     if "send_ollama_options" not in record:
         record["send_ollama_options"] = ":11434" in record["base"].lower()
 
-    max_in = record.get("max_input_tokens", 16000)
+    max_in = record.setdefault("max_input_tokens", 128000)
     if "context_chars" not in record and type(max_in) is int and max_in >= 256:
         record["context_chars"] = min(500000, max(48000, max_in * 3))
 
@@ -303,7 +303,7 @@ def load_config(
             "guardrails": dict(DEFAULT_GUARDRAILS),
             "providers": {},
         }
-    raw_text = resolved.read_text(encoding="utf-8")
+    raw_text = resolved.read_text(encoding="utf-8-sig")
     try:
         data = tomllib.loads(raw_text)
     except tomllib.TOMLDecodeError as error:
@@ -369,40 +369,41 @@ def default_config_toml() -> str:
 provider = "deepseek"
 audit_provider = ""
 resource_profile = "balanced"
-max_calls = 12
-max_steps = 5
+max_calls = 60
+max_steps = 60
 timeout = 240
 allow_insecure_http = false
 
 [guardrails]
 max_cost_usd = 0.50
-max_step_seconds = 180
+max_step_seconds = 600
 max_step_tokens = 0
 circuit_breaker_repeats = 3
 
 [providers.deepseek]
 base_url = "https://api.deepseek.com/v1"
-model = "deepseek-chat"
+model = "deepseek-flash"
 key_env = "DEEPSEEK_API_KEY"
 roles = ["plan", "code"]
 api_protocol = "chat_completions"
 stream = false
-reasoning_effort = ""
-max_input_tokens = 64000
-max_output_tokens = 8192
+reasoning_effort = "low"
+max_input_tokens = 128000
+max_output_tokens = 16384
 
 [providers.deepseek.compat]
 supports_stream_options = true
 supports_prompt_cache_key = false
 supports_thinking_param = true
-supports_reasoning_effort = false
+supports_reasoning_effort = true
 supports_parallel_tool_calls = true
 send_ollama_options = false
 
 [providers.deepseek.pricing]
-input_per_1m_usd = 0.27
-cached_input_per_1m_usd = 0.07
-output_per_1m_usd = 1.10
+# Off-peak rates; DeepSeek charges about twice as much at peak hours.
+input_per_1m_usd = 0.15
+cached_input_per_1m_usd = 0.003
+output_per_1m_usd = 0.60
 
 [providers.gemini]
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"

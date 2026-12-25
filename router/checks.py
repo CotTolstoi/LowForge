@@ -377,7 +377,9 @@ def run_checks(root, commands, timeout, stop, log, sandbox=None):
                 text=head.decode('utf-8',errors='replace')+'\n[Середину виводу скорочено]\n'+tail.decode('utf-8',errors='replace')
             else:
                 output.seek(0);text=output.read().decode('utf-8',errors='replace')
-        no_tests = bool(re.search(r'Ran 0 tests|no tests ran|No test is available|Total tests:\s*0|no test files|0 passing', text, re.I))
+        no_tests = bool(re.search(r'Ran 0 tests|no tests ran|No test is available|Total tests:\s*0|\b0 passing', text, re.I))
+        # `go test ./...` prints this line for every package without tests, next to the ones that passed.
+        no_tests |= 'no test files' in text and not re.search(r'(?m)^ok\s', text)
         # dotnet test may exit 0 without even discovering a test project.
         if 'dotnet' in Path(command[0]).stem.lower() and 'test' in command and not re.search(r'(?:Passed|Failed|Skipped|Total tests):\s*\d+|Test Run (?:Successful|Failed)', text, re.I):
             no_tests = True

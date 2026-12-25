@@ -257,7 +257,7 @@ def _network_error_kind(error):
     if isinstance(error,ConnectionResetError):return 'connection_reset'
     if isinstance(error,urllib.error.URLError):
         return _network_error_kind(error.reason) if isinstance(error.reason,BaseException) else 'connection'
-    if isinstance(error,OSError):return 'connection'
+    if isinstance(error,(OSError,http.client.HTTPException)):return 'connection'
     return type(error).__name__.lower()
 
 
@@ -480,6 +480,13 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
                 raise ProviderError(f'Відповідь API перевищує локальну межу {response_limit_bytes} байтів',
                     False,kind='response_too_large',error_type='response_limit',elapsed_seconds=elapsed)
             value=decoder.result() if decoder else json.loads(raw)
+            if not isinstance(value,dict):
+                raise ProviderError('API returned a JSON value that is not an object: '+str(value)[:300],True,kind='invalid_json')
+            failure=value.get('error')
+            if failure and route=='/chat/completions' and not value.get('choices'):
+                code=failure.get('code') if isinstance(failure,dict) else None
+                raise ProviderError('API returned an error with HTTP 200: '+str(failure)[:500],
+                                    not (type(code) is int and 400<=code<500 and code not in (408,429)),kind='http')
             measured['decoded_response_bytes']=len(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode())
             if not streaming:
                 choice=(value.get('choices') or [{}])[0]
@@ -498,7 +505,8 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
             return value
     except urllib.error.HTTPError as error:
         try:
-            detail = error.read(2000).decode('utf-8', errors='replace')
+            full = error.read(65536).decode('utf-8', errors='replace')
+            detail = full[:2000]
             delay = _retry_after_seconds(error.headers.get('Retry-After'))
         finally:
             error.close()
@@ -518,13 +526,18 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
         if image_error:measured.update(response_image_generation_detected='image_generation' in detail.lower(),
                                        response_image_content_detected=True)
         try:
-            error_body = json.loads(detail)
+            error_body = json.loads(full)
+            if isinstance(error_body,list) and len(error_body)==1:error_body=error_body[0]
             provider_error = error_body.get('error') if isinstance(error_body, dict) else None
         except (ValueError, RecursionError):
             provider_error = None
         quota_error = (error.code in (429,503) and isinstance(provider_error,dict) and
                        any(provider_error.get(field) in ('usage_limit_reached','model_cooldown')
                            for field in ('code','type')))
+        if error.code in (429,503) and isinstance(provider_error,dict):
+            for item in provider_error.get('details') or []:  # google.rpc.RetryInfo
+                hint=re.fullmatch(r'(\d+(?:\.\d+)?)s',str(item.get('retryDelay',''))) if isinstance(item,dict) else None
+                if hint:delay=max(delay,min(86400,math.ceil(float(hint[1]))));measured['retry_after_seconds']=delay
         if quota_error:
             for field in ('reset_seconds','resets_in_seconds','resets_at'):
                 value=provider_error.get(field)
@@ -543,7 +556,7 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
     except ProviderError as error:
         measured.update(error_kind=error.kind,error_type=error.error_type)
         raise
-    except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as error:
+    except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError, http.client.HTTPException) as error:
         cause=error.reason if isinstance(error,urllib.error.URLError) else error
         kind=_network_error_kind(cause)
         elapsed=time.monotonic()-started
@@ -566,6 +579,7 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
 
 
 def json_object(text,allow_action_array=False):
+    if isinstance(text,dict):return text  # Some servers send already decoded tool arguments.
     if not isinstance(text, str) or not text.strip():
         raise ValueError('Порожня відповідь моделі')
     text = re.sub(r'^\s*<think>.*?</think>\s*', '', text, flags=re.S).strip()
@@ -579,7 +593,8 @@ def json_object(text,allow_action_array=False):
             if key in result:raise ValueError('Повторний ключ JSON: '+key)
             result[key]=value
         return result
-    try:value=json.loads(text,object_pairs_hook=unique)
+    # strict=False accepts raw newlines and tabs inside strings, common in code sent by local models.
+    try:value=json.loads(text,object_pairs_hook=unique,strict=False)
     except json.JSONDecodeError:
         # Some local models prepend an explanation despite the protocol prompt.
         # Accept one intact object, never repair truncated JSON or choose between objects.
@@ -595,7 +610,7 @@ def json_object(text,allow_action_array=False):
             start=text.find('{')
             if start<0 or any(c in text[:start] for c in '}[]`'):raise ValueError('Відповідь не містить єдиного JSON-об’єкта')
             candidate=text[start:]
-        value=json.loads(candidate,object_pairs_hook=unique)
+        value=json.loads(candidate,object_pairs_hook=unique,strict=False)
     if isinstance(value,list):
         if len(value)==1 and isinstance(value[0],dict):value=value[0]
         elif allow_action_array and value and len(value)<=12 and all(isinstance(a,dict) and ('type' in a or 'action' in a) for a in value):
@@ -1196,7 +1211,7 @@ class Router:
                         'finish': answer.get('finish'), 'verify': answer.get('verify'), 'blocked': answer.get('blocked'),
                     }, key))
                 return answer, model['id']
-            except (ProviderError, ValueError, KeyError, TypeError, IndexError) as error:
+            except (ProviderError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
                 last_error=error
                 metric.update(status='error',parse_seconds=round(time.monotonic()-parse_started,4),
                               error_kind=getattr(error,'kind','json_format' if isinstance(error,ValueError) else 'response_format'))

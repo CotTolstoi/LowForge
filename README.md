@@ -43,7 +43,7 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
 | Option | Purpose |
 | :--- | :--- |
 | `--commands` | Test command. Default: `{python} -m pytest -q -p no:cacheprovider` |
-| `--max-calls`, `--max-steps` | Work limits. The defaults (`12` and `5`) suit small tasks; the benchmarks use `60` and `60` |
+| `--max-calls`, `--max-steps` | Work limits. The defaults are `60` and `60`, as in the benchmarks |
 | `--run-timeout` | Time limit for the whole run, in seconds. Not set by default |
 | `--max-cost-usd` | Spending limit for the run |
 | `--provider`, `--config` | Choose a provider or a config file |
@@ -80,28 +80,32 @@ schema_version = 1
 
 [defaults]
 provider = "deepseek"
-max_calls = 12
-max_steps = 5
+max_calls = 60
+max_steps = 60
 
 [guardrails]
 max_cost_usd = 0.50
-max_step_seconds = 180
+max_step_seconds = 600
 circuit_breaker_repeats = 3
 
 [providers.deepseek]
 base_url = "https://api.deepseek.com/v1"
-model = "deepseek-chat"
+model = "deepseek-flash"
 key_env = "DEEPSEEK_API_KEY"
 roles = ["plan", "code"]
+reasoning_effort = "low"
+max_input_tokens = 128000
+max_output_tokens = 16384
 
 [providers.deepseek.pricing]
-input_per_1m_usd = 0.27
-cached_input_per_1m_usd = 0.07
-output_per_1m_usd = 1.10
+input_per_1m_usd = 0.15          # off-peak; about 2x at peak hours
+cached_input_per_1m_usd = 0.003
+output_per_1m_usd = 0.60
 ```
 
 - **Keys stay in environment variables.** `key_env` holds the variable name; a plaintext `api_key` in the file is rejected.
 - **Set the prices to your provider's current rates.** Cost reports and `max_cost_usd` rely on them.
+- **Match `max_input_tokens` to your model's context.** Without it LowForge assumes `128000`. For a local server, use the context size it was started with, minus `max_output_tokens`.
 - **For servers that reject some request fields,** turn those fields off under `[providers.<name>.compat]`.
 
 To debug a run, set `LOWFORGE_JSON_DIAGNOSTICS=/path/to/trace.jsonl`. The trace contains model text and reasoning. Common credential formats are masked, but check the file before you share it.

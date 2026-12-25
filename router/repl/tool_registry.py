@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import uuid
 from pathlib import PurePosixPath
 from typing import Any, Callable, cast
@@ -186,7 +187,7 @@ def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 f"py_repl got unexpected argument(s): {', '.join(extra)}. Allowed: code, timeout_sec, background."
             )
-        result = {"timeout_sec": 30, "background": False, **args}
+        result = {"timeout_sec": 30, "background": False, **{k: v for k, v in args.items() if v is not None}}
         if not isinstance(result.get("code"), str) or len(result["code"]) > 100_000:
             raise ValueError("py_repl 'code' must be a string (<= 100000 chars).")
         if type(result["timeout_sec"]) is not int or not 1 <= result["timeout_sec"] <= 120:
@@ -202,7 +203,7 @@ def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 f"py_poll got unexpected argument(s): {', '.join(extra)}. Allowed: job_id, wait_sec, cancel."
             )
-        result = {"wait_sec": 15, "cancel": False, **args}
+        result = {"wait_sec": 15, "cancel": False, **{k: v for k, v in args.items() if v is not None}}
         if not isinstance(result.get("job_id"), str) or not re.fullmatch(r"[a-f0-9]{32}", result["job_id"]):
             raise ValueError("py_poll 'job_id' must be a 32-character lowercase hex string.")
         if type(result["wait_sec"]) is not int or not 0 <= result["wait_sec"] <= 60:
@@ -393,6 +394,10 @@ def _passive_recover_tool_call(
         if not stripped:
             return None
 
+    # Some local servers leave the Hermes markup in the text instead of parsing it.
+    blocks = re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", stripped, re.S)
+    if len(blocks) == 1:
+        stripped = blocks[0]
     candidate_text = stripped
     if candidate_text.startswith("[") and candidate_text.endswith("]"):
         try:
@@ -450,12 +455,18 @@ def decode_tool_turn(assistant: dict[str, Any], parse_object: Callable[..., dict
                 recovered = _passive_recover_tool_call(content, parse_object)
                 if recovered is not None:
                     return recovered
+                if re.search(r"<tool_call>|<function=|\uff5cDSML\uff5c|\[TOOL_CALLS\]", content):
+                    raise ValueError("The tool call arrived as plain text; call the tool natively")
                 return {"summary":content.strip(), "actions":[], "finish":True, "_repl_plain":True}
             return {"_repl_empty":True}
         if len(calls) > 1:
             decoded_calls: list[dict[str, Any]] = []
-            for call in calls:
+            seen_ids: set[str] = set()
+            for position, call in enumerate(calls):
                 cid = call.get("id")
+                if isinstance(cid, str) and cid in seen_ids:
+                    cid = call["id"] = f"{cid}_{position}"  # results are matched to calls by id
+                seen_ids.add(cid)
                 if not isinstance(cid, str) or not cid:
                     raise ValueError("Every parallel tool call must have a non-empty id")
                 fn = call.get("function")

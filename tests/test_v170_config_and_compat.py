@@ -37,9 +37,9 @@ def test_default_config_toml_parses_and_uses_safe_defaults(tmp_path: Path) -> No
     assert strata["send_ollama_options"] is False
 
     deepseek = provider_to_model("deepseek", loaded)
-    assert deepseek["pricing"]["input_per_1m_usd"] == pytest.approx(0.27)
-    assert deepseek["pricing"]["cached_input_per_1m_usd"] == pytest.approx(0.07)
-    assert deepseek["pricing"]["output_per_1m_usd"] == pytest.approx(1.10)
+    assert deepseek["pricing"]["input_per_1m_usd"] == pytest.approx(0.15)
+    assert deepseek["pricing"]["cached_input_per_1m_usd"] == pytest.approx(0.003)
+    assert deepseek["pricing"]["output_per_1m_usd"] == pytest.approx(0.60)
 
 
 def test_config_discovery_priority(tmp_path: Path) -> None:

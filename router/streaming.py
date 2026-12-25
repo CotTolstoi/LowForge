@@ -9,7 +9,7 @@ class ChatStream:
         self.metric=metric;self.started=started;self.max_tokens=max_tokens
         self.on_event=on_event;self.stop=stop
         self.pending=b'';self.data=[];self.done=False;self.finished=False
-        self.message={'role':'assistant','content':''};self.tools={};self.usage={}
+        self.message={'role':'assistant','content':''};self.tools={};self.slots={};self.usage={}
         self.model='';self.finish=None;self.generated_bytes=0;self.tails={}
 
     def fail(self, message, kind):
@@ -88,12 +88,17 @@ class ChatStream:
                             offsets.append(len(self.message['content']))
                         self.metric['sse_content_chars'] = len(self.message['content'])
             for call in delta.get('tool_calls') or []:
-                index=call.get('index',0)
+                wire,cid=call.get('index'),call.get('id')
+                index=self.slots.get(wire,wire)
+                known=self.tools.get(index)
+                if type(index) is not int or known and cid and known['id'] and known['id']!=cid:
+                    index=max((k for k in self.tools),default=-1)+1  # Some servers omit or repeat the index.
+                    self.slots[wire]=index
                 target=self.tools.setdefault(index,{'id':'','type':'function','function':{'name':'','arguments':''}})
                 if call.get('id'):target['id']=call['id']
                 for field in ('name','arguments'):
                     value=(call.get('function') or {}).get(field,'')
-                    if value:
+                    if value and not (field=='name' and target['function']['name']==value):
                         self.add(('tool',index,field),value);target['function'][field]+=value
             if choice.get('finish_reason') is not None:
                 self.finish=choice['finish_reason'];self.finished=True

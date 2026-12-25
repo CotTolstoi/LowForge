@@ -13,6 +13,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, Lock
+from typing import Any
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError
 
@@ -241,6 +242,8 @@ def _parse_unittest_output(
                 if m_loc:
                     cand = Path(m_loc.group(1))
                     if not cand.is_absolute() or cand.is_relative_to(workspace):
+                        if cand.is_absolute():
+                            cand = cand.relative_to(workspace)
                         location = f"{cand}:{m_loc.group(2) or m_loc.group(3)}"
                         break
             exc_type = "AssertionError" if kind == "FAIL" else "Error"
@@ -612,9 +615,14 @@ class TestTools:
         logging.getLogger(__name__).warning(self.last_collection_warning)
         return 0
 
-    def _run(self, targets: list[str] | None, k: str | None, maxfail: int, timeout: int,
-             revision: str, turn: str, cancelled: Event | None = None,
-             *, scope: str = "all", modified: list[str] | None = None) -> TestDigest:
+    def _run(self, targets: list[str] | None, k: str | None, *args: Any, **kwargs: Any) -> TestDigest:
+        digest = self._run_tests(targets, k, *args, **kwargs)
+        digest.targets, digest.k_expr = [str(t) for t in targets or []], k or ""
+        return digest
+
+    def _run_tests(self, targets: list[str] | None, k: str | None, maxfail: int, timeout: int,
+                   revision: str, turn: str, cancelled: Event | None = None,
+                   *, scope: str = "all", modified: list[str] | None = None) -> TestDigest:
         if not 1 <= maxfail <= 50 or not 1 <= timeout <= 120:
             raise ValueError("Invalid pytest maxfail or timeout")
         if scope not in ("all", "affected", "selected"):

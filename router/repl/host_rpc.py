@@ -111,6 +111,7 @@ class HostRpcServer:
                 self.wfile.write(frame)
 
         self.server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
+        self.server.daemon_threads = True  # close() must not wait for an idle client connection
         path.chmod(0o600)
         threading.Thread(target=self.server.serve_forever, daemon=True, name="lf-host-rpc").start()
 

@@ -270,21 +270,23 @@ def _behavioral_contract_check(code: str) -> bool:
            for call in ast.walk(assertion.test) if isinstance(call, ast.Call)):
         return True
 
-    # Support the common `result = api.call(...); assert result[...]` smoke pattern,
-    # while requiring the asserted value to depend directly on the project call.
-    asserted_names = {node.id for assertion in assertions for node in ast.walk(assertion.test)
-                      if isinstance(node, ast.Name)}
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-            continue
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        assigned_names = {child.id for target in targets for child in ast.walk(target)
-                          if isinstance(child, ast.Name)}
-        value = node.value
-        if (assigned_names & asserted_names and isinstance(value, ast.Call)
-                and is_project_call(value)):
-            return True
-    return False
+    # Follow assignments, so `r = api.call(...); v = float(r.x[0]); assert v == 1` also counts.
+    derived: set[str] = set()
+    assignments = [(node.targets if isinstance(node, ast.Assign) else [node.target], node.value)
+                   for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None]
+    grew = True
+    while grew:
+        grew = False
+        for targets, value in assignments:
+            names = {child.id for target in targets for child in ast.walk(target) if isinstance(child, ast.Name)}
+            if names <= derived:
+                continue
+            if any((isinstance(child, ast.Call) and is_project_call(child))
+                   or (isinstance(child, ast.Name) and child.id in derived) for child in ast.walk(value)):
+                derived |= names
+                grew = True
+    return any(isinstance(node, ast.Name) and node.id in derived
+               for assertion in assertions for node in ast.walk(assertion.test))
 
 
 @dataclass
@@ -415,7 +417,10 @@ _ENV_SUITE_ERROR_RE = re.compile(
 )
 
 
-def _is_env_suite_failure(digest: TestDigest) -> bool:
+def _is_env_suite_failure(digest: TestDigest, collected: int | None = None) -> bool:
+    # A test module that was collected at phase entry and no longer is was broken by the change, not by the sandbox.
+    if collected and any("::" not in group.sample_nodeid for group in digest.failure_groups):
+        return False
     if digest.errors > 0 or digest.duration_sec >= 40.0:
         return True
     if digest.filtered_log and _ENV_SUITE_ERROR_RE.search(digest.filtered_log):
@@ -818,22 +823,22 @@ class Session:
                     if hasattr(self.verification, "record_digest"):
                         self.verification.record_digest(
                             digest,
-                            targets=sel_targets,
-                            k_expr=sel_k,
+                            targets=sel_targets if digest.targets is None else digest.targets,
+                            k_expr=sel_k if digest.targets is None else digest.k_expr,
                             behavioral_smoke_rev=getattr(self, "behavioral_smoke_revision", None),
                             synthetic_error=synthetic_no_targets,
                         )
                     elif not _is_empty_zero_test_overwrite(self.verification.digest, digest):
                         self.verification.digest = digest
-                    if (digest.failed or digest.errors) and _is_env_suite_failure(digest):
+                    if (digest.failed or digest.errors) and _is_env_suite_failure(digest, self.verification.collected):
                         self.verification.full_suite_unviable = True
                         env_unviable_hook = True
                 elif digest.scope == "selected":
                     if hasattr(self.verification, "record_digest"):
                         self.verification.record_digest(
                             digest,
-                            targets=sel_targets,
-                            k_expr=sel_k,
+                            targets=sel_targets if digest.targets is None else digest.targets,
+                            k_expr=sel_k if digest.targets is None else digest.k_expr,
                             behavioral_smoke_rev=getattr(self, "behavioral_smoke_revision", None),
                             synthetic_error=synthetic_no_targets,
                         )
@@ -924,6 +929,8 @@ class Session:
             for row in digests:
                 item = dict(row)
                 nodeids = item.pop("passed_nodeids", None)
+                item.pop("targets", None)
+                item.pop("k_expr", None)
                 if isinstance(nodeids, list):
                     item["passed_nodeids_count"] = len(nodeids)
                 elif "passed_nodeids_count" not in item:
@@ -1075,7 +1082,7 @@ class Session:
         turn_id = f"phase-{self.phase}-turn-{self.progress.turns_used}"
         # Each REPL output stream is already admitted inside the daemon. Keep
         # structured pytest digests intact and admit host action reports here.
-        text = result if repl else admit("\n".join(filter(None, (result, self.batch_reads))),
+        text = result if repl else admit("\n".join(filter(None, (self.batch_reads if self.batch_reads not in result else "", result))),
                                          self.blobs, kind="batch", turn_id=turn_id).text
         if self.patch_notice:
             text += "\n" + self.patch_notice

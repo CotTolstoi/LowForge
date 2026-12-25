@@ -62,15 +62,16 @@ def has_current_test_evidence(verification, workspace):
     return any(item.get('test_runner') and item.get('status')=='passed' and
                item.get('signature')==signature for item in verification.latest.values())
 
-def retry_delay(retry_number,retry_after=0):
+def retry_delay(retry_number,retry_after=0,overloaded=False):
     """Exponential backoff with jitter; never retry before Retry-After."""
-    base=min(8.0,0.5*(2**max(0,int(retry_number)-1)))
+    # A rate limit or a server still loading its model needs seconds, not fractions of a second.
+    base=min(40.0,(10.0 if overloaded and not retry_after else 0.5)*(2**max(0,int(retry_number)-1)))
     jitter=random.uniform(base*0.75,base*1.25)
     return round(max(jitter,min(86400.0,max(0.0,float(retry_after or 0)))),3)
 
 
 def wait_before_retry(stop,error,retry_number,log):
-    delay=retry_delay(retry_number,getattr(error,'retry_after',0))
+    delay=retry_delay(retry_number,getattr(error,'retry_after',0),getattr(error,'status_code',None) in (429,503))
     log(f'Повтор запиту через {delay:.2f} с · спроба {retry_number+1}/3 · Retry-After '
         f'{float(getattr(error,"retry_after",0) or 0):.2f} с')
     if stop.wait(delay):raise Cancelled()
@@ -546,6 +547,7 @@ class Engine:
         self.keys = {}
         self.publication_decision=threading.Event()
         self.publication_approved=None
+        self.repl_session=None  # running sandbox session, so close() can release a blocked worker
         self.run_window=None  # (monotonic start, timeout seconds) set by headless runners
         self.store.recover()
 
@@ -659,8 +661,9 @@ class Engine:
             if self.active:
                 self.stop_event.set()
                 run = self.store.get('run', self.active)
-                run['status'] = 'stopping'
-                self.store.put('run', run)
+                if run.get('status') in ('queued','running','awaiting_approval','publishing'):
+                    run['status'] = 'stopping'
+                    self.store.put('run', run)
             return {'stopping': bool(self.active)}
 
     def decide_publication(self, run_id, approve):
@@ -677,6 +680,13 @@ class Engine:
         self.stop()
         if self.thread:
             self.thread.join(timeout=15)
+            if self.thread.is_alive() and self.repl_session is not None:
+                # The worker is blocked in a sandbox call; removing the container releases it.
+                try:
+                    self.repl_session.container.close()
+                except (OSError,subprocess.SubprocessError) as error:
+                    self.store.log(self.active,'REPL cleanup failed: '+redact(error))
+                self.thread.join(timeout=15)
 
     def _execute(self, run, models, stop, resume=False):
         task_started=time.monotonic()
@@ -877,6 +887,7 @@ class Engine:
                                      int(os.environ.get('LOWFORGE_REPL_EXPLORATION_LIMIT','5')),
                                      project.get('active_skills',[]),
                                      **session_kwargs)
+                self.repl_session=repl_session
                 repl_session.start()
                 run['execution_profile']={'mode':exec_profile.mode,'reason':exec_profile.reason}
                 if exec_profile.mode == 'standard':
@@ -906,7 +917,7 @@ class Engine:
                 rows.append(state)
 
             def record_matrix(answer, revision):
-                if answer.get('requirements_matrix') is None:
+                if answer.get('requirements_matrix') in (None, []):
                     return None, False
                 try:
                     return repl_session.record_requirements_matrix(answer['requirements_matrix']), False
@@ -963,7 +974,27 @@ class Engine:
                 prompt_tokens = int(last_req.get('input_tokens') or last_req.get('estimated_input_tokens') or 0)
                 if prompt_tokens <= 0:
                     return
-                tier1 = repl_session.maybe_compact(prompt_tokens, min_chars=DEFAULT_MIN_ARCHIVE_CHARS)
+                # Router.complete refuses oversized requests by its own, higher estimate; compact before that ends the run.
+                def request_too_large():
+                    if not code_models or not getattr(repl_session.history, 'has_entries', False):
+                        return False
+                    text = json.dumps(repl_session.history.request('', ''), ensure_ascii=False)
+                    return (len(text) > .95 * code_models[0]['context_chars'] or
+                            (len(text.encode('utf-8')) + 2) // 3 > .95 * code_models[0]['max_input_tokens'])
+
+                if request_too_large():
+                    tier1 = None
+                    for keep_recent in (6, 3, 1):
+                        report = repl_session.maybe_compact(prompt_tokens, t_high=0, k=0, keep_recent=keep_recent,
+                                                            min_chars=DEFAULT_MIN_ARCHIVE_CHARS)
+                        if report and report.get('masked_count', 0) > 0:
+                            tier1 = report if tier1 is None else {
+                                **report, **{key: tier1[key] + report[key]
+                                             for key in ('masked_count', 'saved_chars', 'archived_paths')}}
+                        if not request_too_large():
+                            break
+                else:
+                    tier1 = repl_session.maybe_compact(prompt_tokens, min_chars=DEFAULT_MIN_ARCHIVE_CHARS)
                 if tier1 and tier1.get('masked_count', 0) > 0:
                     repl_completion_event('compaction_tier1', revision, **tier1)
                 post_tokens = max(0, prompt_tokens - ((tier1.get('saved_chars', 0) if tier1 else 0) // 3))
@@ -998,6 +1029,9 @@ class Engine:
                     total_tests = (digest.passed + digest.failed + digest.errors + digest.skipped) if digest else 0
                     tests_passed = repl_session.verification.has_passing_digest(revision)
                     behavioral_check_passed = repl_session.behavioral_smoke_revision == revision
+                    # The reminder above was already given, and this finish will be reported as unverified.
+                    check_unresolved = (hasattr(repl_session, 'own_check_status')
+                                        and repl_session.own_check_status(revision) == 'failed')
                     gate = repl_session.low_coverage
                     previous_interventions = gate.intervention_count
                     task_prompt = project.get('goal', '')
@@ -1008,7 +1042,7 @@ class Engine:
                         workspace_rev=revision, changed_files=len(production), changed_lines=changed_lines,
                         total_tests_run=total_tests, added_test_functions=added_tests,
                         tests_passed=tests_passed,
-                        behavioral_smoke_passed=behavioral_check_passed,
+                        behavioral_smoke_passed=behavioral_check_passed or check_unresolved,
                         changed_file_list=production,
                         repo_prod_files=repo_prod_files, task_prompt_chars=len(task_prompt),
                         workspace_root=repl_session.workspace, task_prompt=task_prompt,
@@ -1078,6 +1112,8 @@ class Engine:
                     current = _repl_rev(workspace.work, workspace=workspace)
                     remaining = repl_session.finish_blocker(current,workspace.changes())
                     repl_completion_event('host_verify',current,passed=remaining is None)
+                    if remaining and plain and decision!='verify':
+                        return remaining
                     if remaining:
                         stop_repl_loop(remaining)
                     return None
@@ -1413,6 +1449,7 @@ class Engine:
                 save()
             step_limit=1 if project.get('fast_path') else project['max_steps']
             deferred_steps=0
+            late_feedback=False  # the tool result was committed before this turn's finish was judged
             first_step=max(1, int(run.get('next_step', 1)))
             for iteration in range(first_step, step_limit + project['max_calls'] + 1):
                 step=iteration-deferred_steps
@@ -1423,6 +1460,9 @@ class Engine:
                 if repl_session:
                     from .repl.session import repl_revision as _repl_rev
                     revision=_repl_rev(workspace.work, workspace=workspace)
+                    if late_feedback:
+                        repl_session.history.retry(feedback)
+                        late_feedback = False
                     repl_session.commit(feedback)
                     maybe_compact_repl(revision)
                     phase=min(run.get('implementation_stage',0),max(0,len(project['benchmark_stages'])-1))
@@ -1473,12 +1513,16 @@ class Engine:
                 guardrails.check_step_timeout(time.monotonic() - step_started)
                 if repl_session:
                     repl_session.turn(answer,router.calls-calls_before)
-                    if answer.get('_repl_empty'):
+                    unfinished_text = answer.get('_repl_plain') and not workspace.changes()
+                    if answer.get('_repl_empty') or unfinished_text:
                         repl_session.pending=None
                         loop = repl_session.sync_completion(revision)
                         if loop.observe('empty')=='loop_detected':
                             stop_repl_loop('five consecutive turns without progress')
-                        feedback='Empty native reply. Call py_repl with print(lf.test.run()) to record verification, or finish if verified.'
+                        feedback=('Your reply had text but no tool call, and nothing has been changed yet. Call read_files, py_repl or '
+                                  'submit_actions now. If no change is needed, call submit_actions with empty actions and finish=true.'
+                                  if unfinished_text else
+                                  'Empty native reply. Call py_repl with print(lf.test.run()) to record verification, or finish if verified.')
                         repl_session.history.retry(feedback)
                         repl_completion_event('empty_reply',revision,message=feedback)
                         run['feedback']=feedback
@@ -1562,11 +1606,14 @@ class Engine:
                         save()
                         if abort_pre_edit_stall(revision):
                             return
+                        if current_loop.stalled == 0:
+                            stagnant=0;stagnant_cycles.clear()  # a new tool result is progress
                         if not host_completed:
                             deferred_steps+=1
                             continue
                         answer = {'summary':'Host verified the current revision after repeated manual pytest calls.',
                                   'actions':[], 'finish':True}
+                        late_feedback = True
                     elif answer.get('_repl_calls'):
                         from .repl.edit_apply import apply_batch, render_envelope
                         from .repl.parallel import execute_parallel_tool_calls
@@ -1738,10 +1785,14 @@ class Engine:
                         save()
                         if abort_pre_edit_stall(current_rev):
                             return
+                        if current_batch_loop.stalled == 0:
+                            stagnant=0;stagnant_cycles.clear()
                         if finish_payload is None or pmeta['edit_failed'] or pmeta['aborted_siblings'] or had_repl_call:
                             deferred_steps += 1
                             continue
-                        answer = finish_payload
+                        # The batch is already applied and committed; only the finish request is left.
+                        answer = {**finish_payload, 'actions': []}
+                        late_feedback = True
                 if repl_session and (blocked := str(answer.get('blocked') or '').strip()):
                     if blocker_bounced:
                         run.update(status='failed', termination_kind='model_blocker', error_type='ModelBlocker',
@@ -1945,6 +1996,10 @@ class Engine:
                                 observations.pop(name, None)
                                 observations[name] = workspace.text(name) if (workspace.work / name).is_file() else '[DELETED]'
                             feedback=render_envelope(batch)
+                            if batch.failed:
+                                # Check and guard reports replace feedback below; commit() still delivers the failures.
+                                repl_session.batch_reads=feedback
+                                answer['finish']=False
                             if matrix_notice:
                                 feedback += '\n' + matrix_notice
                             result_chars=len(feedback)
@@ -2432,6 +2487,10 @@ class Engine:
         except Exception as error:
             from traceback import extract_tb
 
+            if stop.is_set():
+                log(f'Помилка під час зупинки: {type(error).__name__}: {redact(error)[:500]}')
+                run.update(status='stopped', error='Зупинено. Робочу копію збережено.')
+                log(run['error']);return
             run['termination_kind'] = (error.kind if isinstance(error, ProviderError) else None) or run.get('termination_kind') or 'internal_error'
             frames = extract_tb(error.__traceback__, limit=-8)
             # Omit source lines and locals, which can contain credentials.
@@ -2443,6 +2502,11 @@ class Engine:
         finally:
             if router and getattr(router, 'close', None):
                 router.close()
+            if workspace is not None and run.get('status') != 'done':
+                try:
+                    run['unpublished_changes'] = workspace.changes()
+                except (OSError,ValueError) as error:
+                    log('Не вдалося перелічити неопубліковані зміни: ' + redact(error))
             if repl_session:
                 try:
                     repl_session.commit(run.get('feedback') or run.get('report') or run.get('status',''))

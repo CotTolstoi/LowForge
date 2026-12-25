@@ -477,11 +477,13 @@ class VerificationState:
                 if self.failed_selected_rev == rev:
                     targets_ok = self._targets_cover_failures(targets)
                     nodeids_ok = self._nodeids_cover_failures(digest)
-                    if (not _is_narrowing_k(k_expr) and (targets_ok or nodeids_ok)):
+                    node_targets = any("::" in str(t) for t in (targets or []))
+                    if not _is_narrowing_k(k_expr) and (nodeids_ok or (targets_ok and not node_targets)):
                         self.clear_revision_failures()
                         self.selected_digest = digest
                         return True
-                    if _is_not_k_filter(k_expr) and (targets_ok or not self.failed_selected_targets):
+                    if ((_is_not_k_filter(k_expr) or (node_targets and not _is_narrowing_k(k_expr)))
+                            and (targets_ok or not self.failed_selected_targets)):
                         if behavioral_smoke_rev == rev:
                             self.clear_revision_failures()
                             self.selected_digest = digest
@@ -720,7 +722,14 @@ class VerificationState:
                     "Full pytest suite failed/unviable; run targeted tests via "
                     "print(lf.test.run(targets=[...])) on the current revision with passed > 0 and 0 failures."
                 )
-            return "The current pytest suite requires at least one pass and zero failures or errors."
+            narrowed = self.selected_digest
+            if (narrowed is not None and narrowed.workspace_rev == workspace_rev and narrowed.passed
+                    and not narrowed.failed and not narrowed.errors
+                    and self.failed_selected_rev != workspace_rev and behavioral_smoke_rev == workspace_rev):
+                return None  # No passing digest exists, so the change can only be published as unverified.
+            return ("The current pytest suite requires at least one pass and zero failures or errors. If the remaining "
+                    "failure is unrelated to your change, run lf.test.run(k='not <failing_test>') and one py_repl "
+                    "behavioral assert, then finish; the change will be reported as unverified.")
         if self.failed_selected_rev == workspace_rev:
             if self.narrowed_passing_rev == workspace_rev:
                 return (

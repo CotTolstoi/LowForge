@@ -253,7 +253,7 @@ class BenchmarkTests(unittest.TestCase):
         def stop():
             stopped.append(elapsed[0])
             engine.active = False
-        engine.stop = stop
+        engine.close = lambda: (stop(), engine.thread.join(timeout=15))
         self.assertTrue(wait_for_engine(engine, 2.0, clock=lambda: elapsed[0],
                                        sleep=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)))
         self.assertAlmostEqual(stopped[0], 2.0)
