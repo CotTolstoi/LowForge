@@ -1,5 +1,8 @@
 # LowForge v1.3: reproduction and paired evaluation
 
+> This is a historical record of the v1.3 evaluation. For the current version, see
+> [README.md](README.md) and [CHANGELOG.md](CHANGELOG.md).
+
 ## Repository and provenance
 
 The clean source repository is this directory. The baseline tag is
@@ -21,7 +24,7 @@ tracked in their appropriate repositories; raw per-cell outputs and local state
 remain excluded.
 
 The frozen 15-task package is outside this working copy at
-`C:\Users\sv176\AppData\Local\LowForge-Holdout-Private-20261023` with read-only
+`%LOCALAPPDATA%\LowForge-Holdout-Private-20261023` with read-only
 ACLs. Its manifest SHA-256 is
 `0bb36ef63fb44e3727b23ee1c3ed3910a351dce89016839946dc5ada48eeb5e3`; it is kept
 in `manifest.sha256`. The implementation author
@@ -57,7 +60,7 @@ and writable `/tmp`:
 ```powershell
 docker run --rm --network none --read-only --user 1000:1000 `
   --tmpfs /tmp:rw,nosuid,nodev,exec,size=1g `
-  --mount "type=bind,source=C:\Users\sv176\Desktop\Codex projects\AI ROUTER\LowForge,target=/legacy,readonly" `
+  --mount "type=bind,source=C:\path\to\LowForge,target=/legacy,readonly" `
   --workdir /legacy --entrypoint sh -e PYTHONDONTWRITEBYTECODE=1 `
   -e PYTHONPATH=/legacy lowforge-bench-agent:2026-10-22 `
   -c "python -m unittest discover -s tests -p 'test_*.py' -v"
@@ -70,7 +73,7 @@ randomized schedule and makes no model calls:
 
 ```powershell
 python benchmarks/run_v13_paired_series.py `
-  --suite-root C:\Users\sv176\AppData\Local\LowForge-Holdout-Private-20261023 `
+  --suite-root "$env:LOCALAPPDATA\LowForge-Holdout-Private-20261023" `
   --output benchmarks\results\v1.3-paired\schedule.json `
   --seed 20261023
 ```
@@ -95,7 +98,7 @@ interface (the adapter command is deliberately site-specific):
 
 ```powershell
 python benchmarks/run_v13_paired_series.py `
-  --suite-root C:\Users\sv176\AppData\Local\LowForge-Holdout-Private-20261023 `
+  --suite-root "$env:LOCALAPPDATA\LowForge-Holdout-Private-20261023" `
   --output benchmarks\results\v1.3-paired\schedule.json `
   --seed 20261023 `
   --execute `
