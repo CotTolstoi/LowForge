@@ -2,6 +2,23 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.7.0] - 2026-12-25
+
+Release `v1.7.0` delivers a zero-dependency (`Python 3.11+`, stdlib only) CLI and declarative configuration experience (`lowforge init`, `doctor`, `run --json-out`, `serve`), universal OpenAI-compatible provider compatibility flags (`DeepSeek`, `Gemini`, `Strata`/`vLLM`/`Ollama`), and real-time execution guardrails (`max_cost_usd`, `max_step_seconds`, `max_step_tokens`, `loop_circuit_breaker`) while preserving all `v1.6.6` core invariants.
+
+### Added
+- **Declarative stdlib `tomllib` config & provider compatibility (`026c681`):** Added `router/config.py` with config discovery (`--config` -> `./.lowforge.toml` -> `~/.config/lowforge/config.toml`), strict rejection of plaintext secrets in TOML (`key_env` only), declarative `[providers.<name>.pricing]` tables, `default_config_toml()`, and `[providers.<name>.compat]` flags (`supports_prompt_cache_key`, `supports_thinking_param`, `supports_stream_options`, `supports_reasoning_effort`, `send_parallel_tool_calls`, `send_ollama_options`, `merge_extra_body`) in `router/providers.py`, plus `responses_payload()` isolation (`tests/test_v170_config_and_compat.py`).
+- **Real-time USD accounting & hard guardrails (`67a4ebe`, `5b1b230`):** Added `router/guardrails.py` (`compute_request_cost_usd`, `GuardrailsConfig`, `RunGuardrails` enforcing `cost_budget`, `step_timeout`, opt-in `step_token_budget` with `max_step_tokens = 0` default, and `circuit_breaker` across both single `_repl_tool` and parallel `_repl_calls` branches without interfering with `Phase Done Guard` / `CompletionLoop`); tracked `Router.cost_usd` and `OTel` `lowforge.cost_usd` / `total_cost_usd` across >100-call runs while preserving 2-key `Router.usage` compatibility when pricing is unset; added missing `from typing import Any` in `router/engine.py` (`tests/test_v170_guardrails.py`).
+- **Shared headless runner layer (`03b2fe6`):** Extracted `wait_for_engine`, `build_model_profile`, `HeadlessRunConfig`, and `run_headless()` into `router/runner.py` and delegated `benchmarks/run_lowforge.py` to it using `router.VERSION` while preserving all benchmark re-exports and CRLF (`72 passed, 8 subtests passed`).
+- **Terminal CLI, offline diagnostics & PEP 621 packaging (`388686d`):** Added `pyproject.toml` (`dependencies = []`, `py-modules = ["main"]`, `[project.scripts] lowforge = "router.cli:main"`), `router/doctor.py` (offline diagnostics with secret masking, optional free `GET /models --probe`, Docker/WSL checks, and `tool_surface_digest()` self-check), `router/cli.py` (`init`, `doctor`, `run --json-out`, `serve`), backward-compatible `main.py` routing preserving `InstanceLock`, and `tests/test_v170_cli.py`.
+
+### Changed
+- **Version bump & docs:** Updated `router/__init__.py` (`VERSION = '1.7.0'`), `pyproject.toml` (`version = "1.7.0"`, `py-modules = ["main"]`), `REPL_SETUP.md` (`lowforge-repl:1.7.0-wsl`), `README.md` (CLI Quickstart, TOML/JSON examples, engineering principles, and `v1.6.6` blind benchmark results), and `tests/test_v166_efficiency.py`.
+
+### Verification (offline, `$0.00` API, WSL2 `ext4`)
+- **Offline test suite (`env -u LOWFORGE_REPL_IMAGE`, clean Linux `PATH`, `-W error::DeprecationWarning`):** `597 passed, 8 skipped, 105 subtests passed in 104.27s` (`0 failed`, `0 warnings`).
+- **Invariants:** `tool_surface_digest()` == `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`, `git diff f55aced -- router/repl/fork_server.py` empty, `0` OAuth symbols in `router/` and `tests/`, CRLF preserved in `router/engine.py`, `router/checks.py`, and `benchmarks/run_lowforge.py`.
+
 ## [1.6.6] - 2026-12-24
 
 Release `v1.6.6` eliminates the remaining `Pre-Call-1` regex scan spikes (`-89.8%` offline dry-run across 5 large repos), fixes `_phase_offload_count` resets in `Session.commit()`, clarifies protected-test anti-tamper and sandbox rules in `REPL_CODE_PROMPT` and guard feedback, and adds parallel `_repl_calls` `tool_executed` telemetry, achieving `10/10` Strict PASS (`0` tampering, `0` `edit_apply_fail_rate`) across all Stage 3 live benchmarks including `5/5` vs OpenCode `2/5` on the new blind `lf-blind-v3` set.
