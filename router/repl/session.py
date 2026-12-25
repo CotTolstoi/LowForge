@@ -690,10 +690,20 @@ class Session:
             self._served_lock = lock
         return lock
 
+    def _native_tools(self) -> bool:
+        """Without native tools py_repl is the only way to read source, so research cannot be closed."""
+        pending = getattr(self, "pending", None)
+        return pending is None or bool(pending[2])
+
+    def refuses_repl(self) -> bool:
+        blocks = getattr(getattr(self, "progress", None), "patch_gate_blocks_repl", None)
+        return blocks is not None and self._native_tools() and blocks()
+
     def action(self, answer: dict[str, Any], revision: str) -> str:
         args = dict(answer["_repl_args"])
         gate = getattr(getattr(self, "progress", None), "patch_gate_refusal", None)
-        refusal = gate(answer["_repl_tool"], args) if gate is not None else None
+        gated = gate is not None and not answer.get("_host") and self._native_tools()
+        refusal = gate(answer["_repl_tool"], args) if gated else None
         if refusal is not None:
             if answer["_repl_tool"] == "py_repl":
                 self.last_output_metrics = {"repl_status": "refused"}
@@ -991,7 +1001,7 @@ class Session:
         if loop.host_attempted:
             raise ValueError("Host already attempted verification for this revision")
         loop.host_attempted = True
-        return self.action({"_repl_tool":"py_repl", "_repl_args":{"code":"print(lf.test.run())",
+        return self.action({"_host": True, "_repl_tool":"py_repl", "_repl_args":{"code":"print(lf.test.run())",
                            "timeout_sec":60, "background":False}}, revision)
 
     def record_requirements_matrix(self, entries: list[dict[str, Any]]) -> str | None:

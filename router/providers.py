@@ -648,9 +648,9 @@ class Router:
             return
         try:
             fd = os.open(self.json_diagnostics, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, 'a', encoding='utf-8') as log:
-                log.write(json.dumps({'event':event, **fields}, ensure_ascii=False) + '\n')
-        except OSError:
+            with os.fdopen(fd, 'a', encoding='utf-8', errors='replace') as log:
+                log.write(json.dumps({'event':event, **self._trace_value(fields)}, ensure_ascii=False, default=str) + '\n')
+        except (OSError, ValueError, TypeError):
             self.log('Could not write the private JSON diagnostics log.')
 
     @classmethod
@@ -1169,7 +1169,9 @@ class Router:
                         exchange_message = {**exchange_message, 'content':answer.pop('_repl_content')}
                     answer['_tool_exchange']=(messages,exchange_message,native_repl,responses)
                 if self.json_diagnostics:
-                    message = choice.get('message') or {}
+                    # A structured-output fallback replaces the response, so read the accepted one.
+                    accepted = (response.get('choices') if isinstance(response, dict) else None) or [choice]
+                    message = accepted[0].get('message') or {}
                     self._json_trace('accepted', **self._trace_value({
                         'call': metric['call'], 'tool': answer.get('_repl_tool'),
                         'content': message.get('content'),

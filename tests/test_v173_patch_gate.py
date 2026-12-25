@@ -19,6 +19,7 @@ from router.repl.verification_state import VerificationState
 from router.runner import HeadlessRunConfig, run_headless
 from router.store import Store
 from tests.test_router import model
+from tests.test_v173_stall_and_verification import _make_session
 
 BROAD = {"paths": ["app.py"]}
 TARGETED = {"paths": ["app.py"], "start_line": 1, "end_line": 1}
@@ -142,7 +143,7 @@ def _tool(cid: str, name: str, args: dict) -> dict:
 
 
 def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns: list[list[dict]], *, gated: bool,
-         message: dict | None = None):
+         message: dict | None = None, collected: int = 0, lite: bool = False):
     """Drive the real engine and Session.action through a scripted native-tool transport."""
     root = tmp_path / "repo"
     root.mkdir(parents=True)
@@ -159,7 +160,8 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns: list[list[dict]
             self.history = ToolHistory()
             self.repo_graph = RepoGraph(workspace)
             self.repository_ast_index = "app.py:"
-            self.verification = VerificationState(collected=0, allow_scoped=True, collection_deferred=True)
+            self.verification = VerificationState(
+                collected=collected, allow_scoped=not collected, collection_deferred=not collected)
             self.low_coverage = session_mod.LowCoverageGuard()
             seen.append({"run_window": run_window, "patch_gate": patch_gate})
             self.progress = Progress(60, 5, patch_gate_at=0.0 if gated else None)
@@ -168,7 +170,8 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns: list[list[dict]
             self.pending = None
             self.patch_notice = self.batch_reads = self.collection_notice = ""
             self.active_skills = []
-            self.profile = SimpleNamespace(mode="standard", reason="test", escalated_turn=None)
+            self.profile = SimpleNamespace(mode="lite" if lite else "standard", reason="test", escalated_turn=None)
+            self.lite_preload_paths, self.lite_extra_reads = [], set()
             self.behavioral_smoke_revision = None
             self.audit_rounds = self.workspace_seq = self.current_epoch = self._phase_offload_count = 0
             self.edit_failure_counts = {}
@@ -181,7 +184,13 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns: list[list[dict]
 
             def request(op, **kw):
                 executed.append(str(kw.get("code")))
-                return {"status": "ok", "stdout": "ok\n", "stderr": "", "error": None, "blobs_created": []}
+                result = {"status": "ok", "stdout": "ok\n", "stderr": "", "error": None, "blobs_created": []}
+                if "lf.test.run()" in str(kw.get("code")):
+                    result["test_digests"] = [{
+                        "workspace_rev": kw["workspace_rev"], "scope": "all", "passed": 1, "failed": 0, "errors": 0,
+                        "skipped": 0, "duration_sec": 0.1, "failure_groups": [], "full_log_blob_id": "",
+                        "passed_nodeids": [], "filtered_log": "1 passed"}]
+                return result
 
             self.container = SimpleNamespace(request=request)
 
@@ -190,6 +199,10 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns: list[list[dict]
 
         def close(self):
             return None
+
+        def escalate(self, reason, revision, remaining=None):
+            executed.append("ESCALATED")
+            self.profile = SimpleNamespace(mode="standard", reason=reason, escalated_turn=1)
 
         def enter_phase(self, phase, revision, remaining_calls=None):
             self.phase = phase
@@ -312,3 +325,71 @@ def test_trace_is_absent_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv("LOWFORGE_JSON_DIAGNOSTICS", raising=False)
     _run(tmp_path, monkeypatch, [[_tool("a", "read_files", BROAD)]], gated=False)
     assert not list(tmp_path.rglob("trace.jsonl"))
+
+
+FINISH = {"summary": "already correct", "actions": [], "verify": False, "finish": True}
+
+
+def test_no_edit_finish_can_still_be_verified_by_the_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    turns = [[_tool(f"f{i}", "submit_actions", FINISH)] for i in range(4)]
+    record, executed, _, _ = _run(tmp_path, monkeypatch, turns, gated=True, collected=1)
+    assert "print(lf.test.run())" in executed
+    assert [e["passed"] for e in record["repl_completion_events"] if e["event"] == "host_verify"] == [True]
+    assert record["status"] != "loop_detected"
+
+
+def test_rejected_no_edit_finish_allows_the_model_to_verify_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = [
+        [_tool("a", "py_repl", {"code": "blocked_probe()"})],
+        [_tool("b", "submit_actions", FINISH)],
+        [_tool("c", "py_repl", {"code": "print(lf.test.run())  # model"})],
+        [_tool("d", "submit_actions", FINISH)],
+    ]
+    record, executed, _, _ = _run(tmp_path, monkeypatch, turns, gated=True, collected=1)
+    assert executed == ["print(lf.test.run())  # model"]
+    assert any(e["event"] == "guard_pass" for e in record["repl_completion_events"])
+
+
+def test_verification_allowance_is_granted_once() -> None:
+    clock = Clock()
+    clock.now = 200.0
+    prog = _progress(clock)
+    prog.finish_rejected()
+    assert prog.patch_gate_blocks_repl() is False
+    assert [prog.patch_gate_refusal("py_repl", {}) is None for _ in range(4)] == [True, True, True, False]
+    prog.finish_rejected()
+    assert prog.patch_gate_blocks_repl() is True
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_transports_without_native_reads_are_not_gated(tmp_path: Path, native: bool) -> None:
+    sess = _make_session(tmp_path)
+    sess.progress = Progress(60, 5, patch_gate_at=0.0)
+    sess.pending = ([], {}, native, False)
+    out = sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "1"}}, "rev")
+    assert out.startswith("py_repl rejected:") is native
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_refused_call_does_not_escalate_a_lite_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parallel: bool
+) -> None:
+    calls = [_tool("a", "py_repl", {"code": "probe()"})]
+    if parallel:
+        calls.append(_tool("b", "read_files", TARGETED))
+    record, executed, _, _ = _run(tmp_path, monkeypatch, [calls], gated=True, lite=True)
+    assert executed == []
+    assert any(e["event"] == "pre_edit_gate" and e["action"] == "refused" for e in record["repl_completion_events"])
+
+
+def test_trace_never_raises_and_masks_every_event(tmp_path: Path) -> None:
+    trace = tmp_path / "trace.jsonl"
+    router = object.__new__(Router)
+    router.json_diagnostics = str(trace)
+    router._json_trace("odd", text="bad \ud83d surrogate", other=object())
+    router._json_rejection({"call": 1}, ValueError("x"), {"message": {"content": SECRET}}, None, "native")
+    rows = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    assert [r["event"] for r in rows] == ["odd", "json_format"]
+    assert SECRET not in trace.read_text(encoding="utf-8")

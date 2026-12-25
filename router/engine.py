@@ -1059,6 +1059,10 @@ class Engine:
                     return None
                 loop = repl_session.sync_completion(revision)
                 decision = loop.observe('guard',blocker,missing_verification=blocker==VERIFY_WITH_REPL)
+                finish_rejected = getattr(getattr(repl_session, 'progress', None), 'finish_rejected', None)
+                if finish_rejected is not None:
+                    finish_rejected()
+                record_patch_gate(revision)
                 repl_completion_event('guard_rejection',revision,message='Phase Done Guard: '+blocker,
                                       consecutive=loop.guard_count,stalled=loop.stalled)
                 if decision=='loop_detected':
@@ -1481,7 +1485,8 @@ class Engine:
                         code = answer['_repl_args'].get('code','')
                         if (getattr(repl_session, 'profile', None)
                                 and repl_session.profile.mode == 'lite'
-                                and tool_name in ('py_repl', 'py_poll')):
+                                and tool_name in ('py_repl', 'py_poll')
+                                and not (tool_name == 'py_repl' and getattr(repl_session, 'refuses_repl', bool)())):
                             repl_session.escalate(f'tool:{tool_name}', revision, router.limit - router.calls)
                             project.update(command_sandbox='docker', sandbox_image=repl_image,
                                            sandbox_network=False, repl_strict=True)
@@ -1670,7 +1675,8 @@ class Engine:
                             tname = call['tool']
                             if (getattr(repl_session, 'profile', None)
                                     and repl_session.profile.mode == 'lite'
-                                    and tname in ('py_repl', 'py_poll')):
+                                    and tname in ('py_repl', 'py_poll')
+                                    and not (tname == 'py_repl' and getattr(repl_session, 'refuses_repl', bool)())):
                                 repl_session.escalate(f'tool:{tname}', current_rev, router.limit - router.calls)
                                 project.update(command_sandbox='docker', sandbox_image=repl_image,
                                                sandbox_network=False, repl_strict=True)
@@ -1683,7 +1689,7 @@ class Engine:
                                     parallel_output_events.append(dict(repl_session.last_output_metrics))
                                 parallel_events.append({
                                     'tool': tname,
-                                    'status': 'ok',
+                                    'status': 'rejected' if str(out).startswith('py_repl rejected:') else 'ok',
                                 })
                             return out
 

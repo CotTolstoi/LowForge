@@ -51,6 +51,7 @@ class CompletionLoop:
 
 PATCH_GATE_TIME_FRACTION = 0.5
 PATCH_GATE_READS = 2
+PATCH_GATE_VERIFICATIONS = 3
 
 
 @dataclass
@@ -79,6 +80,8 @@ class Progress:
     clock: Callable[[], float] = time.monotonic
     patch_gate_reason: str | None = None
     patch_gate_reads_left: int = PATCH_GATE_READS
+    patch_gate_repl_left: int = 0
+    _finish_was_rejected: bool = False
     patch_gate_events: list[dict[str, Any]] = field(default_factory=list)
     _patch_gate_lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
     _last_failure_sig: tuple[int, frozenset[str]] | None = None
@@ -122,6 +125,9 @@ class Progress:
         with self._patch_gate_lock:
             if tool not in ("py_repl", "read_files") or not self.patch_gate_open():
                 return None
+            if tool == "py_repl" and self.patch_gate_repl_left > 0:
+                self.patch_gate_repl_left -= 1
+                return None
             targeted = tool == "read_files" and bool(
                 args.get("symbol_queries")
                 or args.get("start_line") is not None
@@ -141,6 +147,18 @@ class Progress:
                 "an edit is applied, so you can verify and refine it." + allowance
                 + " Set blocked only if an external failure prevents any edit."
             )
+
+    def finish_rejected(self) -> None:
+        """A no-edit finish needs evidence, so allow a few verification calls, once per phase."""
+        with self._patch_gate_lock:
+            if not self._finish_was_rejected and not self.patches_applied:
+                self._finish_was_rejected = True
+                self.patch_gate_repl_left = PATCH_GATE_VERIFICATIONS
+
+    def patch_gate_blocks_repl(self) -> bool:
+        """Report, without spending any allowance, whether the next py_repl call would be refused."""
+        with self._patch_gate_lock:
+            return self.patch_gate_repl_left <= 0 and self.patch_gate_open()
 
     def edit_failed(self) -> None:
         """Let the model re-read exact text after an edit that matched nothing."""
