@@ -1,35 +1,78 @@
-# LowForge v1.7.0
+# LowForge
 
 [![Tests](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml/badge.svg)](https://github.com/CotTolstoi/LowForge/actions/workflows/tests.yml)
+[![Latest release](https://img.shields.io/github/v/release/CotTolstoi/LowForge)](https://github.com/CotTolstoi/LowForge/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-LowForge is a deterministic, test-driven coding-agent harness built on **Python 3.11+ with zero external runtime dependencies (`stdlib` only)**. It enforces a fixed 4-tool REPL surface (`read_files`, `py_repl`, `py_poll`, `submit_actions`), programmatic test-tamper protection, real-time cost/step/loop guardrails, and OpenTelemetry GenAI JSONL telemetry across cloud and local OpenAI-compatible models.
+LowForge is a coding agent for low-cost and local models. You give it a repository and a goal; it works on a private copy, checks its changes, and copies them back with a clear `verified` or `unverified` status. It works with any OpenAI-compatible API and needs only **Python 3.11+**, with no third-party runtime packages.
 
-## Engineering Principles
-
-- **Zero dependencies (`dependencies = []`):** Pure Python 3.11+ standard library (`tomllib`, `sqlite3`, `http.client`, `urllib`, `argparse`).
-- **Canonical 4-tool surface:** Fixed tool contract verified by `router.schemas.tool_surface_digest()` (`3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`).
-- **Docker isolation & anti-tamper:** Containerized REPL verification (`--network=none`, read-only source mount) blocks unauthorized edits to pre-existing tests (`0` test tampering).
-- **Real-time guardrails:** Live USD cost accounting (`max_cost_usd`), per-step time/token ceilings (`max_step_seconds`, `max_step_tokens`), and tool-loop `circuit_breaker`.
+- **Isolated execution:** in Docker mode, the model's code and tests run in a container with no network and a read-only view of the source.
+- **Small tool set:** the model gets exactly four tools: `read_files`, `py_repl`, `py_poll`, and `submit_actions`.
+- **Protected tests:** existing test files cannot be edited unless the task explicitly allows it, so the agent cannot pass by weakening them.
+- **Limits that hold:** cost, step time, call count, and repeated-call limits stop a run that is going nowhere. A model that keeps researching without a patch is told to submit one.
+- **Readable results:** each run returns JSON with its status, cost, changed files, and whether the change was verified.
 
 ## Quickstart
 
+You need Python 3.11+ and Docker. **On Windows, use WSL2:** Docker mode needs Unix sockets, which native Windows Python does not provide here.
+
 ```bash
-# 1. Install (editable or standard wheel) and generate a secret-free config template
+git clone https://github.com/CotTolstoi/LowForge.git
+cd LowForge
 pip install -e .
+
+# Build the sandbox image and turn on Docker mode
+docker build -f tools/repl/Dockerfile -t lowforge-repl:local .
+export LOWFORGE_REPL_IMAGE=lowforge-repl:local
+
+# Create ~/.config/lowforge/config.toml, set your key, and check the setup
 lowforge init
-
-# 2. Verify Python, TOML config, key env vars (never printed), Docker, and invariants
-lowforge doctor --json
-
-# 3. Run a headless coding task (or launch the local Web UI with `lowforge serve`)
 export DEEPSEEK_API_KEY="your-key"
+lowforge doctor
+
+# Run a task
 lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-out result.json
 ```
 
-### Declarative Provider Config (`~/.config/lowforge/config.toml`)
+> **Without `LOWFORGE_REPL_IMAGE`, LowForge uses a simpler mode without the sandbox, and test commands run directly on your machine.** Use Docker mode for code you do not trust. The benchmarks below also use it.
 
-Secrets are referenced **only** via environment variable names (`key_env`); plaintext `api_key` values in TOML are rejected.
+`lowforge serve` starts the local web interface at `http://127.0.0.1:8876`.
+
+### Useful `run` options
+
+| Option | Purpose |
+| :--- | :--- |
+| `--commands` | Test command. Default: `{python} -m pytest -q -p no:cacheprovider` |
+| `--max-calls`, `--max-steps` | Work limits. The defaults (`12` and `5`) suit small tasks; the benchmarks use `60` and `60` |
+| `--run-timeout` | Time limit for the whole run, in seconds. Not set by default |
+| `--max-cost-usd` | Spending limit for the run |
+| `--provider`, `--config` | Choose a provider or a config file |
+| `--goal-file` | Read the goal from a file |
+
+### Result
+
+`lowforge run` prints this JSON and exits with `0` when the run completes. Shortened example:
+
+```json
+{
+  "status": "complete",
+  "exit_code": 0,
+  "termination_kind": null,
+  "verification_status": "verified",
+  "calls": 4,
+  "steps": 2,
+  "duration_seconds": 7.205,
+  "cost_usd": 0.00118067,
+  "changed": ["parser.py"],
+  "error": null
+}
+```
+
+**Check `verification_status`, not only the exit code.** `verified` means that LowForge's own checks passed; `unverified` means that no test confirmed the change, although it was still copied back and the exit code is `0`. Neither guarantees that the change is correct, so review it before you merge.
+
+## Configuration
+
+LowForge looks for `--config`, then `.lowforge.toml` in the target repository, then `~/.config/lowforge/config.toml`. `lowforge init` writes a template with DeepSeek, Gemini, and two local servers (Strata and Ollama).
 
 ```toml
 schema_version = 1
@@ -42,7 +85,6 @@ max_steps = 5
 [guardrails]
 max_cost_usd = 0.50
 max_step_seconds = 180
-max_step_tokens = 0
 circuit_breaker_repeats = 3
 
 [providers.deepseek]
@@ -55,73 +97,44 @@ roles = ["plan", "code"]
 input_per_1m_usd = 0.27
 cached_input_per_1m_usd = 0.07
 output_per_1m_usd = 1.10
-
-[providers.gemini]
-base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-model = "gemini-2.5-flash"
-key_env = "GEMINI_API_KEY"
-roles = ["plan", "code", "audit"]
-reasoning_effort = "low"
-
-[providers.strata]
-base_url = "http://127.0.0.1:8080/v1"
-model = "qwen3-coder-30b"
-key_env = ""
-allow_insecure_http = true
-
-[providers.strata.compat]
-supports_stream_options = false
-supports_prompt_cache_key = false
-supports_thinking_param = false
-supports_reasoning_effort = false
 ```
 
-### Example `lowforge doctor --json` & `result.json`
+- **Keys stay in environment variables.** `key_env` holds the variable name; a plaintext `api_key` in the file is rejected.
+- **Set the prices to your provider's current rates.** Cost reports and `max_cost_usd` rely on them.
+- **For servers that reject some request fields,** turn those fields off under `[providers.<name>.compat]`.
 
-```json
-{
-  "schema_version": 1,
-  "tool": "LowForge",
-  "tool_version": "1.7.0",
-  "status": "ok",
-  "checks": [
-    {"name": "python_runtime", "status": "ok", "detail": {"python_version": "3.14.4", "stdlib_tomllib": true}},
-    {"name": "invariants", "status": "ok", "detail": {"tool_surface_digest_ok": true}}
-  ]
-}
-```
+To debug a run, set `LOWFORGE_JSON_DIAGNOSTICS=/path/to/trace.jsonl`. The trace contains model text and reasoning. Common credential formats are masked, but check the file before you share it.
 
-```json
-{
-  "schema_version": 1,
-  "tool": "LowForge",
-  "tool_version": "1.7.0",
-  "provider": "deepseek",
-  "status": "complete",
-  "exit_code": 0,
-  "verification_status": "verified",
-  "calls": 4,
-  "steps": 2,
-  "duration_seconds": 18.42,
-  "cost_usd": 0.00214,
-  "changed": ["parser.py"]
-}
-```
+## Benchmarks
 
-## Benchmarks (`v1.6.6` Blind & Head-to-Head)
+LowForge v1.7.3 code against OpenCode v2.6.4, on December 25, 2026. Both used the same model (`deepseek-flash`, low reasoning) on SWE-bench Verified tasks chosen before either agent ran, with one run per task and a 300-second limit.
 
-Measured with `deepseek-flash low`, `role="audit"` OFF, WSL2 `ext4`:
-- **Blind `lf-blind-v3` (`3` `SWE-bench Verified` + `2` `Aider Polyglot JS`, `lf-blind-v1-runtime:1.6.6`):** **`5/5` Prod-Diff / `5/5` Strict (`0` tampering, `0/5` `published_unverified`, `0.0` `edit_apply_fail_rate`)**, **`168.88s`** Wall Time (**`2.14×` faster** than `OpenCode v2.6.4`), **`57`** calls, **`$0.03239`** vs `OpenCode v2.6.4` (`5/5` Prod-Diff / **`2/5` Strict**, `3/3` SWE test tampering, `361.29s`, `67` calls, `$0.03087`).
-- **Blind `lf-blind-v2` (`3` `SWE-bench Verified` tasks):** **`3/3` Prod-Diff / `3/3` Strict** (`0` tampering, `Pre-Call-1` `-54.1%`, Wall Time `238.03s`, `57` calls, `$0.04202`).
-- **Internal regression (`n=1`):** **`2/2` PASS** (`bench_ledgerflow_v2` `48/48`, `web-ui`).
-- **Benchmark harness CLI (`benchmarks/run_lowforge.py`):** Shares `router/runner.py` with `lowforge run` and exports `otel_genai.jsonl`.
+| | LowForge | OpenCode |
+| :--- | :---: | :---: |
+| Solved | 13/16 | 13/16 |
+| Solved without changing test files | 13/16 | 7/16 |
+| Total cost | $0.191 | $0.148 |
 
-## Invariants & Branch Scope
-- Canonical 4-tool surface digest (`router.schemas.tool_surface_digest()`): `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`.
-- `router/repl/fork_server.py` unchanged from `f55aced`.
-- Experimental ChatGPT OAuth transport on `feat/codex-oauth` is **excluded** from `v1.7.0`.
-- See [CHANGELOG.md](CHANGELOG.md), [REPL_SETUP.md](REPL_SETUP.md), and [BUILDING.md](BUILDING.md) for details.
+**The two solved the same number of tasks, and OpenCode was cheaper.** When reading these numbers, keep in mind:
+
+- The test-file row does not mean that OpenCode cheated: in this set it added new tests and did not weaken existing ones.
+- The set had 17 tasks. One was excluded because OpenCode found the reference fix in the benchmark folder; LowForge solved that task.
+- The tasks come from three projects (Django, SymPy, and xarray), and 16 tasks are too few to detect small differences.
+- Run times are not compared because the benchmark setup slowed OpenCode down.
+
+Results for earlier versions are in the [changelog](CHANGELOG.md).
+
+## Known limitations
+
+- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 benchmark runs.
+- **LowForge uses more reasoning tokens than OpenCode** on the same model, which makes it more expensive.
+- **Some interface and error messages are in Ukrainian.**
+
+## More information
+
+- [CHANGELOG.md](CHANGELOG.md): changes and test results for each version
+- [REPL_SETUP.md](REPL_SETUP.md): Docker mode in detail (in Ukrainian)
 
 ## License
 
-Released under the MIT License — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
