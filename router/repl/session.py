@@ -386,7 +386,8 @@ class Session:
                  profile: ExecutionProfile | None = None,
                  preload_paths: list[str] | None = None,
                  capability_profile: ModelCapabilityProfile | None = None,
-                 allow_scoped_verification: bool = False):
+                 allow_scoped_verification: bool = False,
+                 goal: str = ""):
         if os.name != "posix":
             raise RuntimeError("LowForge REPL requires a Linux host process and a shared Unix socket filesystem")
         if not 1 <= exploration_limit <= 200:
@@ -418,7 +419,7 @@ class Session:
         self.lite_extra_reads: set[str] = set()
         self.lite_edited_lines: int = 0
         self.repo_graph = RepoGraph(workspace)
-        outline = self.repo_graph.render_outline(target_tokens=4000)
+        outline = self.repo_graph.render_outline(target_tokens=4000, query_text=goal or None)
         self.repository_ast_index = outline if (outline or self.repo_graph.lazy) else build_repo_ast_index(workspace)
         proxy_cls = LazyReplProxy if self.profile.mode == "lite" else ReplContainer
         self.container = proxy_cls(workspace, staged_skills, run_dir, image)

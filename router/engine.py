@@ -219,12 +219,44 @@ def _build_repl_initial_payload(
 ):
     """Build a compact Turn-1 REPL payload without empty non-REPL boilerplate fields."""
     if len(files_tree) > 200:
+        from .repl.repo_index import extract_prompt_hint_tokens
+
         dir_counts = {}
         for item in files_tree:
             top = item.split('/', 1)[0] if '/' in item else '.'
             dir_counts[top] = dir_counts.get(top, 0) + 1
         top_level_dirs = dict(sorted(dir_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:30])
-        bounded_files = sorted(files_tree, key=lambda p: (p.count('/'), p))[:200]
+        hint_tokens = extract_prompt_hint_tokens(str(goal or ''))
+        if hint_tokens:
+            def _file_hint_score(path_str: str) -> float:
+                parts = path_str.split('/')
+                stem = parts[-1][:-3].lower() if parts[-1].lower().endswith('.py') else parts[-1].lower()
+                dir_parts = {seg.lower() for seg in parts[:-1]}
+                low_path = path_str.lower()
+                score = 0.0
+                for tok in hint_tokens:
+                    if tok == stem:
+                        score += 5.0
+                    elif len(tok) >= 4 and (tok in stem or (len(stem) >= 4 and stem in tok)):
+                        score += 3.0
+                    elif tok in dir_parts:
+                        score += 2.0
+                    elif len(tok) >= 5 and tok in low_path:
+                        score += 1.0
+                return score
+
+            matched = sorted(
+                (p for p in files_tree if _file_hint_score(p) > 0),
+                key=lambda p: (-_file_hint_score(p), p.count('/'), p),
+            )[:100]
+            matched_set = set(matched)
+            remaining = sorted(
+                (p for p in files_tree if p not in matched_set),
+                key=lambda p: (p.count('/'), p),
+            )[: max(0, 200 - len(matched))]
+            bounded_files = [*matched, *remaining]
+        else:
+            bounded_files = sorted(files_tree, key=lambda p: (p.count('/'), p))[:200]
     else:
         top_level_dirs = None
         bounded_files = files_tree
@@ -832,6 +864,8 @@ class Engine:
                 if 'allow_scoped_verification' in session_params:
                     has_runner = any(is_test_runner(cmd) for group in verification_stages(project).values() for cmd in group)
                     session_kwargs['allow_scoped_verification'] = (len(workspace.before) >= 80 or not has_runner)
+                if 'goal' in session_params:
+                    session_kwargs['goal'] = project.get('goal', '')
                 repl_session=Session(workspace.work,workspace.work.parent / 'repl',repl_image,
                                      catalog, project.get('mcp_servers',[]),
                                      language_servers,project['max_calls'],

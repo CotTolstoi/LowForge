@@ -30,6 +30,150 @@ _IGNORED_FUNCTIONS = set(dir(builtins)) | set(keyword.kwlist) | {
 }
 _IGNORED_QUALIFIERS = {"self", "cls", "super"}
 _STDLIB_MODULES = set(getattr(sys, "stdlib_module_names", ()))
+_PROMPT_STOPWORDS = {
+    "about", "above", "actual", "actually", "after", "again", "against", "already", "also",
+    "always", "among", "another", "anyone", "anything", "anywhere", "args", "around", "assert",
+    "attribute", "because", "before", "behavior", "behaviour", "being", "below", "between",
+    "both", "build", "built", "called", "calling", "calls", "cannot", "case", "cases", "cause",
+    "causes", "change", "changed", "changes", "check", "checked", "class", "classes", "clone",
+    "code", "comment", "comments", "correctly", "could", "create", "current", "currently",
+    "data", "default", "define", "defined", "describe", "description", "detail", "details",
+    "different", "does", "doesn", "doing", "done", "down", "during", "each", "either", "else",
+    "empty", "enough", "error", "errors", "even", "every", "everything", "example", "examples",
+    "except", "exception", "exist", "exists", "expect", "expected", "experiencing", "failing",
+    "fails", "failure", "false", "file", "files", "find", "first", "fixed", "fixes", "following",
+    "found", "from", "full", "function", "functions", "getting", "given", "gives", "good",
+    "great", "happened", "have", "having", "help", "helpful", "here", "however", "http", "https",
+    "ideally", "implemented", "import", "imported", "importing", "imports", "include", "including",
+    "incorrect", "info", "information", "inside", "instead", "into", "issue", "issues", "item",
+    "items", "just", "keep", "know", "kwargs", "large", "last", "later", "least", "left", "less",
+    "like", "line", "lines", "list", "listed", "local", "look", "looking", "looks", "made",
+    "main", "make", "makes", "many", "maybe", "mean", "means", "method", "methods", "might",
+    "minimal", "missing", "mode", "module", "modules", "more", "most", "much", "must", "name",
+    "named", "names", "need", "needs", "neither", "never", "next", "none", "normal", "note",
+    "nothing", "null", "number", "object", "objects", "only", "open", "other", "others", "output",
+    "over", "package", "part", "pass", "passed", "passing", "path", "paths", "perform", "performing",
+    "place", "please", "point", "possible", "print", "problem", "produce", "produces", "project",
+    "properly", "provide", "provided", "python", "raise", "raised", "raises", "rather", "read",
+    "really", "related", "relevant", "repo", "report", "reproduce", "require", "required",
+    "requires", "result", "results", "return", "returned", "returning", "returns", "right",
+    "running", "runs", "same", "sample", "screenshot", "screenshots", "section", "seems", "self",
+    "separate", "several", "should", "show", "shown", "shows", "similar", "simple", "simply",
+    "since", "single", "site", "some", "something", "sometimes", "soon", "source", "spec",
+    "specific", "start", "state", "statement", "step", "steps", "still", "stop", "string",
+    "such", "summary", "support", "supported", "sure", "system", "take", "takes", "task", "test",
+    "testing", "tests", "than", "that", "their", "them", "then", "there", "these", "they",
+    "thing", "things", "think", "this", "those", "though", "three", "through", "thus", "time",
+    "traceback", "tried", "true", "trying", "type", "types", "under", "understand", "unless",
+    "until", "used", "user", "using", "usually", "value", "values", "variable", "version",
+    "versions", "very", "want", "well", "were", "what", "when", "where", "whether", "which",
+    "while", "whose", "will", "with", "within", "without", "word", "work", "working", "works",
+    "would", "write", "wrong", "your",
+}
+
+
+def extract_prompt_hint_tokens(text: str, *, max_tokens: int = 32) -> list[str]:
+    """Extract general technical identifiers and path/symbol hint tokens from goal text."""
+    if not text or max_tokens <= 0:
+        return []
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str) -> None:
+        tok = raw.strip("`'\".,:;()[]{}<>").lower()
+        if len(tok) < 3 or tok in _PROMPT_STOPWORDS or tok.isdigit():
+            return
+        if tok not in seen:
+            seen.add(tok)
+            tokens.append(tok)
+        if tok.endswith("s") and len(tok) >= 5:
+            stem = tok[:-1]
+            if stem not in _PROMPT_STOPWORDS and stem not in seen:
+                seen.add(stem)
+                tokens.append(stem)
+        elif tok.endswith("ed") and len(tok) >= 6:
+            stem = tok[:-2]
+            if stem not in _PROMPT_STOPWORDS and stem not in seen:
+                seen.add(stem)
+                tokens.append(stem)
+
+    # 1. Explicit file paths and dotted module references (excluding URLs).
+    cleaned = re.sub(r"https?://\S+", " ", text)
+    for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z0-9_.-]+)+(?:\.py)?)\b", cleaned):
+        for seg in m.group(1).split("/"):
+            if seg.endswith(".py"):
+                add(seg[:-3])
+            else:
+                add(seg)
+
+    # 2. Code spans and Method/Function references.
+    for m in _CODE_SPAN.finditer(cleaned):
+        span = m.group(1)
+        for part in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", span):
+            add(part)
+            if "_" in part:
+                for sub in part.split("_"):
+                    add(sub)
+            for camel in re.findall(r"[A-Z][a-z0-9]{2,}", part):
+                add(camel)
+
+    # 3. CamelCase and snake_case identifiers in prose.
+    for ident in re.findall(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b", cleaned):
+        add(ident)
+        for camel in re.findall(r"[A-Z][a-z0-9]{2,}", ident):
+            add(camel)
+    for ident in re.findall(r"\b[a-z_][a-z0-9]*_[a-z0-9_]+\b", cleaned):
+        add(ident)
+        for sub in ident.split("_"):
+            if len(sub) >= 4:
+                add(sub)
+    for ident in re.findall(r"\b[A-Z][a-z]{3,}\b", cleaned):
+        add(ident)
+
+    # 4. Remaining plain lowercase technical nouns (e.g. proxy, nominal, blueprint).
+    for word in re.findall(r"\b[a-z][a-z0-9]{3,}\b", cleaned):
+        add(word)
+
+    return tokens[:max_tokens]
+
+
+def _compact_file_block(block: str, max_file_chars: int, hint_set: set[str]) -> str:
+    """Bound a single file's AST outline block while keeping classes and hinted symbols."""
+    if len(block) <= max_file_chars:
+        return block
+    lines = block.splitlines()
+    if len(lines) <= 1:
+        return block[:max_file_chars]
+    header = lines[0]
+    body = lines[1:]
+    scored: list[tuple[int, int, str]] = []
+    for idx, line in enumerate(body):
+        low = line.lower()
+        is_top = not line.startswith("    ")
+        hint_hit = any(tok in low for tok in hint_set) if hint_set else False
+        priority = (0 if hint_hit else 1, 0 if is_top else 1, idx)
+        scored.append((priority[0] * 2 + priority[1], idx, line))
+
+    # Select highest-priority lines within budget, then re-emit in declaration order.
+    reserve = len(header) + 32
+    budget = max(0, max_file_chars - reserve)
+    chosen_indices: list[int] = []
+    used = 0
+    for _prio, idx, line in sorted(scored):
+        cost = len(line) + 1
+        if used + cost <= budget:
+            chosen_indices.append(idx)
+            used += cost
+    chosen_set = set(chosen_indices)
+    kept = [body[i] for i in range(len(body)) if i in chosen_set]
+    omitted = len(body) - len(kept)
+    out_lines = [header, *kept]
+    if omitted > 0:
+        out_lines.append(f"  [+{omitted} more symbols]")
+    result = "\n".join(out_lines)
+    if len(result) > max_file_chars:
+        return result[: max(0, max_file_chars - 24)].rstrip() + f"\n  [+{omitted} more symbols]"[:max_file_chars]
+    return result
 
 
 def _excluded(path: Path) -> bool:
@@ -578,7 +722,27 @@ class RepoGraph:
             return sorted(self._candidate_paths, key=lambda p: (-self._scores.get(p, 0.0), p))
         return sorted(self._files.keys(), key=lambda p: (-self._scores.get(p, 0.0), p))
 
-    def _render_lazy_outline(self, max_chars: int) -> str:
+    @staticmethod
+    def _path_hint_score(rel: str, hint_tokens: list[str]) -> float:
+        if not hint_tokens:
+            return 0.0
+        p = Path(rel)
+        stem = p.stem.lower()
+        parts_low = {part.lower() for part in p.parent.parts}
+        low_rel = rel.lower()
+        score = 0.0
+        for tok in hint_tokens:
+            if tok == stem:
+                score += 5.0
+            elif len(tok) >= 4 and (tok in stem or (len(stem) >= 4 and stem in tok)):
+                score += 3.0
+            elif tok in parts_low:
+                score += 2.0
+            elif len(tok) >= 5 and tok in low_rel:
+                score += 1.0
+        return score
+
+    def _render_lazy_outline(self, max_chars: int, *, hint_tokens: list[str] | None = None) -> str:
         if max_chars == 0 or not self._candidate_paths:
             return ""
         pkg_counts: dict[str, int] = {}
@@ -594,7 +758,12 @@ class RepoGraph:
         for pkg, count in sorted(pkg_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:40]:
             lines.append(f"  {pkg}: {count} .py")
         lines.append("modules:")
-        for rel in sorted(self._candidate_paths, key=lambda p: (p.count("/"), p))[:120]:
+        tokens = [t.lower() for t in (hint_tokens or []) if t]
+        ordered_mods = sorted(
+            self._candidate_paths,
+            key=lambda p: (-self._path_hint_score(p, tokens) if tokens else 0.0, p.count("/"), p),
+        )
+        for rel in ordered_mods[:120]:
             lines.append(f"  {rel}")
         outline = "\n".join(lines)
         if len(outline) <= max_chars:
@@ -604,48 +773,78 @@ class RepoGraph:
             return marker[:max_chars]
         return outline[: max_chars - len(marker)].rstrip() + marker
 
-    def render_outline(self, target_tokens: int = 4000, *, chars_per_token: float = 4.0) -> str:
-        """Pack PageRank-ordered AST signatures into ~target_tokens via binary search."""
+    def render_outline(
+        self,
+        target_tokens: int = 4000,
+        *,
+        chars_per_token: float = 4.0,
+        hint_tokens: list[str] | None = None,
+        query_text: str | None = None,
+        max_file_chars: int = 2200,
+    ) -> str:
+        """Pack PageRank- and hint-ordered bounded AST signatures into ~target_tokens."""
         max_chars = max(0, int(target_tokens * chars_per_token))
         if max_chars == 0:
             return ""
+        tokens: list[str] = []
+        seen_tok: set[str] = set()
+        for raw in [*(hint_tokens or []), *(extract_prompt_hint_tokens(query_text) if query_text else [])]:
+            low = str(raw or "").strip().lower()
+            if low and low not in seen_tok:
+                seen_tok.add(low)
+                tokens.append(low)
         if self.lazy:
-            return self._render_lazy_outline(max_chars)
+            return self._render_lazy_outline(max_chars, hint_tokens=tokens)
         ranked = self.ranked_files()
         if not ranked:
             return ""
-        blocks = [self._blocks[p] for p in ranked if p in self._blocks]
+        if tokens:
+            scored_files: list[tuple[int, float, float, str]] = []
+            for p in ranked:
+                score = self._path_hint_score(p, tokens)
+                defs = self._defs.get(p, ())
+                for sym in defs:
+                    sname = sym.name.lower()
+                    qname = sym.qualname.lower()
+                    if any(tok == sname or tok == qname for tok in tokens):
+                        score += 6.0
+                    elif any(len(tok) >= 4 and (tok in sname or tok in qname) for tok in tokens):
+                        score += 2.5
+                scored_files.append((0 if score > 0 else 1, -score, -self._scores.get(p, 0.0), p))
+            scored_files.sort()
+            ranked = [item[3] for item in scored_files]
+
+        effective_file_cap = min(max(300, int(max_file_chars)), max(400, max_chars // 4))
+        hint_set = set(tokens)
+        blocks = [
+            _compact_file_block(self._blocks[p], effective_file_cap, hint_set)
+            for p in ranked
+            if p in self._blocks
+        ]
         if not blocks:
             return ""
 
         marker = "\n[repository AST index truncated]"
-
-        def render_k(k: int) -> str:
-            text = "\n".join(blocks[:k])
-            if k < len(blocks):
-                text += marker
-            return text
-
-        lo, hi = 0, len(blocks)
-        best = 0
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            if mid == 0:
-                best = max(best, 0)
-                lo = mid + 1
-                continue
-            candidate = render_k(mid)
-            if len(candidate) <= max_chars:
-                best = mid
-                lo = mid + 1
+        budget = max_chars - len(marker)
+        chosen: list[str] = []
+        used = 0
+        for blk in blocks:
+            sep = 1 if chosen else 0
+            if used + sep + len(blk) <= budget:
+                chosen.append(blk)
+                used += sep + len(blk)
+            elif not chosen:
+                if max_chars <= len(marker):
+                    return marker[:max_chars]
+                return blk[: max_chars - len(marker)].rstrip() + marker
             else:
-                hi = mid - 1
+                break
 
-        if best == 0:
-            if max_chars <= len(marker):
-                return marker[:max_chars]
-            return blocks[0][: max_chars - len(marker)].rstrip() + marker
-        return render_k(best)
+        if len(chosen) == len(blocks):
+            full = "\n".join(chosen)
+            if len(full) <= max_chars:
+                return full
+        return "\n".join(chosen) + marker
 
     def query_symbols(self, queries: list[str], *, max_results: int = 20) -> list[dict[str, Any]]:
         """Return matching symbol definitions with line ranges, signatures, and 1-hop callers."""
