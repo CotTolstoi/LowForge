@@ -650,6 +650,7 @@ class Session:
                         has_search=bool(args.get("symbol_queries") or args.get("grep_pattern")),
                         has_line_range=bool(args.get("start_line") is not None or args.get("end_line") is not None),
                         parallel_batch=bool(answer.get("_repl_parallel_batch", False)),
+                        paths=args.get("paths") or [],
                     )
                 turn = progress.turns_used if progress is not None else 0
                 try:
@@ -992,6 +993,8 @@ class Session:
             min_chars=min_chars,
         )
         self.current_epoch = self.history.compact_epoch
+        if report and report.get("masked_count", 0) > 0 and hasattr(self.progress, "note_compaction"):
+            self.progress.note_compaction()
         return report
 
     def maybe_escalate_reasoning(self) -> bool:

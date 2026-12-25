@@ -915,6 +915,35 @@ class Engine:
             def stop_repl_loop(reason):
                 raise ProviderError('Completion loop detected: '+reason, False, kind='loop_detected')
 
+            def abort_pre_edit_stall(rev):
+                if not repl_session or not getattr(repl_session, 'progress', None):
+                    return False
+                prog = repl_session.progress
+                if not getattr(prog, 'is_pre_edit_stalled', lambda: False)():
+                    return False
+                stall_reason = (
+                    f'Pre-edit research stall after {prog.research_turns_since_patch} '
+                    'turns without a patch (reason=pre_edit_research_stall).'
+                )
+                repl_completion_event(
+                    'pre_edit_research_stall',
+                    rev,
+                    reason='pre_edit_research_stall',
+                    turns_used=prog.turns_used,
+                    research_turns=prog.research_turns_since_patch,
+                    seen_files=sorted(getattr(prog, 'seen_read_paths', set()))[:12],
+                )
+                run.update(
+                    status='blocked',
+                    termination_kind='pre_edit_research_stall',
+                    error_type='PreEditResearchStall',
+                    error=stall_reason,
+                    traceback=None,
+                )
+                log(stall_reason)
+                save()
+                return True
+
             def maybe_compact_repl(revision):
                 if not repl_session or not getattr(repl_session, 'maybe_compact', None):
                     return
@@ -1510,6 +1539,8 @@ class Engine:
                         maybe_compact_repl(revision)
                         run['feedback']=feedback
                         save()
+                        if abort_pre_edit_stall(revision):
+                            return
                         if not host_completed:
                             deferred_steps+=1
                             continue
@@ -1526,6 +1557,8 @@ class Engine:
                         parallel_events: list[dict[str, Any]] = []
                         parallel_output_events: list[dict[str, Any]] = []
                         parallel_lock = threading.Lock()
+                        batch_loop = repl_session.sync_completion(current_rev)
+                        prior_batch_evidence = batch_loop.evidence
 
                         def _run_read(call: dict[str, Any]) -> str:
                             args = call.get('args') or {}
@@ -1666,15 +1699,21 @@ class Engine:
                             {'tool': c.get('tool'), 'args': c.get('args'), 'payload': c.get('payload')}
                             for c in answer['_repl_calls']
                         ])
+                        current_batch_loop = repl_session.sync_completion(current_rev)
+                        if (current_batch_loop.evidence == prior_batch_evidence
+                                and current_batch_loop.observe('tool', batch_sig) == 'loop_detected'):
+                            stop_repl_loop('five consecutive repeated tool batches without a new workspace revision or test evidence')
                         guardrails.observe_tool_turn(
                             batch_sig,
                             current_rev,
-                            repl_session.sync_completion(current_rev).evidence,
+                            current_batch_loop.evidence,
                         )
                         guardrails.check_step_timeout(time.monotonic() - step_started)
                         feedback = '\n'.join(text for _, text in ordered_results)
                         run['feedback'] = feedback
                         save()
+                        if abort_pre_edit_stall(current_rev):
+                            return
                         if finish_payload is None or pmeta['edit_failed'] or pmeta['aborted_siblings'] or had_repl_call:
                             deferred_steps += 1
                             continue
