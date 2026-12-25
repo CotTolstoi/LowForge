@@ -22,6 +22,7 @@ All notable changes to LowForge are documented in this file.
 ### Fixed: search and verification
 - **Search:** `read_files` searches cover whole packages (they stopped after 600 files), share the match limit between files, and say what was left out. Callers are correct in large projects.
 - **Honest status:** a run is `unverified` when the agent's own last check failed, nothing changed, or every test was skipped. An unrelated passing test no longer clears a failure. The result lists its evidence in `verification_evidence`.
+- **Changed or hidden tests:** `verification_evidence` names edited tests, changed test settings and a failed full test run. A run is `unverified` when a changed setting can hide existing tests, or when the change made a test file impossible to import.
 - **Project layouts:** `src/` packages are importable in every check; test files of Go, Ruby, C#, Java and Kotlin are recognised.
 
 ### Changed

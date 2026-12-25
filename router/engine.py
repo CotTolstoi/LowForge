@@ -20,7 +20,7 @@ from .guardrails import RunGuardrails, validate_guardrails
 from .providers import Cancelled, ProviderError, Router
 from .store import ident
 from .workspace import Workspace, EditMatchError, file_paths, files, linked, safe
-from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, identifiers_from_goal, task_editable_tests, is_test_runner
+from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, identifiers_from_goal, task_editable_tests, is_test_runner, changed_tests_evidence
 from .redaction import redact
 from .context import compact_json, initial_observations, step_context, compact_evidence, fit_context, fits_hard_context_budget, observation_excerpt, merge_observation_ranges
 
@@ -2411,20 +2411,31 @@ class Engine:
                     continue
                 has_test_evidence=has_current_test_evidence(verification,workspace) or final_digest is not None
                 only_skipped = repl_session and getattr(repl_session.verification,'only_skipped_rev',None) == final_rev
-                if not workspace.changes() or only_skipped:
+                final_changes = workspace.changes()
+                if not final_changes or only_skipped:
                     has_test_evidence=False  # Tests of an unchanged project, or skipped ones, confirm nothing.
-                full = getattr(repl_session.verification, 'digest', None) if repl_session else None
-                if final_digest is None and full is not None and full.workspace_rev == final_rev and (full.failed or full.errors):
-                    has_test_evidence=False  # The latest full suite run on this revision failed.
+                evidence_notes = changed_tests_evidence(workspace, final_changes)
+                full_run = repl_session.failed_full_run(final_rev) if hasattr(repl_session, 'failed_full_run') else None
+                if full_run:
+                    evidence_notes['full_run_failed'] = full_run
+                    if final_digest is None:
+                        has_test_evidence=False  # The latest full suite run on this revision failed.
+                if self.final_verifier is None and (evidence_notes.get('tests_may_be_hidden')
+                                                    or (full_run and full_run['cause']=='change')):
+                    has_test_evidence=False  # Passing tests do not outweigh the ones this change broke or may have hidden.
                 if own_check == 'failed' and self.final_verifier is None:
                     has_test_evidence=False  # The model's own check contradicts the change and was never resolved.
                 if repl_session:
                     run['verification_evidence']={
-                        'tests_passed':final_digest.passed if final_digest else 0,
+                        'tests_passed':final_digest.passed if final_digest and not only_skipped else 0,
                         'test_scope':final_digest.scope if final_digest else None,
                         'own_check':own_check}
+                    if final_digest and final_digest.skipped:
+                        run['verification_evidence']['tests_skipped']=final_digest.skipped
+                if evidence_notes:
+                    run['verification_evidence']={**(run.get('verification_evidence') or {}),**evidence_notes}
                 run['completion_basis']=('behavioral_check' if has_test_evidence else
-                    'changed_code_unverified' if workspace.changes() else 'no_change_unverified')
+                    'changed_code_unverified' if final_changes else 'no_change_unverified')
                 run['verification_status']='verified' if has_test_evidence else 'unverified'
                 run['completion_status']='verified' if has_test_evidence else 'unverified'
                 if project.get('fast_path'):

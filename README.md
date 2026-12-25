@@ -71,6 +71,16 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
 
 **Check `verification_status`, not only the exit code.** `verified` means that LowForge's own checks passed; `unverified` means that no test confirmed the change, or that the agent's own last check failed. The change is still copied back, and the exit code is `0`. In Docker mode, `verification_evidence` shows how many tests passed and whether the agent's own check of the change `passed`, `failed`, or was not run (`none`). Neither guarantees that the change is correct, so review it before you merge.
 
+`verification_evidence` gets more fields when there is something to look at:
+
+| Field | Meaning |
+|---|---|
+| `tests_skipped` | How many tests were skipped in the run that counted |
+| `existing_tests_changed` | Tests you allowed the agent to edit, and that it did edit |
+| `test_setup_changed` | Changed test settings, such as `conftest.py` or the pytest section of `pyproject.toml` |
+| `tests_may_be_hidden` | Those of them that add a way to skip or filter existing tests. The run is `unverified` |
+| `full_run_failed` | The whole test suite failed, although selected tests passed. `cause` is `environment` (looks like a sandbox limit), `unknown` (often an older failure), or `change` (a test file that could be imported before the change no longer can be; the run is `unverified`) |
+
 **An unfinished run does not touch your project.** If it stops early (a limit, an error, or Ctrl-C) or your files changed in the meantime, the agent's working copy is kept. Its path is in `unpublished_work_dir`, and `unpublished_changes` lists the changed files. Delete the folder when you no longer need it.
 
 ## Configuration

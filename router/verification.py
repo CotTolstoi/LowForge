@@ -190,6 +190,67 @@ def is_test(name):
         base.endswith(('_test.go','_spec.rb','_test.rb')) or bool(re.search(r'[a-z0-9_]Tests?\.(?:cs|java|kt)$',Path(name).name))
 
 
+_TEST_SETUP_FILE_RE=re.compile(r'conftest\.py|\.?pytest\.(?:ini|toml)|(?:jest|vitest)\.config\.\w+|\.mocharc\.\w+')
+_TEST_SETUP_PARTS=('pyproject.toml','setup.cfg','tox.ini','package.json')
+_PYTEST_SECTION_RE=re.compile(r'\[(?:tool[.:])?pytest\b')
+# Settings that leave tests out or rewrite their outcome. Fixtures, markers and import paths do neither, and
+# `testpaths` or `python_files` usually only spell out the existing layout, so those are just reported.
+_HIDES_TESTS_RE={
+    '.py':re.compile(r'\bpytest_(?:collection_modifyitems|ignore_collect|collect_file|deselected|pyfunc_call|sessionfinish|'
+                     r'report_teststatus|runtest_(?:protocol|call|makereport))\b|\bcollect_ignore(?:_glob)?\b|'
+                     r'\bpytest\.(?:skip|xfail|exit)\b|\bmark\.(?:skip|skipif|xfail)\b'),
+    'ini':re.compile(r'(?<![\w-])(?:-[km]\b|--(?:ignore|deselect|collect-only|co\b))'),
+    'js':re.compile(r'\b(?:testPathIgnorePatterns|testNamePattern|passWithNoTests|exclude|grep)\b'),
+}
+
+
+def _test_setup_lines(name, text):
+    """Lines of a test configuration file that decide which tests run and how."""
+    base=Path(name).name
+    if _TEST_SETUP_FILE_RE.fullmatch(base):
+        lines=text.splitlines()
+    elif base!='package.json':
+        lines=[];inside=False
+        for line in text.splitlines():
+            if line.startswith('['):inside=bool(_PYTEST_SECTION_RE.match(line))
+            if inside:lines.append(line)
+    else:
+        try:
+            data=json.loads(text or '{}')
+            lines=[f'script {key}={value}' for key,value in (data.get('scripts') or {}).items()
+                   if key in ('pretest','test','posttest') and 'no test specified' not in str(value)]
+            lines+=json.dumps({key:data[key] for key in ('jest','mocha','vitest') if key in data},indent=1).splitlines()
+        except (ValueError,AttributeError):
+            lines=[]
+    return {line.strip() for line in lines if line.strip() and not line.strip().startswith(('#',';','//'))}
+
+
+def changed_tests_evidence(workspace, changed):
+    """Name what a change did to the project's own tests, so that a passing run can be judged.
+
+    `tests_may_be_hidden` lists test settings that can now skip or filter tests which existed before the change.
+    """
+    def read(root, name):
+        try:
+            return safe(root,name).read_text(encoding='utf-8-sig')
+        except (OSError,UnicodeError,ValueError):
+            return ''
+    setup=[];hidden=[]
+    for name in changed:
+        if not (_TEST_SETUP_FILE_RE.fullmatch(Path(name).name) or Path(name).name in _TEST_SETUP_PARTS):continue
+        old=_test_setup_lines(name,read(workspace.root,name)) if name in workspace.before else set()
+        new=_test_setup_lines(name,read(workspace.work,name))
+        if old==new:continue
+        setup.append(name)
+        pattern=_HIDES_TESTS_RE['.py' if name.endswith('.py') else 'ini' if name.endswith(('.ini','.toml','.cfg')) else 'js']
+        if any(pattern.search(line) for line in new-old) or any(line.startswith('script ') for line in old-new):
+            hidden.append(name)
+    if not any(is_test(name) for name in workspace.before):hidden=[]  # There was nothing to hide.
+    tests=[name for name in changed if name in workspace.before and is_test(name) and name not in setup]
+    facts={'existing_tests_changed':tests,'test_setup_changed':setup,'tests_may_be_hidden':hidden}
+    return {key:names[:20] for key,names in facts.items() if names}
+
+
 def _workspace_snapshot(workspace):
     snap_fn=getattr(workspace,'snapshot',None)
     return snap_fn() if callable(snap_fn) else files(workspace.work)

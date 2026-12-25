@@ -1029,6 +1029,27 @@ class Session:
             return "failed"
         return "passed" if getattr(self, "behavioral_smoke_revision", None) == revision else "none"
 
+    def failed_full_run(self, revision: str) -> dict[str, Any] | None:
+        """Full test run that failed on this exact revision and that no later run resolved.
+
+        `cause` is "change" only when it is certain: every module was importable at phase entry and one no longer is.
+        Other failures are often older than the change, so they are reported but prove nothing.
+        """
+        full = self.verification.digest
+        if (full is None or full.scope != "all" or full.workspace_rev != revision
+                or not (full.failed or full.errors)):
+            return None
+        failing = {group.sample_nodeid for group in full.failure_groups}
+        again = self.verification.selected_digest
+        if failing and again is not None and again.workspace_rev == revision and failing.issubset(again.passed_nodeids):
+            return None  # e.g. a flaky test that passed when it was run again
+        cause = "unknown"
+        if self.verification.collected and any("::" not in nodeid for nodeid in failing):
+            cause = "change"
+        elif _is_env_suite_failure(full, self.verification.collected):
+            cause = "environment"
+        return {"failed": full.failed, "errors": full.errors, "cause": cause}
+
     def failed_check_reminder(self, revision: str) -> str | None:
         """Ask once per revision to resolve a failed own check; a second finish is accepted as unverified."""
         if self.own_check_status(revision) != "failed":
