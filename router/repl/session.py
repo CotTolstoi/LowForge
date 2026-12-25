@@ -28,7 +28,7 @@ from .compaction import (
 )
 from .container import LazyReplProxy, ReplContainer
 from .fast_gate import check_syntax
-from .hooks import CompletionLoop, Progress
+from .hooks import PATCH_GATE_TIME_FRACTION, CompletionLoop, Progress
 from .host_checks import pyrefly_check, ruff_check
 from .host_rpc import HostRpcServer
 from .ingress import admit
@@ -435,7 +435,9 @@ class Session:
                  preload_paths: list[str] | None = None,
                  capability_profile: ModelCapabilityProfile | None = None,
                  allow_scoped_verification: bool = False,
-                 goal: str = ""):
+                 goal: str = "",
+                 run_window: tuple[float, float] | None = None,
+                 patch_gate: bool = True):
         if os.name != "posix":
             raise RuntimeError("LowForge REPL requires a Linux host process and a shared Unix socket filesystem")
         if not 1 <= exploration_limit <= 200:
@@ -483,7 +485,9 @@ class Session:
         self.exploration_limit = exploration_limit
         self.history = ToolHistory()
         self.history.capability_profile = self.capability_profile.name
-        self.progress = Progress(max_turns, exploration_limit)
+        self.run_window = run_window
+        self.patch_gate = bool(patch_gate)
+        self.progress = Progress(max_turns, exploration_limit, patch_gate_enabled=False)
         self.verification = VerificationState()
         self.low_coverage = LowCoverageGuard()
         self.behavioral_smoke_revision: str | None = None
@@ -630,12 +634,19 @@ class Session:
             self._phase_start_python_fresh = False
         else:
             self.phase_start_python = _snapshot_python_sources(self.workspace)
+        # Later phases may need no edits at all, so only the first one can close research.
+        gate_enabled = self.phase is None and getattr(self, "patch_gate", True)
+        window = getattr(self, "run_window", None) if gate_enabled else None
         self.phase = phase
         self.behavioral_smoke_revision = None
         self._phase_offload_count = 0
         self._verified_hook_revisions = set()
         phase_budget = self.max_turns if remaining_calls is None else max(1, remaining_calls)
-        self.progress = Progress(phase_budget, self.exploration_limit)
+        self.progress = Progress(
+            phase_budget, self.exploration_limit,
+            patch_gate_enabled=gate_enabled,
+            patch_gate_at=window[0] + PATCH_GATE_TIME_FRACTION * window[1] if window else None,
+        )
         allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or count >= 100)
         self.verification = VerificationState(
             collected=count,
@@ -681,6 +692,12 @@ class Session:
 
     def action(self, answer: dict[str, Any], revision: str) -> str:
         args = dict(answer["_repl_args"])
+        gate = getattr(getattr(self, "progress", None), "patch_gate_refusal", None)
+        refusal = gate(answer["_repl_tool"], args) if gate is not None else None
+        if refusal is not None:
+            if answer["_repl_tool"] == "py_repl":
+                self.last_output_metrics = {"repl_status": "refused"}
+            return refusal
         if answer["_repl_tool"] == "read_files":
             from .source_reader import read_files
 

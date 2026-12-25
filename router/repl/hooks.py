@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import math
+import threading
+import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass
@@ -45,6 +49,10 @@ class CompletionLoop:
         return "continue"
 
 
+PATCH_GATE_TIME_FRACTION = 0.5
+PATCH_GATE_READS = 2
+
+
 @dataclass
 class Progress:
     max_turns: int
@@ -66,6 +74,13 @@ class Progress:
     compaction_seen: bool = False
     post_compaction_rereads: dict[str, int] = field(default_factory=dict)
     _pending_reread_notice: list[str] = field(default_factory=list)
+    patch_gate_enabled: bool = True
+    patch_gate_at: float | None = None
+    clock: Callable[[], float] = time.monotonic
+    patch_gate_reason: str | None = None
+    patch_gate_reads_left: int = PATCH_GATE_READS
+    patch_gate_events: list[dict[str, Any]] = field(default_factory=list)
+    _patch_gate_lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
     _last_failure_sig: tuple[int, frozenset[str]] | None = None
     _failures: deque[tuple[int, int, frozenset[str]]] = field(default_factory=lambda: deque(maxlen=3))
 
@@ -84,6 +99,59 @@ class Progress:
 
     def is_pre_edit_stalled(self) -> bool:
         return self.patches_applied == 0 and self.research_turns_since_patch >= self.hard_stall_threshold()
+
+    def patch_gate_open(self) -> bool:
+        """Latch once research has used its share of the run without any patch; a patch releases it."""
+        if not self.patch_gate_enabled or self.patches_applied:
+            return False
+        if self.patch_gate_reason is None:
+            if self.patch_gate_at is not None and self.clock() >= self.patch_gate_at:
+                self.patch_gate_reason = "time"
+            elif self.research_turns_since_patch >= max(1, self.hard_stall_threshold() - 3):
+                self.patch_gate_reason = "turns"
+            else:
+                return False
+            self.patch_gate_events.append({
+                "action": "opened", "reason": self.patch_gate_reason,
+                "research_turns": self.research_turns_since_patch,
+            })
+        return True
+
+    def patch_gate_refusal(self, tool: str, args: dict[str, Any]) -> str | None:
+        """Refuse further research while the gate is open, except a few reads of exact source text."""
+        with self._patch_gate_lock:
+            if tool not in ("py_repl", "read_files") or not self.patch_gate_open():
+                return None
+            targeted = tool == "read_files" and bool(
+                args.get("symbol_queries")
+                or args.get("start_line") is not None
+                or args.get("end_line") is not None
+            )
+            if targeted and self.patch_gate_reads_left > 0:
+                self.patch_gate_reads_left -= 1
+                return None
+            self.patch_gate_events.append({"action": "refused", "tool": tool, "targeted": targeted})
+            allowance = (
+                f" {self.patch_gate_reads_left} targeted read_files call(s) (start_line/end_line or symbol_queries) "
+                "remain for exact source text." if self.patch_gate_reads_left else ""
+            )
+            return (
+                f"{tool} rejected: research is closed because no patch has been submitted yet. "
+                "Submit your best minimal patch now via submit_actions; py_repl, tests and reads reopen as soon as "
+                "an edit is applied, so you can verify and refine it." + allowance
+                + " Set blocked only if an external failure prevents any edit."
+            )
+
+    def edit_failed(self) -> None:
+        """Let the model re-read exact text after an edit that matched nothing."""
+        with self._patch_gate_lock:
+            if self.patch_gate_reason is not None and not self.patches_applied:
+                self.patch_gate_reads_left = max(1, self.patch_gate_reads_left)
+
+    def drain_patch_gate_events(self) -> list[dict[str, Any]]:
+        with self._patch_gate_lock:
+            events, self.patch_gate_events = self.patch_gate_events, []
+        return events
 
     def turn(self, *, repl: bool = False) -> None:
         self.turns_used += 1
@@ -191,6 +259,12 @@ class Progress:
                     f"{self.research_turns_since_patch} research turns without a patch. "
                     "Stop re-reading already inspected files; on your next turn submit a minimal reversible patch "
                     "via submit_actions or set blocked with the specific blocker."
+                )
+            elif self.patch_gate_open():
+                notices.append(
+                    f"{self.research_turns_since_patch} research turns and much of the run used without a patch. "
+                    "Research is now closed: submit your best minimal patch via submit_actions on your next turn. "
+                    "py_repl, tests and reads reopen once an edit is applied."
                 )
             elif self.research_turns_since_patch >= self.research_limit:
                 notices.append(

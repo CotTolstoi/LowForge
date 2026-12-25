@@ -155,6 +155,8 @@ def run_headless(
         if preflight_hook is not None:
             preflight_hook(data_dir)
         engine = engine_cls(store) if final_verifier is None else engine_cls(store, final_verifier=final_verifier)
+        if config.run_timeout is not None:
+            engine.run_window = (started, float(config.run_timeout))
         run_record = engine.start(project["id"])
         deadline = started + config.run_timeout if config.run_timeout is not None else None
         if wait_for_engine(engine, deadline):

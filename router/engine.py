@@ -546,6 +546,7 @@ class Engine:
         self.keys = {}
         self.publication_decision=threading.Event()
         self.publication_approved=None
+        self.run_window=None  # (monotonic start, timeout seconds) set by headless runners
         self.store.recover()
 
     def log(self, run_id, message):
@@ -866,6 +867,10 @@ class Engine:
                     session_kwargs['allow_scoped_verification'] = (len(workspace.before) >= 80 or not has_runner)
                 if 'goal' in session_params:
                     session_kwargs['goal'] = project.get('goal', '')
+                if 'run_window' in session_params:
+                    session_kwargs['run_window'] = self.run_window
+                if 'patch_gate' in session_params:
+                    session_kwargs['patch_gate'] = not resume
                 repl_session=Session(workspace.work,workspace.work.parent / 'repl',repl_image,
                                      catalog, project.get('mcp_servers',[]),
                                      language_servers,project['max_calls'],
@@ -915,7 +920,13 @@ class Engine:
             def stop_repl_loop(reason):
                 raise ProviderError('Completion loop detected: '+reason, False, kind='loop_detected')
 
+            def record_patch_gate(rev):
+                drain = getattr(getattr(repl_session, 'progress', None), 'drain_patch_gate_events', None)
+                for detail in (drain() if drain is not None else ()):
+                    repl_completion_event('pre_edit_gate', rev, **detail)
+
             def abort_pre_edit_stall(rev):
+                record_patch_gate(rev)
                 if not repl_session or not getattr(repl_session, 'progress', None):
                     return False
                 prog = repl_session.progress
@@ -1625,6 +1636,8 @@ class Engine:
                                     batch_report = {'checked': [p for p in batch.committed if p.endswith('.py')],
                                                     'errors': [], 'ok': True, 'ruff': batch.ruff_report}
                                     repl_session.after_patch(batch.committed, current_rev, batch_report=batch_report)
+                                elif batch.failed and hasattr(repl_session.progress, 'edit_failed'):
+                                    repl_session.progress.edit_failed()
                                 env_text = render_envelope(batch)
                                 if matrix_msg:
                                     env_text += '\n' + matrix_msg
@@ -1910,6 +1923,8 @@ class Engine:
                                 if staged_ext4:
                                     ensure_container_readable(workspace.work)
                                 repl_completion_event('patch_applied',new_rev,changed=changed)
+                            elif batch.failed and hasattr(repl_session.progress, 'edit_failed'):
+                                repl_session.progress.edit_failed()
                             for name in changed:
                                 norm_name = name.replace('\\', '/')
                                 if norm_name.startswith('./'):
