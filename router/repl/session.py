@@ -442,6 +442,8 @@ class Session:
         self.batch_reads = ""
         self.collection_notice = ""
         self._phase_offload_count = 0
+        self._verified_hook_revisions: set[str] = set()
+        self._last_changed_files: list[str] = []
 
     def start(self) -> None:
         if self.profile.mode == "lite":
@@ -569,6 +571,7 @@ class Session:
         self.phase = phase
         self.behavioral_smoke_revision = None
         self._phase_offload_count = 0
+        self._verified_hook_revisions = set()
         phase_budget = self.max_turns if remaining_calls is None else max(1, remaining_calls)
         self.progress = Progress(phase_budget, self.exploration_limit)
         allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or count >= 100)
@@ -623,6 +626,11 @@ class Session:
                             self.lite_extra_reads.add(p)
 
                 progress = getattr(self, "progress", None)
+                if progress is not None and hasattr(progress, "record_read_files"):
+                    progress.record_read_files(
+                        len(args.get("paths") or []),
+                        has_search=bool(args.get("symbol_queries") or args.get("grep_pattern")),
+                    )
                 turn = progress.turns_used if progress is not None else 0
                 try:
                     return read_files(
@@ -653,6 +661,7 @@ class Session:
                 and _behavioral_contract_check(code)):
             self.behavioral_smoke_revision = revision
         digests = result.pop("test_digests", [])
+        runner_passed = False
         if (answer["_repl_tool"] == "py_repl" and result.get("status") == "ok"
                 and not digests and re.search(r"runtests\.py|\bunittest\b", code)):
             parts = [str(result.get("stdout", "")), str(result.get("stderr", ""))]
@@ -662,7 +671,9 @@ class Session:
                 except Exception:
                     pass
             runner_kind = "django_runtests" if "runtests.py" in code else "unittest"
-            self.verification.record_repl_runner_pass(revision, "\n".join(parts), runner=runner_kind)
+            runner_passed = self.verification.record_repl_runner_pass(
+                revision, "\n".join(parts), runner=runner_kind
+            ) is not None
         obs_dir = getattr(self, "obs_archive_dir", None)
         env_unviable_hook = False
         for row in digests:
@@ -738,6 +749,21 @@ class Session:
             candidates = suggest_candidate_tests(self.workspace, last_changed, limit=5)
             if candidates:
                 redirect += "\nSuggested targeted test files: " + ", ".join(candidates)
+        if (digests or runner_passed) and answer["_repl_tool"] in ("py_repl", "py_poll"):
+            passing = self.verification.passing_digest(revision)
+            if passing is not None:
+                verified_revs = getattr(self, "_verified_hook_revisions", None)
+                if verified_revs is None:
+                    verified_revs = set()
+                    self._verified_hook_revisions = verified_revs
+                if revision not in verified_revs:
+                    verified_revs.add(revision)
+                    redirect += (
+                        f"\n[HARNESS HOOK] Verification passed on current revision "
+                        f"(passed={passing.passed}, skipped={passing.skipped}). "
+                        "Finish now without redundant test re-runs, or run one concise py_repl assert "
+                        "only if an uncovered requirement remains."
+                    )
         # Keep the exception at the head and stderr at the tail of a bounded observation.
         observation = {"status": result.get("status"), "error": result.get("error"),
                        **{key: value for key, value in result.items() if key != "stderr"},
@@ -766,6 +792,7 @@ class Session:
         self._reset_behavioral_smoke()
         self._last_changed_files = list(changed)
         if changed:
+            self._verified_hook_revisions = set()
             self.verification.digest = None
             self.verification.selected_digest = None
         self.progress.patch_applied()

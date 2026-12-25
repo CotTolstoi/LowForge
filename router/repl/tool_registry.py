@@ -114,55 +114,102 @@ def definitions() -> list[dict[str, Any]]:
 def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
     import re
 
+    if not isinstance(args, dict):
+        raise ValueError(f"Arguments for {name!r} must be a JSON object.")
+
     if name == "read_files":
+        allowed_keys = {"paths", "start_line", "end_line", "force", "symbol_queries", "grep_pattern"}
+        extra = sorted(set(args) - allowed_keys)
+        if extra:
+            raise ValueError(
+                f"read_files got unexpected argument(s): {', '.join(extra)}. "
+                "Allowed: paths, start_line, end_line, force, symbol_queries, grep_pattern."
+            )
         paths = args.get("paths")
         if paths is None:
             paths = []
-        start, end = args.get("start_line"), args.get("end_line")
-        force = args.get("force", False)
-        symbol_queries = args.get("symbol_queries")
-        grep_pattern = args.get("grep_pattern")
-        allowed_keys = {"paths", "start_line", "end_line", "force", "symbol_queries", "grep_pattern"}
-        if (
-            set(args) <= allowed_keys
-            and isinstance(paths, list)
-            and len(paths) <= 12
-            and all(isinstance(p, str) and 1 <= len(p) <= 240 for p in paths)
-            and all(v is None or type(v) is int and 1 <= v <= 2147483647 for v in (start, end))
-            and (start is None or end is None or start <= end)
-            and type(force) is bool
-            and (
-                symbol_queries is None
-                or (
-                    isinstance(symbol_queries, list)
-                    and len(symbol_queries) <= 12
-                    and all(isinstance(q, str) and 1 <= len(q.strip()) <= 120 for q in symbol_queries)
-                )
-            )
-            and (
-                grep_pattern is None
-                or (isinstance(grep_pattern, str) and 1 <= len(grep_pattern) <= 240)
-            )
-            and (bool(paths) or bool(symbol_queries) or bool(grep_pattern))
+        elif isinstance(paths, str):
+            paths = [paths] if paths.strip() else []
+        if not isinstance(paths, list) or len(paths) > 12 or not all(
+            isinstance(p, str) and 1 <= len(p) <= 240 for p in paths
         ):
-            return {"paths": paths, "force": force, **{k: v for k, v in args.items() if k not in ("paths", "force")}}
+            raise ValueError(
+                "read_files 'paths' must be a list of at most 12 non-empty path strings (1..240 chars)."
+            )
+
+        start, end = args.get("start_line"), args.get("end_line")
+        for label, val in (("start_line", start), ("end_line", end)):
+            if val is not None and (type(val) is not int or not 1 <= val <= 2147483647):
+                raise ValueError(f"read_files '{label}' must be a positive integer or null.")
+        if start is not None and end is not None and start > end:
+            raise ValueError("read_files requires 'start_line' <= 'end_line'.")
+
+        force = args.get("force", False)
+        if type(force) is not bool:
+            raise ValueError("read_files 'force' must be a boolean.")
+
+        symbol_queries = args.get("symbol_queries")
+        if isinstance(symbol_queries, str):
+            symbol_queries = [symbol_queries] if symbol_queries.strip() else []
+        if symbol_queries is not None and (
+            not isinstance(symbol_queries, list)
+            or len(symbol_queries) > 12
+            or not all(isinstance(q, str) and 1 <= len(q.strip()) <= 120 for q in symbol_queries)
+        ):
+            raise ValueError(
+                "read_files 'symbol_queries' must be a list of at most 12 non-empty strings (<= 120 chars)."
+            )
+
+        grep_pattern = args.get("grep_pattern")
+        if grep_pattern is not None and (not isinstance(grep_pattern, str) or not 1 <= len(grep_pattern) <= 240):
+            raise ValueError("read_files 'grep_pattern' must be a non-empty string (1..240 chars).")
+
+        if not (bool(paths) or bool(symbol_queries) or bool(grep_pattern)):
+            raise ValueError(
+                "read_files requires at least one non-empty 'paths', 'symbol_queries', or 'grep_pattern'."
+            )
+        normalized = {
+            "paths": paths,
+            "force": force,
+            **{k: v for k, v in args.items() if k not in ("paths", "force", "symbol_queries")},
+        }
+        if "symbol_queries" in args:
+            normalized["symbol_queries"] = symbol_queries
+        return normalized
+
     if name == "py_repl":
         allowed = {"code", "timeout_sec", "background"}
+        extra = sorted(set(args) - allowed)
+        if extra:
+            raise ValueError(
+                f"py_repl got unexpected argument(s): {', '.join(extra)}. Allowed: code, timeout_sec, background."
+            )
         result = {"timeout_sec": 30, "background": False, **args}
-        if (set(args) <= allowed and isinstance(result.get("code"), str)
-                and len(result["code"]) <= 100_000
-                and type(result["timeout_sec"]) is int and 1 <= result["timeout_sec"] <= 120
-                and type(result["background"]) is bool):
-            return result
+        if not isinstance(result.get("code"), str) or len(result["code"]) > 100_000:
+            raise ValueError("py_repl 'code' must be a string (<= 100000 chars).")
+        if type(result["timeout_sec"]) is not int or not 1 <= result["timeout_sec"] <= 120:
+            raise ValueError("py_repl 'timeout_sec' must be an integer between 1 and 120.")
+        if type(result["background"]) is not bool:
+            raise ValueError("py_repl 'background' must be a boolean.")
+        return result
+
     if name == "py_poll":
         allowed = {"job_id", "wait_sec", "cancel"}
+        extra = sorted(set(args) - allowed)
+        if extra:
+            raise ValueError(
+                f"py_poll got unexpected argument(s): {', '.join(extra)}. Allowed: job_id, wait_sec, cancel."
+            )
         result = {"wait_sec": 15, "cancel": False, **args}
-        if (set(args) <= allowed and isinstance(result.get("job_id"), str)
-                and re.fullmatch(r"[a-f0-9]{32}", result["job_id"])
-                and type(result["wait_sec"]) is int and 0 <= result["wait_sec"] <= 60
-                and type(result["cancel"]) is bool):
-            return result
-    raise ValueError("Invalid REPL tool or arguments")
+        if not isinstance(result.get("job_id"), str) or not re.fullmatch(r"[a-f0-9]{32}", result["job_id"]):
+            raise ValueError("py_poll 'job_id' must be a 32-character lowercase hex string.")
+        if type(result["wait_sec"]) is not int or not 0 <= result["wait_sec"] <= 60:
+            raise ValueError("py_poll 'wait_sec' must be an integer between 0 and 60.")
+        if type(result["cancel"]) is not bool:
+            raise ValueError("py_poll 'cancel' must be a boolean.")
+        return result
+
+    raise ValueError(f"Invalid REPL tool {name!r}; expected one of 'read_files', 'py_repl', 'py_poll'.")
 
 
 class ToolHistory:

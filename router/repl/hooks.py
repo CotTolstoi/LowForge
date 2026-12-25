@@ -54,20 +54,31 @@ class Progress:
     patches_applied: int = 0
     tests_run_since_patch: int = 0
     consecutive_identical_failures: int = 0
+    consecutive_single_reads: int = 0
     _last_failure_sig: tuple[int, frozenset[str]] | None = None
     _failures: deque[tuple[int, int, frozenset[str]]] = field(default_factory=lambda: deque(maxlen=3))
 
     def turn(self, *, repl: bool = False) -> None:
         self.turns_used += 1
         self.repl_turns_since_patch += int(repl)
+        if repl:
+            self.consecutive_single_reads = 0
+
+    def record_read_files(self, paths_count: int, *, has_search: bool = False) -> None:
+        if paths_count == 1 and not has_search:
+            self.consecutive_single_reads += 1
+        else:
+            self.consecutive_single_reads = 0
 
     def patch_applied(self) -> None:
         self.patches_applied += 1
         self.repl_turns_since_patch = 0
         self.tests_run_since_patch = 0
+        self.consecutive_single_reads = 0
 
     def test_completed(self, failed: int, error_hashes: frozenset[str]) -> None:
         self.tests_run_since_patch += 1
+        self.consecutive_single_reads = 0
         if not failed and not error_hashes:
             self._failures.clear()
             self.consecutive_identical_failures = 0
@@ -86,6 +97,12 @@ class Progress:
 
     def notices(self) -> list[str]:
         notices: list[str] = []
+        if self.consecutive_single_reads >= 3:
+            notices.append(
+                f"{self.consecutive_single_reads} consecutive single-file read_files calls. "
+                "Batch 3-6 related files in one read_files(paths=[...]) call (up to 32,000 chars) "
+                "to reduce round trips."
+            )
         if self.repl_turns_since_patch >= self.exploration_limit:
             notices.append(f"{self.repl_turns_since_patch} exploration turns without a patch. "
                            "Synthesize findings and submit your next patch batch or report the blocker.")
