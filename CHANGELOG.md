@@ -2,6 +2,26 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.7.2] - 2026-12-25
+
+Release `v1.7.2` cuts pre-edit research calls and post-edit verification overhead through proportional Turn-1 `RepoGraph` outlines, directory/grep/bounded-test support in `read_files`, refined `Progress` hooks, actionable post-patch test hints, and enriched `read_files`/`repl_output` telemetry while keeping all core invariants intact.
+
+### Performance & Research-Phase Efficiency
+- **Proportional Turn-1 `RepoGraph` outline & prompt-guided hints (`2076488`, `205a31a`):** Replaced naive fixed-window `RepoGraph` excerpts with adaptive per-file outline caps and title-first hint extraction (`router/repl/repo_graph.py`, `router/repl/repo_index.py`), surfacing target files earlier (`first_target_file_call` within `C01–C04` across all 4 Block A tasks).
+- **Directory listing, grep & `tests/` access in `read_files` (`62b0671`):** Added bounded directory listing, `grep_pattern`, and `tests/` reading inside `read_files` (`router/repl/source_reader.py`, `router/repl/tool_registry.py`), eliminating pre-edit `py_repl` offloads on `psf__requests-6028` (`3 -> 0`).
+- **Refined `Progress` hooks, filtered candidate tests & actionable `after_patch()` (`c219841`):** Tuned exploration/read-batching hooks in `router/repl/hooks.py`, cleaned `suggest_candidate_tests()`, and emitted an actionable `after_patch()` command hint in `router/repl/session.py` and `router/repl/verification_state.py`.
+- **Retry guidance, large-file navigation hint & tool telemetry (`ab6e4fa`, `2d38ebe`):** Aligned `retry_guidance(True)` and truncation hints (`router/engine.py`, `router/repl/source_reader.py`) and added `read_files` (`paths`, `has_grep`, `has_symbols`) and `repl_output` completion telemetry (`tests/test_v172_research_efficiency.py`).
+
+### Version Bump & Docs
+- Updated `router/__init__.py` (`VERSION = '1.7.2'`), `pyproject.toml` (`version = "1.7.2"`, `dependencies = []`, `py-modules = ["main"]`), `REPL_SETUP.md` (`lowforge-repl:1.7.2-wsl`), `tests/test_v166_efficiency.py`, `tests/test_v171_execution_efficiency.py`, and `tests/test_v172_research_efficiency.py`.
+
+### Verification (`deepseek-flash`, `role="audit"` OFF, `reasoning_effort="low"`, WSL2 `ext4`)
+- **Offline test suite (`env -u LOWFORGE_REPL_IMAGE`, clean Linux `PATH`, `-W error::DeprecationWarning`):** `608 passed, 8 skipped in 126.15s` (`0 failed`, `0 warnings`).
+- **Invariants:** `tool_surface_digest()` == `3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9`, `git diff f55aced -- router/repl/fork_server.py` empty, `0` OAuth symbols in `router/` and `tests/`, `PROFILES["fast_low_reasoning"].t_high == 95000`, CRLF preserved in `router/engine.py`, `router/checks.py`, and `benchmarks/run_lowforge.py`.
+- **Block A (`v1.7.1` -> `v1.7.2` delta on 4 longest `v1.7.1` tasks, `205a31a`):** `3/4` Strict PASS (`0` `pub_unv`, `sphinx-doc__sphinx-9658` fixed `pub_unv=True -> False`; `mwaskom__seaborn-3069` remained `FAIL 1/2` F2P due to unconditional `y`-axis inversion inside `Nominal`), **`-29.5%` calls (`129 -> 91`)**, **`-51.3%` post-edit calls (`39 -> 19`)**, **`-21.1%` Wall Time (`530.79s -> 418.83s`)**, **`-23.0%` Proxy USD (`$0.10897 -> $0.08394`)**.
+- **Block B (`lf-blind-v5-py310` frozen `2026-12-25T06:46:58Z`, `lf-blind-py310-runtime:1.7.2`, honest H2H with `webfetch_calls=0` in `OpenCode v2.6.4`, stopped before task 4 at DeepSeek budget stop `$0.64 < $0.70`):** LowForge **`1/3` Strict / `1/3` Prod-Diff** (`0/3` tamper; `pydata__xarray-3095` Strict PASS, `mwaskom__seaborn-3187` `FAIL 0/2`, `django__django-10554` `54/0/0` research timeout at `304.06s` / `$0.06295` deferred to `v1.7.3`) vs `OpenCode v2.6.4` (`webfetch_calls=0`, `0` net hits) **`0/3` Strict / `2/3` Prod-Diff** (`3/3` tamper).
+- **Block C (internal regression, `n=1`, `lowforge-repl:1.7.2-dev-wsl`):** **`2/2` PASS** (`0` tamper, `0/2` `pub_unv`, `Proxy USD == OTel USD`) — `bench_ledgerflow_v2` (`48/48`, `19` calls, `114.2s`, `$0.02734`), `web-ui` (`3` calls, `8.52s`, `$0.00088`).
+
 ## [1.7.1] - 2026-12-25
 
 Release `v1.7.1` optimizes large-repo execution efficiency, fixes `unittest` failure visibility and `obs_archive` host/container permissions, expands blind cross-repo coverage to Python 3.10 (`lf-blind-py310-runtime:1.7.1`), and protects verified test digests from spurious 0-test overwrites while keeping all core invariants intact.

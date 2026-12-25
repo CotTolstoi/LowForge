@@ -172,7 +172,7 @@ def test_phase_offload_count_persists_across_commits_and_resets_on_new_phase(tmp
 
 
 def test_constructive_guard_feedback_prompt_and_invariants() -> None:
-    assert VERSION == "1.7.1"
+    assert VERSION == "1.7.2"
     assert tool_surface_digest() == "3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9"
     assert "no git binary" in REPL_CODE_PROMPT
     assert "do NOT revert your correct production fix" in REPL_CODE_PROMPT
