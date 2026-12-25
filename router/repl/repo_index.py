@@ -955,14 +955,117 @@ class RepoGraph:
                     return results
         return results
 
+    def _expand_grep_paths(self, paths: list[str]) -> list[str]:
+        targets: list[str] = []
+        seen: set[str] = set()
+        for raw in paths:
+            norm = str(raw or "").replace("\\", "/").strip()
+            while norm.startswith("./"):
+                norm = norm[2:]
+            norm = norm.rstrip("/")
+            if not norm or norm == ".":
+                candidate = self.root
+                rel_prefix = ""
+            else:
+                parts = Path(norm).parts
+                if Path(norm).is_absolute() or ".." in parts or any(p == ".git" for p in parts):
+                    continue
+                candidate = (self.root / norm)
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(self.root):
+                    continue
+                rel_prefix = norm
+            if candidate.is_symlink():
+                continue
+            if candidate.is_file():
+                if rel_prefix and rel_prefix not in seen:
+                    seen.add(rel_prefix)
+                    targets.append(rel_prefix)
+                continue
+            if not candidate.is_dir():
+                continue
+            dir_files: list[str] = []
+            for base, dirs, names in os.walk(candidate, followlinks=False):
+                base_path = Path(base)
+                dirs[:] = sorted(
+                    d for d in dirs
+                    if not (base_path / d).is_symlink()
+                    and d.lower() not in _IMPORT_GRAPH_EXCLUDED
+                    and not d.startswith(".")
+                )
+                for fname in sorted(names):
+                    if fname.startswith("."):
+                        continue
+                    fpath = base_path / fname
+                    if fpath.is_symlink() or not fpath.is_file():
+                        continue
+                    try:
+                        if fpath.stat().st_size > MAX_FILE:
+                            continue
+                    except OSError:
+                        continue
+                    if not (fname.endswith((".py", ".pyi", ".rst", ".md", ".txt", ".cfg", ".ini", ".toml", ".yaml", ".yml", ".json", ".js", ".ts"))):
+                        continue
+                    rel = fpath.relative_to(self.root).as_posix()
+                    dir_files.append(rel)
+                    if len(dir_files) >= 600:
+                        break
+                if len(dir_files) >= 600:
+                    break
+            for rel in sorted(dir_files):
+                if rel not in seen:
+                    seen.add(rel)
+                    targets.append(rel)
+        return targets
+
+    def _scan_grep_targets(
+        self,
+        rx: re.Pattern[str],
+        targets: list[str],
+        limit: int,
+        *,
+        is_test: bool = False,
+    ) -> list[dict[str, Any]]:
+        hits: list[dict[str, Any]] = []
+        if limit <= 0:
+            return hits
+        for rel in targets:
+            lines = self._lines.get(rel)
+            if lines is None:
+                target = self.root / rel
+                if target.is_file() and not target.is_symlink():
+                    try:
+                        if target.stat().st_size > MAX_FILE:
+                            continue
+                        lines = target.read_text(encoding="utf-8-sig").splitlines()
+                    except (OSError, UnicodeError):
+                        lines = []
+                else:
+                    lines = []
+            for idx, line in enumerate(lines, 1):
+                if rx.search(line):
+                    hit: dict[str, Any] = {"path": rel, "line": idx, "text": line}
+                    if is_test:
+                        hit["is_test"] = True
+                    hits.append(hit)
+                    if len(hits) >= limit:
+                        return hits
+        return hits
+
     def grep(
         self,
         pattern: str,
         *,
         paths: list[str] | None = None,
         max_hits: int = 50,
+        include_tests: bool = True,
+        prod_limit: int = 30,
+        test_limit: int = 20,
     ) -> list[dict[str, Any]]:
-        """Search cached production file lines (or specified paths) for pattern."""
+        """Search cached production file lines (or specified paths/directories and tests) for pattern."""
         if not pattern:
             return []
         try:
@@ -971,34 +1074,24 @@ class RepoGraph:
             rx = re.compile(re.escape(pattern))
 
         if paths:
-            targets = []
-            for raw in paths:
-                norm = raw.replace("\\", "/")
-                while norm.startswith("./"):
-                    norm = norm[2:]
-                if norm not in targets:
-                    targets.append(norm)
-        else:
-            targets = self.ranked_files()
+            targets = self._expand_grep_paths(paths)
+            return self._scan_grep_targets(rx, targets, max_hits)
 
-        hits: list[dict[str, Any]] = []
-        for rel in targets:
-            lines = self._lines.get(rel)
-            if lines is None:
-                target = self.root / rel
-                if target.is_file() and not target.is_symlink():
-                    try:
-                        lines = target.read_text(encoding="utf-8-sig").splitlines()
-                    except (OSError, UnicodeError):
-                        lines = []
-                else:
-                    lines = []
-            for idx, line in enumerate(lines, 1):
-                if rx.search(line):
-                    hits.append({"path": rel, "line": idx, "text": line})
-                    if len(hits) >= max_hits:
-                        return hits
-        return hits
+        prod_targets = self.ranked_files()
+        effective_prod_limit = min(max_hits, prod_limit) if include_tests else max_hits
+        prod_hits = self._scan_grep_targets(rx, prod_targets, effective_prod_limit, is_test=False)
+        if not include_tests or test_limit <= 0 or len(prod_hits) >= max_hits:
+            return prod_hits
+
+        prod_set = set(prod_targets)
+        test_targets = [
+            rel
+            for rel, fpath in _walk_py_files(self.root, _IMPORT_GRAPH_EXCLUDED, exclude_tests=False)
+            if rel not in prod_set and ImportGraph.is_test_path(rel) and fpath.stat().st_size <= MAX_FILE
+        ]
+        rem = min(test_limit, max_hits - len(prod_hits))
+        test_hits = self._scan_grep_targets(rx, test_targets, rem, is_test=True)
+        return [*prod_hits, *test_hits]
 
 
 def build_pagerank_repo_map(root: Path, target_tokens: int = 4000) -> str:

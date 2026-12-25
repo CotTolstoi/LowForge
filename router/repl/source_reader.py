@@ -11,6 +11,43 @@ from ..workspace import linked, safe
 
 READ_BUDGET = 32_000
 _SAFE_ARCHIVE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_DIR_LIST_SKIP = {
+    ".git", ".hg", ".svn", ".venv", "venv", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", "node_modules",
+}
+_DIR_LIST_CAP = 80
+
+
+def _format_directory_listing(name: str, path: Path, root: Path) -> str:
+    """Return a bounded sorted directory listing for workspace directories."""
+    norm = name.replace("\\", "/").strip().rstrip("/") or "."
+    resolved_root = Path(root).resolve()
+    dirs: list[str] = []
+    files: list[str] = []
+    try:
+        entries = list(path.iterdir())
+    except OSError as error:
+        raise ValueError(f"Cannot list {name}: {type(error).__name__}") from error
+    for entry in entries:
+        ename = entry.name
+        if ename in _DIR_LIST_SKIP or ename.startswith(".") or entry.is_symlink():
+            continue
+        try:
+            if not entry.resolve().is_relative_to(resolved_root):
+                continue
+            if entry.is_dir():
+                dirs.append(f"  {ename}/\n")
+            elif entry.is_file():
+                files.append(f"  {ename}\n")
+        except OSError:
+            continue
+    items = [*sorted(dirs), *sorted(files)]
+    total = len(items)
+    shown = items[:_DIR_LIST_CAP]
+    body = "".join(shown) if shown else "  (empty)\n"
+    if total > _DIR_LIST_CAP:
+        body += f"  [+{total - _DIR_LIST_CAP} more entries]\n"
+    return f"--- dir: {norm}/ ({total} entries) ---\n{body}"
 
 
 def _line_hash(line: str) -> str:
@@ -116,12 +153,29 @@ def read_files(
         if grep_pattern:
             scope_paths = [name for name, _p, is_arc in resolved if not is_arc] or None
             hits = graph.grep(grep_pattern, paths=scope_paths)
-            grep_lines = [f"--- grep: {grep_pattern} ---\n"]
-            if not hits:
-                grep_lines.append("(no grep matches)\n")
+            if scope_paths is None:
+                prod_hits = [h for h in hits if not h.get("is_test")]
+                test_hits = [h for h in hits if h.get("is_test")]
+                grep_lines = [f"--- grep: {grep_pattern} ---\n"]
+                if not prod_hits and not test_hits:
+                    grep_lines.append("(no grep matches)\n")
+                else:
+                    if prod_hits:
+                        for hit in prod_hits:
+                            grep_lines.append(f"{hit['path']}:{hit['line']}|{hit['text']}\n")
+                    else:
+                        grep_lines.append("(no production grep matches)\n")
+                    if test_hits:
+                        grep_lines.append(f"--- grep (tests): {grep_pattern} ---\n")
+                        for hit in test_hits:
+                            grep_lines.append(f"{hit['path']}:{hit['line']}|{hit['text']}\n")
             else:
-                for hit in hits:
-                    grep_lines.append(f"{hit['path']}:{hit['line']}|{hit['text']}\n")
+                grep_lines = [f"--- grep: {grep_pattern} ---\n"]
+                if not hits:
+                    grep_lines.append("(no grep matches)\n")
+                else:
+                    for hit in hits:
+                        grep_lines.append(f"{hit['path']}:{hit['line']}|{hit['text']}\n")
             grep_sec = "".join(grep_lines)
             available = READ_BUDGET - sum(map(len, sections)) - reserve
             if len(grep_sec) <= available:
@@ -132,6 +186,18 @@ def read_files(
                 return "".join(sections)
 
     for name, path, is_archive in resolved:
+        available = READ_BUDGET - sum(map(len, sections)) - reserve
+        if not is_archive and path.is_dir():
+            listing = _format_directory_listing(name, path, root)
+            if len(listing) <= available:
+                sections.append(listing)
+            elif sections:
+                omitted.append(name)
+            elif available > 64:
+                sections.append(listing[: available - 18].rstrip() + "\n[truncated]\n")
+            else:
+                omitted.append(name)
+            continue
         try:
             if not path.is_file():
                 raise ValueError("Expected a regular file")
