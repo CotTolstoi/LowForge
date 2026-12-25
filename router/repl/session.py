@@ -735,7 +735,16 @@ class Session:
             self.last_output_metrics["result_offloaded"] = admitted.blob_id is not None
         text = admitted.text
         if digests:
-            text += "\n" + render_result({"test_digests": digests})
+            compact_digests = []
+            for row in digests:
+                item = dict(row)
+                nodeids = item.pop("passed_nodeids", None)
+                if isinstance(nodeids, list):
+                    item["passed_nodeids_count"] = len(nodeids)
+                elif "passed_nodeids_count" not in item:
+                    item["passed_nodeids_count"] = 0
+                compact_digests.append(item)
+            text += "\n" + render_result({"test_digests": compact_digests})
         return text + redirect
 
     def after_patch(self, changed: list[str], revision: str,

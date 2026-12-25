@@ -37,6 +37,32 @@ class TestDigest:
     passed_nodeids: list[str] = field(default_factory=list)
     filtered_log: str = ""
 
+    def __repr__(self) -> str:
+        groups = self.failure_groups
+        if len(groups) > 5:
+            fg_repr = "[" + ", ".join(repr(g) for g in groups[:5]) + f", ... (+{len(groups) - 5} more)]"
+        else:
+            fg_repr = repr(groups)
+        if len(fg_repr) > 2000:
+            fg_repr = fg_repr[:1980] + "...]"
+        prefix = (
+            f"TestDigest(workspace_rev={self.workspace_rev!r}, scope={self.scope!r}, "
+            f"passed={self.passed}, failed={self.failed}, errors={self.errors}, "
+            f"skipped={self.skipped}, duration_sec={self.duration_sec!r}, "
+            f"failure_groups={fg_repr}, full_log_blob_id={self.full_log_blob_id!r}, "
+            f"passed_nodeids_count={len(self.passed_nodeids)}, filtered_log="
+        )
+        budget = max(0, 3900 - len(prefix) - 1)
+        fl = self.filtered_log
+        fl_repr = repr(fl)
+        if len(fl_repr) > budget:
+            keep = max(0, budget - 24)
+            fl_repr = repr((fl[:keep] + "... [truncated]") if keep else "[truncated]")
+            while len(fl_repr) > budget and keep > 0:
+                keep = max(0, keep - max(16, (len(fl_repr) - budget) // 2 + 8))
+                fl_repr = repr((fl[:keep] + "... [truncated]") if keep else "[truncated]")
+        return prefix + fl_repr + ")"
+
 
 def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
                 full_log_blob_id: str, workspace: Path = Path("/workspace")) -> TestDigest:
