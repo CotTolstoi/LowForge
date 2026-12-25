@@ -491,6 +491,8 @@ class Session:
         self.verification = VerificationState()
         self.low_coverage = LowCoverageGuard()
         self.behavioral_smoke_revision: str | None = None
+        self.failed_check: tuple[str, str] | None = None  # (revision, message) of the latest failed own check
+        self._failed_check_reminders: set[str] = set()
         self.workspace_seq: int = 0
         self.edit_failure_counts: dict[str, int] = {}
         self.current_epoch: int = 0
@@ -638,7 +640,7 @@ class Session:
         gate_enabled = self.phase is None and getattr(self, "patch_gate", True)
         window = getattr(self, "run_window", None) if gate_enabled else None
         self.phase = phase
-        self.behavioral_smoke_revision = None
+        self._reset_behavioral_smoke()
         self._phase_offload_count = 0
         self._verified_hook_revisions = set()
         phase_budget = self.max_turns if remaining_calls is None else max(1, remaining_calls)
@@ -753,9 +755,12 @@ class Session:
         else:
             op = "cancel" if args.pop("cancel") else "poll"
         result = self.container.request(op, workspace_rev=revision, **args)
-        if (answer["_repl_tool"] == "py_repl" and result.get("status") == "ok"
-                and _behavioral_contract_check(code)):
-            self.behavioral_smoke_revision = revision
+        if answer["_repl_tool"] == "py_repl" and _behavioral_contract_check(code):
+            if result.get("status") == "ok":
+                self.behavioral_smoke_revision = revision
+                self.failed_check = None
+            elif (result.get("error") or {}).get("type") == "AssertionError":
+                self.failed_check = (revision, str(result["error"].get("message") or "")[:300])
         digests = result.pop("test_digests", [])
         sel_targets, sel_k = ([], "")
         if answer["_repl_tool"] == "py_repl":
@@ -981,6 +986,31 @@ class Session:
 
     def _reset_behavioral_smoke(self) -> None:
         self.behavioral_smoke_revision = None
+        self.failed_check = None
+
+    def own_check_status(self, revision: str) -> str:
+        """Outcome of the latest behavioral assert on this exact revision: passed, failed or none."""
+        failed = getattr(self, "failed_check", None)
+        if failed is not None and failed[0] == revision:
+            return "failed"
+        return "passed" if getattr(self, "behavioral_smoke_revision", None) == revision else "none"
+
+    def failed_check_reminder(self, revision: str) -> str | None:
+        """Ask once per revision to resolve a failed own check; a second finish is accepted as unverified."""
+        if self.own_check_status(revision) != "failed":
+            return None
+        reminded = getattr(self, "_failed_check_reminders", None)
+        if reminded is None:
+            reminded = self._failed_check_reminders = set()
+        if revision in reminded:
+            return None
+        reminded.add(revision)
+        detail = f" ({redact(self.failed_check[1])})" if self.failed_check[1] else ""
+        return (
+            f"Your latest py_repl assert check failed on this revision{detail} and was not re-run. Fix the code, or, "
+            "if the expectation was wrong, re-run the corrected check so that it passes. "
+            "Finishing again without a passing check will report this change as unverified."
+        )
 
     def sync_completion(self, revision: str) -> CompletionLoop:
         digest = (

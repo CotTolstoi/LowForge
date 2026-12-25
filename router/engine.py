@@ -986,6 +986,11 @@ class Engine:
 
                 blocker = repl_session.finish_blocker(revision,workspace.changes())
                 if blocker is None:
+                    reminder = (repl_session.failed_check_reminder(revision)
+                                if hasattr(repl_session, 'failed_check_reminder') else None)
+                    if reminder:
+                        repl_completion_event('guard_rejection', revision, message=reminder, hook='failed_own_check')
+                        return reminder
                     digest = repl_session.verification.passing_digest(revision) or repl_session.verification.digest
                     # Recompute cumulative phase deltas from a newline-normalized snapshot.
                     # This avoids treating CRLF-only differences as substantive edits.
@@ -2239,11 +2244,16 @@ class Engine:
                         save()
                         continue
                 final_kwargs = {}
+                final_digest = None
+                own_check = 'none'
                 if repl_session:
                     from .repl.session import repl_revision as _repl_rev
                     final_rev = _repl_rev(workspace.work, workspace=workspace)
+                    final_digest = repl_session.verification.passing_digest(final_rev)
+                    if hasattr(repl_session, 'own_check_status'):
+                        own_check = repl_session.own_check_status(final_rev)
                     final_kwargs = {
-                        'repl_test_digest': repl_session.verification.passing_digest(final_rev),
+                        'repl_test_digest': final_digest,
                         'repl_guard_passed': True,
                     }
                 ok, report = verification.run_all(final=True, **final_kwargs)
@@ -2325,8 +2335,14 @@ class Engine:
                             log('Ескалація супервізору не вдалася; продовжую зі звітом перевірки: '+str(error)[:1000])
                             save()
                     continue
-                has_test_evidence=(has_current_test_evidence(verification,workspace) or
-                                   bool(repl_session and repl_session.verification.collected))
+                has_test_evidence=has_current_test_evidence(verification,workspace) or final_digest is not None
+                if own_check == 'failed' and self.final_verifier is None:
+                    has_test_evidence=False  # The model's own check contradicts the change and was never resolved.
+                if repl_session:
+                    run['verification_evidence']={
+                        'tests_passed':final_digest.passed if final_digest else 0,
+                        'test_scope':final_digest.scope if final_digest else None,
+                        'own_check':own_check}
                 run['completion_basis']=('behavioral_check' if has_test_evidence else
                     'changed_code_unverified' if workspace.changes() else 'no_change_unverified')
                 run['verification_status']='verified' if has_test_evidence else 'unverified'

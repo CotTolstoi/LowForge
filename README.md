@@ -59,6 +59,7 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
   "exit_code": 0,
   "termination_kind": null,
   "verification_status": "verified",
+  "verification_evidence": {"tests_passed": 45, "test_scope": "selected", "own_check": "passed"},
   "calls": 4,
   "steps": 2,
   "duration_seconds": 7.205,
@@ -68,7 +69,7 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
 }
 ```
 
-**Check `verification_status`, not only the exit code.** `verified` means that LowForge's own checks passed; `unverified` means that no test confirmed the change, although it was still copied back and the exit code is `0`. Neither guarantees that the change is correct, so review it before you merge.
+**Check `verification_status`, not only the exit code.** `verified` means that LowForge's own checks passed; `unverified` means that no test confirmed the change, or that the agent's own last check failed. The change is still copied back, and the exit code is `0`. In Docker mode, `verification_evidence` shows how many tests passed and whether the agent's own check of the change `passed`, `failed`, or was not run (`none`). Neither guarantees that the change is correct, so review it before you merge.
 
 ## Configuration
 

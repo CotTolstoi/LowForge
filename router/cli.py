@@ -170,6 +170,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "exit_code": outcome["exit_code"],
         "termination_kind": run_record.get("termination_kind"),
         "verification_status": run_record.get("verification_status"),
+        "verification_evidence": run_record.get("verification_evidence"),
         "calls": run_record.get("calls"),
         "steps": run_record.get("step"),
         "duration_seconds": outcome["elapsed"],
