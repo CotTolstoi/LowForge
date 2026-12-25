@@ -49,10 +49,15 @@ class CompletionLoop:
 class Progress:
     max_turns: int
     exploration_limit: int = 5
+    research_limit: int = 8
     turns_used: int = 0
     repl_turns_since_patch: int = 0
+    research_turns_since_patch: int = 0
+    post_patch_repl_turns: int = 0
     patches_applied: int = 0
     tests_run_since_patch: int = 0
+    passing_test_since_patch: bool = False
+    suggested_test_target: str | None = None
     consecutive_identical_failures: int = 0
     consecutive_single_reads: int = 0
     _last_failure_sig: tuple[int, frozenset[str]] | None = None
@@ -61,29 +66,58 @@ class Progress:
     def turn(self, *, repl: bool = False) -> None:
         self.turns_used += 1
         self.repl_turns_since_patch += int(repl)
+        if self.patches_applied == 0:
+            self.research_turns_since_patch += 1
+        elif repl:
+            self.post_patch_repl_turns += 1
         if repl:
             self.consecutive_single_reads = 0
 
-    def record_read_files(self, paths_count: int, *, has_search: bool = False) -> None:
-        if paths_count == 1 and not has_search:
+    def record_read_files(
+        self,
+        paths_count: int,
+        *,
+        has_search: bool = False,
+        has_line_range: bool = False,
+        parallel_batch: bool = False,
+    ) -> None:
+        if parallel_batch:
+            self.consecutive_single_reads = 0
+        elif paths_count == 1 and not has_search and not has_line_range:
             self.consecutive_single_reads += 1
         else:
             self.consecutive_single_reads = 0
 
-    def patch_applied(self) -> None:
+    def patch_applied(self, *, suggested_test: str | None = None) -> None:
         self.patches_applied += 1
         self.repl_turns_since_patch = 0
+        self.research_turns_since_patch = 0
+        self.post_patch_repl_turns = 0
         self.tests_run_since_patch = 0
+        self.passing_test_since_patch = False
+        self.suggested_test_target = suggested_test
         self.consecutive_single_reads = 0
 
-    def test_completed(self, failed: int, error_hashes: frozenset[str]) -> None:
-        self.tests_run_since_patch += 1
+    def test_completed(
+        self,
+        failed: int,
+        error_hashes: frozenset[str],
+        *,
+        passed: int | None = None,
+        synthetic_error: bool = False,
+    ) -> None:
         self.consecutive_single_reads = 0
-        if not failed and not error_hashes:
+        if synthetic_error:
+            return
+        self.tests_run_since_patch += 1
+        if not failed and not error_hashes and (passed is None or passed > 0):
             self._failures.clear()
             self.consecutive_identical_failures = 0
             self._last_failure_sig = None
+            self.passing_test_since_patch = True
+            self.post_patch_repl_turns = 0
         else:
+            self.passing_test_since_patch = False
             sig = (failed, error_hashes)
             if sig == self._last_failure_sig:
                 self.consecutive_identical_failures += 1
@@ -106,6 +140,22 @@ class Progress:
         if self.repl_turns_since_patch >= self.exploration_limit:
             notices.append(f"{self.repl_turns_since_patch} exploration turns without a patch. "
                            "Synthesize findings and submit your next patch batch or report the blocker.")
+        elif self.patches_applied == 0 and self.research_turns_since_patch >= self.research_limit:
+            notices.append(
+                f"{self.research_turns_since_patch} research turns without a patch. "
+                "Synthesize findings, use read_files(symbol_queries=[...]) or read_files(grep_pattern=...) "
+                "for any remaining lookup, and submit a minimal patch when ready."
+            )
+        if self.patches_applied > 0 and not self.passing_test_since_patch and self.post_patch_repl_turns >= 3:
+            target_hint = (
+                f"print(lf.test.run(targets=[{self.suggested_test_target!r}]))"
+                if self.suggested_test_target
+                else "print(lf.test.run(targets=['path/to/relevant_test.py']))"
+            )
+            notices.append(
+                f"{self.post_patch_repl_turns} post-edit py_repl turns without a passing test run. "
+                f"Run existing targeted tests via {target_hint} instead of manual reproduction scripts."
+            )
         if self.turns_used >= math.ceil(0.6 * self.max_turns) and self.patches_applied == 0:
             notices.append(">60% turn budget spent with no code changes. Stop broad exploration "
                            "and apply a minimal working patch now.")

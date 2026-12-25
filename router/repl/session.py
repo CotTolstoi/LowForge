@@ -617,7 +617,11 @@ class Session:
 
     def turn(self, answer: dict[str, Any], used: int) -> None:
         self.pending = answer.pop("_tool_exchange")
-        self.progress.turn(repl=answer.get("_repl_tool") == "py_repl")
+        has_repl = (
+            answer.get("_repl_tool") == "py_repl"
+            or any(c.get("tool") == "py_repl" for c in (answer.get("_repl_calls") or []))
+        )
+        self.progress.turn(repl=has_repl)
         self.progress.turns_used += max(0, used - 1)
 
     def _get_served_lock(self) -> threading.Lock:
@@ -644,6 +648,8 @@ class Session:
                     progress.record_read_files(
                         len(args.get("paths") or []),
                         has_search=bool(args.get("symbol_queries") or args.get("grep_pattern")),
+                        has_line_range=bool(args.get("start_line") is not None or args.get("end_line") is not None),
+                        parallel_batch=bool(answer.get("_repl_parallel_batch", False)),
                     )
                 turn = progress.turns_used if progress is not None else 0
                 try:
@@ -685,9 +691,12 @@ class Session:
                 except Exception:
                     pass
             runner_kind = "django_runtests" if "runtests.py" in code else "unittest"
-            runner_passed = self.verification.record_repl_runner_pass(
+            runner_digest = self.verification.record_repl_runner_pass(
                 revision, "\n".join(parts), runner=runner_kind
-            ) is not None
+            )
+            runner_passed = runner_digest is not None
+            if runner_digest is not None:
+                self.progress.test_completed(0, frozenset(), passed=runner_digest.passed)
         obs_dir = getattr(self, "obs_archive_dir", None)
         env_unviable_hook = False
         for row in digests:
@@ -705,8 +714,18 @@ class Session:
             groups = [FailureGroup(**group) for group in data.pop("failure_groups")]
             digest = TestDigest(**data, failure_groups=groups)
             if digest.workspace_rev == revision:
-                self.progress.test_completed(digest.failed + digest.errors,
-                                             frozenset(group.fingerprint for group in groups))
+                synthetic_no_targets = (
+                    digest.passed == 0
+                    and digest.failed == 0
+                    and digest.errors > 0
+                    and "pass targeted test file(s)" in str(digest.filtered_log or "")
+                )
+                self.progress.test_completed(
+                    digest.failed + digest.errors,
+                    frozenset(group.fingerprint for group in groups),
+                    passed=digest.passed,
+                    synthetic_error=synthetic_no_targets,
+                )
                 if digest.scope == "all":
                     if not _is_empty_zero_test_overwrite(self.verification.digest, digest):
                         self.verification.digest = digest
@@ -764,7 +783,11 @@ class Session:
 
             candidates = suggest_candidate_tests(self.workspace, last_changed, limit=5)
             if candidates:
-                redirect += "\nSuggested targeted test files: " + ", ".join(candidates)
+                self.progress.suggested_test_target = candidates[0]
+                redirect += (
+                    f"\nNext: call print(lf.test.run(targets=[{candidates[0]!r}]))"
+                    "\nSuggested targeted test files: " + ", ".join(candidates)
+                )
         if (digests or runner_passed) and answer["_repl_tool"] in ("py_repl", "py_poll"):
             passing = self.verification.passing_digest(revision)
             if passing is not None:
@@ -829,12 +852,20 @@ class Session:
                 report["lsp_unavailable"] = type(error).__name__
         details = admit(render_result(report), self.blobs, kind="fast_gate", turn_id=revision).text
         self.patch_notice = "Auto Fast Gate: " + details
-        if changed and getattr(getattr(self, "verification", None), "collection_deferred", False):
+        ver_state = getattr(self, "verification", None)
+        if changed and (
+            getattr(ver_state, "collection_deferred", False)
+            or getattr(ver_state, "allow_scoped", False)
+        ):
             from .test_tools import suggest_candidate_tests
 
             candidates = suggest_candidate_tests(self.workspace, changed, limit=5)
             if candidates:
-                self.patch_notice += "\nSuggested targeted test files: " + ", ".join(candidates)
+                self.progress.suggested_test_target = candidates[0]
+                self.patch_notice += (
+                    f"\nNext: call print(lf.test.run(targets=[{candidates[0]!r}]))"
+                    "\nSuggested targeted test files: " + ", ".join(candidates)
+                )
         self.verification.fast_revision = revision if report.get("ok", True) else None
         self.verification.smoke_revision = None
 

@@ -62,6 +62,19 @@ def _django_target_to_label(workspace: Path, raw: str) -> str:
     return target
 
 
+def _is_actual_test_file(rel: str) -> bool:
+    """Return True for genuine test modules and False for framework test helpers/fixtures."""
+    norm = str(rel or "").replace("\\", "/").lstrip("./")
+    p = Path(norm)
+    low = p.name.lower()
+    if not low.endswith(".py") or low in {"__init__.py", "conftest.py", "runtests.py", "setup.py", "manage.py"}:
+        return False
+    dir_parts_low = {part.lower() for part in p.parts[:-1]}
+    if dir_parts_low & {"testing", "fixtures", "roots"}:
+        return False
+    return low.startswith("test_") or low.endswith("_test.py") or low == "tests.py"
+
+
 def suggest_candidate_tests(
     workspace: Path,
     modified: list[str] | None,
@@ -110,27 +123,21 @@ def suggest_candidate_tests(
                 stack.append(entry.path)
             elif name.endswith(".py"):
                 py_files += 1
-                low = name.lower()
-                if low in {"__init__.py", "conftest.py", "runtests.py"}:
-                    continue
                 rel = Path(entry.path).relative_to(workspace).as_posix()
-                parts_low = {part.lower() for part in Path(rel).parts}
-                if (
-                    parts_low & {"test", "tests", "testing"}
-                    or low.startswith("test_")
-                    or low.endswith("_test.py")
-                    or low == "tests.py"
-                ):
+                if _is_actual_test_file(rel):
                     test_files.append(rel)
 
     dep_set: set[str] = set()
     if py_files <= LARGE_REPO_PY_THRESHOLD:
         try:
-            dep_set = set(ImportGraph(workspace).dependent_tests(norm_modified))
+            dep_set = {
+                rel for rel in ImportGraph(workspace).dependent_tests(norm_modified)
+                if _is_actual_test_file(rel)
+            }
         except OSError:
             dep_set = set()
 
-    scored: list[tuple[int, int, str]] = []
+    scored: list[tuple[int, int, int, str]] = []
     seen: set[str] = set()
     for rel in sorted(dict.fromkeys([*dep_set, *test_files])):
         if rel in seen:
@@ -141,11 +148,21 @@ def suggest_candidate_tests(
         low_rel = rel.lower()
         t_stem = p.stem.lower()
         stripped_stem = t_stem[5:] if t_stem.startswith("test_") else (t_stem[:-5] if t_stem.endswith("_test") else t_stem)
+        parent_low = p.parent.name.lower() if p.parent.name else ""
         parts_low = {part.lower() for part in p.parts}
         for s in stems:
+            if t_stem == "tests" and parent_low:
+                if parent_low == s:
+                    score += 28
+                elif len(s) >= 4 and (
+                    parent_low.startswith(s + "_")
+                    or parent_low.endswith("_" + s)
+                    or s in parent_low
+                ):
+                    score += 22
             if stripped_stem == s or t_stem == f"test_{s}":
                 score += 25
-            elif len(s) >= 4 and (s in stripped_stem or stripped_stem in s and len(stripped_stem) >= 4):
+            elif len(s) >= 4 and (s in stripped_stem or (stripped_stem in s and len(stripped_stem) >= 4)):
                 score += 12
             elif len(s) >= 4 and s in low_rel:
                 score += 6
@@ -155,10 +172,10 @@ def suggest_candidate_tests(
             elif len(tok) >= 4 and any(tok in part for part in parts_low):
                 score += 8
         if score > 0:
-            scored.append((-score, len(rel), rel))
+            scored.append((-score, len(p.parts), len(rel), rel))
 
     scored.sort()
-    return [rel for _, _, rel in scored[:limit]]
+    return [rel for _, _, _, rel in scored[:limit]]
 
 
 def _parse_unittest_output(
