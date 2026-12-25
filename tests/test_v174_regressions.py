@@ -195,9 +195,10 @@ def test_edit_lines_accepts_the_revision_shown_for_a_file_with_bom(tmp_path):
 
     _, ws = workspace_with(tmp_path, {"a.py": b"\xef\xbb\xbfx = 1\ny = 2\n"})
     rev = re.search(r"rev:(\w+)", read_files(ws.work, ["a.py"]))[1]
-    batch = apply_batch(ws, [{"type": "edit_lines", "path": "a.py", "start_line": 1, "end_line": 1,
-                              "expected_rev": rev, "file_rev": rev, "new": "x = 5", "content": "x = 5\n"}])
-    assert "E_STALE_CHECKSUM" not in [o.code for o in batch.outcomes]
+    batch = apply_batch(ws, [{"type": "edit_lines", "path": "a.py", "file_rev": rev,
+                              "edits": [{"start_line": 2, "end_line": 2, "new_lines": "y = 5"}]}])
+    assert [(o.status, o.code) for o in batch.outcomes] == [("ok", None)]
+    assert (ws.work / "a.py").read_bytes() == b"\xef\xbb\xbfx = 1\ny = 5\n"
 
 
 def test_a_stream_with_a_new_id_in_every_chunk_is_one_call():
