@@ -34,6 +34,13 @@ compileall.compile_dir("/workspace", quiet=2, invalidation_mode=py_compile.PycIn
 """
 
 
+def _docker(*args: str, timeout: int, check: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run docker out of reach of the terminal: its Ctrl-C would also interrupt the cleanup of the sandbox."""
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=check,
+                          start_new_session=os.name == "posix",
+                          creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+
+
 class ReplContainer:
     def __init__(self, workspace: Path, skills: Path, session: Path, image: str = DEFAULT_REPL_IMAGE):
         self.workspace = workspace.resolve(strict=True)
@@ -71,7 +78,7 @@ class ReplContainer:
 
     def start(self) -> None:
         uid, gid = self.sandbox_ids
-        args = ["docker", "run", "--detach", "--init", "--pull=never",
+        args = ["run", "--detach", "--init", "--pull=never",
                 "--name", self.name, "--network=none", "--pids-limit=64", "--memory=1g",
                 "--cpus=2", "--read-only", "--cap-drop=ALL",
                 "--security-opt=no-new-privileges", "--user", f"{uid}:{gid}",
@@ -82,9 +89,13 @@ class ReplContainer:
                 "--mount", self._mount(self.sockets, "/run/lf"),
                 "--mount", self._mount(self.artifacts, "/tmp/lf_run"),
                 self.image]
-        launch = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        try:
+            launch = _docker(*args, timeout=30)
+        except subprocess.TimeoutExpired:
+            _docker("rm", "--force", self.name, timeout=20)
+            raise
         if launch.returncode:
-            subprocess.run(["docker", "rm", "--force", self.name], capture_output=True, timeout=10)
+            _docker("rm", "--force", self.name, timeout=10)
             raise RuntimeError("Could not start REPL container: " + launch.stderr.strip()[-1500:])
         self.started = True
         try:
@@ -97,9 +108,8 @@ class ReplContainer:
     def _precompile(self) -> None:
         """Warm the pycache in the background; without it every new Python process compiles from source."""
         with contextlib.suppress(OSError, subprocess.SubprocessError):  # only an optimisation
-            subprocess.run(["docker", "exec", "--detach", "--env", "PYTHONDONTWRITEBYTECODE=", self.name,
-                            "timeout", "120", "nice", "python", "-W", "ignore", "-c", _WARM_PYCACHE],
-                           capture_output=True, timeout=10)
+            _docker("exec", "--detach", "--env", "PYTHONDONTWRITEBYTECODE=", self.name,
+                    "timeout", "120", "nice", "python", "-W", "ignore", "-c", _WARM_PYCACHE, timeout=10)
 
     def _ready(self) -> None:
         deadline = time.monotonic() + 10
@@ -117,8 +127,7 @@ class ReplContainer:
         try:
             return self.client.request(op, **kwargs)
         except OSError as error:
-            inspect = subprocess.run(["docker", "inspect", "--format={{.State.Running}}", self.name],
-                                     capture_output=True, text=True, timeout=10, check=True)
+            inspect = _docker("inspect", "--format={{.State.Running}}", self.name, timeout=10, check=True)
             if inspect.stdout.strip() != "false":
                 # The sandbox is alive but busy: tell the model instead of losing the whole run.
                 return {"status": "timeout", "job_id": None, "stdout": "", "stderr": "",
@@ -126,7 +135,7 @@ class ReplContainer:
                                   f"The sandbox did not answer in time ({type(error).__name__}). Another job is "
                                   "probably still running; poll or cancel it, then retry."},
                         "blobs_created": [], "duration_ms": 0, "repl_restarted": False}
-            subprocess.run(["docker", "start", self.name], capture_output=True, check=True, timeout=30)
+            _docker("start", self.name, timeout=30, check=True)
             self._ready()
             return {"status": "error", "job_id": None, "stdout": "", "stderr": "",
                     "error": {"type": "ReplRestarted", "message": "Daemon restarted. Retry the inspection if needed.",
@@ -134,7 +143,7 @@ class ReplContainer:
 
     def close(self) -> None:
         if self.started:
-            subprocess.run(["docker", "rm", "--force", self.name], capture_output=True, check=True, timeout=20)
+            _docker("rm", "--force", self.name, timeout=20, check=True)
             self.started = False
 
     def release_sockets(self) -> None:

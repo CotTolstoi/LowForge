@@ -30,6 +30,7 @@ All notable changes to LowForge are documented in this file.
 - **Project layouts:** `src/` packages are importable in every check; test files of Go, Ruby, C#, Java and Kotlin are recognised.
 
 ### Fixed: sandbox and files
+- **Ctrl-C:** pressing it during startup, or twice, no longer leaves a running sandbox behind. The terminal also interrupted the Docker commands that remove it.
 - **Orphan containers:** if LowForge is killed, its sandbox ends by itself after about a minute. The stopped container is not removed.
 - **Encodings:** files that declare another encoding, such as latin-1, can be read and edited and keep it. A file whose encoding is unknown is refused and stays unchanged. Form feeds are kept.
 

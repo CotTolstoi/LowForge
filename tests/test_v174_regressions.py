@@ -4,6 +4,9 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -269,3 +272,23 @@ def test_a_slow_test_listing_is_not_reported_as_no_tests(tmp_path, stdout, notic
     sess.enter_phase(0, "rev")
     assert notice in sess.collection_notice
     assert sess.verification.collection_deferred is deferred
+
+
+@pytest.mark.skipif(os.name != "posix", reason="signals a process group")
+def test_ctrl_c_in_the_terminal_does_not_interrupt_docker(tmp_path):
+    """A terminal sends Ctrl-C to the whole process group, which used to cut off the removal of the sandbox."""
+    fake = tmp_path / "docker"
+    fake.write_text(f"#!/bin/sh\ntouch {tmp_path}/started\nsleep 1\necho removed > {tmp_path}/done\n", encoding="utf-8")
+    fake.chmod(0o755)
+    code = ("import signal; signal.signal(signal.SIGINT, lambda *_: None)\n"  # docker runs in a worker thread
+            "from router.repl.container import _docker; _docker('rm', timeout=20)")
+    run = subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stderr=subprocess.DEVNULL,
+                           cwd=Path(__file__).parents[1], env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    deadline = time.monotonic() + 20
+    while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    os.killpg(run.pid, signal.SIGINT)
+    run.wait(20)
+    while not (tmp_path / "done").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert (tmp_path / "done").exists()
