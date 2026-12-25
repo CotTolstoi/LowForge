@@ -71,12 +71,6 @@ def test_an_unwritable_path_is_reported_without_losing_the_rest_of_the_batch(tmp
     assert batch.committed == ["app.py"] and batch.failed == [path]
 
 
-def test_packages_named_like_build_output_are_part_of_the_working_copy(tmp_path) -> None:
-    ws = make(tmp_path, {"app.py": "", "build/__init__.py": "", "build/core.py": "x = 1\n", "dist/bundle.js": "1"})
-    assert (ws.work / "build/core.py").is_file()
-    assert not (ws.work / "dist").exists()
-
-
 def read(ws: Workspace, **arguments) -> str:
     return str(read_files(ws.work, repo_graph=RepoGraph(ws.work), **arguments))
 

@@ -95,26 +95,11 @@ def _is_build_bin_path(p: PurePosixPath, root: Path | None = None) -> bool:
     return False
 
 
-_AMBIGUOUS_DIRS = {'build', 'dist', 'target', 'obj', 'coverage'}
-
-
-def _is_source_package(path):
-    """A directory named like build output is source when it is itself a Python package."""
-    path = Path(path)
-    return path.name.casefold() in _AMBIGUOUS_DIRS and (path / '__init__.py').is_file()
-
-
-def _skipped_part(p, idx, root):
-    if p.parts[idx].casefold() not in SKIP:
-        return False
-    return root is None or not _is_source_package(Path(root) / Path(*p.parts[:idx + 1]))
-
-
 def private(name, root=None):
     p = PurePosixPath(name.replace('\\', '/'))
     if p.suffix.lower() in ('.pyc', '.pyo') or any(part.startswith('pytest-cache-files-') for part in p.parts):
         return True
-    return any(_skipped_part(p, idx, root) for idx in range(len(p.parts))) or _is_build_bin_path(p, root=root) or any(
+    return any(part.casefold() in SKIP for part in p.parts) or _is_build_bin_path(p, root=root) or any(
         part.lower().startswith('.env') and part.lower() not in ('.env.example', '.env.sample')
         for part in p.parts) or p.name.lower() in ('id_rsa', 'id_ed25519', 'credentials.json', 'secrets.json') or p.suffix.lower() in ('.pem', '.key', '.pfx')
 
@@ -242,7 +227,7 @@ def _scan_entries(root, *, skipped=None, strict_limits=False):
             except OSError:
                 continue
             if is_dir:
-                if _is_private_dir_name(name) and not _is_source_package(entry.path):
+                if _is_private_dir_name(name):
                     continue
                 if name.casefold() == 'bin':
                     bin_flag = bin_dir_cache.get(entry.path)

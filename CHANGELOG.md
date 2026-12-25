@@ -2,6 +2,32 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+### Fixed: lost or damaged work
+- **User edits during a run:** in projects with more than 300 files, publication could overwrite a file that the user saved before the agent first edited it. This is now a conflict. A file that was only touched is no longer one.
+- **Line endings:** editing a CRLF file, or one with a byte order mark, no longer rewrites the whole file.
+- **Unfinished runs:** `lowforge run` keeps the working copy when changes were not published and reports it in `unpublished_work_dir`. It used to delete them.
+- **Failed edits:** the model is always told which edits failed, and a run cannot finish together with one. An edit sent next to another tool call is applied once, not twice.
+- **Interruptions:** `SIGTERM`, `SIGHUP` and Ctrl-C end a run cleanly, remove its container and still produce the JSON result (exit code `130`).
+
+### Fixed: runs that failed for no good reason
+- **Context limit:** a long history is compacted before the request would be refused. With the example configuration from the README, a run could fail after one large `read_files`.
+- **Default limits:** `max_calls` and `max_steps` are `60`, as in the benchmarks, instead of `12` and `5`; `max_step_seconds` is `600`; `max_input_tokens` is `128000` when not set.
+- **Provider errors:** cut or malformed replies are retried, rate limits and loading models get more time, Gemini's retry delay is respected, and errors sent with HTTP 200 are shown.
+- **Weak models:** text without a tool call before any edit no longer counts as finished; raw newlines, decoded arguments, `<tool_call>` text and duplicate call ids are handled.
+- **Unrelated failing test:** in a small project it no longer blocks a checked change, which is published as `unverified`.
+
+### Fixed: search and verification
+- **Search:** `read_files` searches cover whole packages (they stopped after 600 files), share the match limit between files, and say what was left out. Callers are correct in large projects.
+- **Honest status:** a run is `unverified` when the agent's own last check failed, nothing changed, or every test was skipped. An unrelated passing test no longer clears a failure. The result lists its evidence in `verification_evidence`.
+- **Project layouts:** `src/` packages are importable in every check; test files of Go, Ruby, C#, Java and Kotlin are recognised.
+
+### Changed
+- **Speed:** the sandbox reuses compiled bytecode, so imports and test runs start faster.
+- **`lowforge init` template:** uses `deepseek-flash` with current off-peak prices.
+- **Images must be rebuilt** to get the changes that run inside the sandbox.
+
 ## [1.7.3] - 2026-12-25
 
 Release `v1.7.3` makes runs finish reliably: a silent API no longer hangs a run or loses its result, research that never leads to a patch is cut off in time, and the completion guard stops demanding test targets that cannot be run.

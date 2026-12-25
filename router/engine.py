@@ -619,7 +619,8 @@ class Engine:
             else:
                 for command in [c for group in stages(project).values() for c in group]:
                     exe = sys.executable if command[0] == '{python}' else command[0]
-                    in_image = os.environ.get('LOWFORGE_REPL_IMAGE') or project.get('command_sandbox') == 'docker'
+                    # The REPL image ships Node.js, so the host does not need it.
+                    in_image = os.environ.get('LOWFORGE_REPL_IMAGE') and exe in ('node', 'npm', 'npx')
                     if not in_image and not shutil.which(exe):
                         raise ValueError('Не знайдено інструмент перевірки: ' + command[0])
             if previous and previous.get('project_config',{}).get('git_branch'):
