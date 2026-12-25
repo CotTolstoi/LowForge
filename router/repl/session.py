@@ -60,6 +60,19 @@ _SNAPSHOT_EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cach
 _WSL_MNT_RE = re.compile(r"^/mnt/[a-zA-Z](/|$)")
 
 
+def _is_empty_zero_test_overwrite(current: TestDigest | None, candidate: TestDigest) -> bool:
+    return (
+        current is not None
+        and current.workspace_rev == candidate.workspace_rev
+        and current.passed > 0
+        and current.failed == 0
+        and current.errors == 0
+        and candidate.passed == 0
+        and candidate.failed == 0
+        and candidate.errors == 0
+    )
+
+
 def is_wsl(proc_version: Path = Path("/proc/version")) -> bool:
     """Return True when running inside Windows Subsystem for Linux."""
     if os.name != "posix":
@@ -694,12 +707,14 @@ class Session:
                 self.progress.test_completed(digest.failed + digest.errors,
                                              frozenset(group.fingerprint for group in groups))
                 if digest.scope == "all":
-                    self.verification.digest = digest
+                    if not _is_empty_zero_test_overwrite(self.verification.digest, digest):
+                        self.verification.digest = digest
                     if (digest.failed or digest.errors) and _is_env_suite_failure(digest):
                         self.verification.full_suite_unviable = True
                         env_unviable_hook = True
                 elif digest.scope == "selected":
-                    self.verification.selected_digest = digest
+                    if not _is_empty_zero_test_overwrite(self.verification.selected_digest, digest):
+                        self.verification.selected_digest = digest
         redirect = ""
         if answer["_repl_tool"] in ("py_repl", "py_poll"):
             ids = result.get("blobs_created", [])

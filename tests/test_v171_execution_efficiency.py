@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +11,11 @@ from unittest.mock import patch
 import pytest
 
 from router import VERSION
+import router.repl.compaction as compaction_mod
+import router.repl.container as container_mod
 from router.repl.blob_store import BlobStore
+from router.repl.compaction import archive_observation
+from router.repl.container import ReplContainer
 from router.repl.hooks import Progress
 from router.repl.pytest_digest import TestDigest, filter_pytest_log
 from router.repl.session import Session
@@ -337,6 +342,126 @@ def test_verified_revision_hook_validate_errors_and_read_batching_notice(tmp_pat
     assert prog.consecutive_single_reads == 3
     prog.patch_applied()
     assert prog.consecutive_single_reads == 0
+
+
+def test_v171_zero_test_digest_does_not_overwrite_passing_digest(tmp_path: Path) -> None:
+    sess = _make_stub_session(tmp_path, collection_deferred=False)
+    sess.verification.collected = 0
+    sess.verification.fast_revision = "rev1"
+    sess.verification.smoke_revision = "rev1"
+
+    def _make_res(scope: str, rev: str, passed: int, failed: int = 0, errors: int = 0) -> dict:
+        return {
+            "status": "ok",
+            "stdout": f"passed={passed}",
+            "stderr": "",
+            "error": None,
+            "blobs_created": [],
+            "test_digests": [{
+                "workspace_rev": rev,
+                "scope": scope,
+                "passed": passed,
+                "failed": failed,
+                "errors": errors,
+                "skipped": 0,
+                "duration_sec": 0.1,
+                "failure_groups": [],
+                "full_log_blob_id": "b1",
+                "passed_nodeids": [f"tests/test_mod.py::test_{i}" for i in range(passed)],
+                "filtered_log": f"{passed} passed",
+            }],
+        }
+
+    # 1. Passing selected_digest on rev1 is NOT overwritten by empty 0-test run on rev1
+    responses = [
+        _make_res("selected", "rev1", passed=4),
+        _make_res("selected", "rev1", passed=0, failed=0, errors=0),
+        # 2. Same protection applies to scope="all"
+        _make_res("all", "rev1", passed=5),
+        _make_res("all", "rev1", passed=0, failed=0, errors=0),
+        # 3. Regression protection: failed=1 on rev1 overwrites selected_digest
+        _make_res("selected", "rev1", passed=0, failed=1),
+        # 4. Restore passing on rev1, then errors=1 on rev1 overwrites it
+        _make_res("selected", "rev1", passed=4),
+        _make_res("selected", "rev1", passed=0, failed=0, errors=1),
+        # 5. Restore passing on rev1, then empty 0-test on rev2 overwrites it
+        _make_res("selected", "rev1", passed=4),
+        _make_res("selected", "rev2", passed=0, failed=0, errors=0),
+    ]
+    idx = {"i": 0}
+    sess.container = SimpleNamespace(request=lambda op, **kw: responses[idx.__setitem__("i", idx["i"] + 1) or (idx["i"] - 1)])
+
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run(targets=['tests/test_mod.py']))"}}, "rev1")
+    assert sess.verification.selected_digest is not None
+    assert sess.verification.selected_digest.passed == 4
+    assert sess.verification.passing_digest("rev1") is not None
+    assert sess.verification.finish_blocker("rev1") is None
+
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run(targets=['tests/empty.py']))"}}, "rev1")
+    assert sess.verification.selected_digest.passed == 4
+    assert sess.verification.passing_digest("rev1") is not None
+    assert sess.verification.finish_blocker("rev1") is None
+
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run())"}}, "rev1")
+    assert sess.verification.digest is not None and sess.verification.digest.passed == 5
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run())"}}, "rev1")
+    assert sess.verification.digest.passed == 5
+
+    # Regression: failed=1 overwrites selected_digest (with collected > 0, finish_blocker rejects it)
+    sess.verification.digest = None
+    sess.verification.collected = 10
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run(targets=['t.py']))"}}, "rev1")
+    assert sess.verification.selected_digest.failed == 1
+    assert sess.verification.passing_digest("rev1") is None
+    assert sess.verification.finish_blocker("rev1") is not None
+
+    # Regression: errors=1 overwrites selected_digest
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run(targets=['t.py']))"}}, "rev1")
+    assert sess.verification.passing_digest("rev1") is not None
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run(targets=['t.py']))"}}, "rev1")
+    assert sess.verification.selected_digest.errors == 1
+    assert sess.verification.passing_digest("rev1") is None
+
+    # Regression: new workspace_rev overwrites selected_digest even with 0 tests
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run(targets=['t.py']))"}}, "rev1")
+    assert sess.verification.passing_digest("rev1") is not None
+    sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.run(targets=['t.py']))"}}, "rev2")
+    assert sess.verification.selected_digest.workspace_rev == "rev2"
+    assert sess.verification.passing_digest("rev2") is None
+
+
+def test_v171_container_and_compaction_obs_archive_chown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = tmp_path / "ws"
+    skills = tmp_path / "skills"
+    sess_dir = tmp_path / "sess"
+    ws.mkdir()
+    skills.mkdir()
+    sess_dir.mkdir()
+
+    chown_calls: list[tuple[Path, int, int]] = []
+    fake_os = SimpleNamespace(
+        environ=os.environ,
+        name="posix",
+        getuid=lambda: 0,
+        getgid=lambda: 0,
+        chown=lambda p, u, g: chown_calls.append((Path(p), u, g)),
+    )
+    monkeypatch.setattr(container_mod, "os", fake_os)
+    monkeypatch.setattr(compaction_mod, "os", fake_os)
+
+    container = ReplContainer(ws, skills, sess_dir)
+    try:
+        obs_dir = sess_dir / "artifacts" / "obs_archive"
+        assert obs_dir.is_dir()
+        assert (obs_dir, 1000, 1000) in chown_calls
+
+        chown_calls.clear()
+        expected_stat = obs_dir.stat()
+        vpath = archive_observation(obs_dir, "pytest_1.log", "log body")
+        assert vpath == ".lowforge/obs_archive/pytest_1.log"
+        assert (obs_dir / "pytest_1.log", expected_stat.st_uid, expected_stat.st_gid) in chown_calls
+    finally:
+        container._socket_dir.cleanup()
 
 
 def test_v171_invariants_tool_surface_digest() -> None:

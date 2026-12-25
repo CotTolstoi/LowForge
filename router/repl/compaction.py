@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -54,6 +55,12 @@ def archive_observation(obs_archive_dir: Path, filename: str, content: str) -> s
     base.mkdir(parents=True, exist_ok=True)
     target = base / filename
     target.write_text(content, encoding="utf-8")
+    if os.name == "posix" and os.getuid() == 0:
+        try:
+            st = base.stat()
+            os.chown(target, st.st_uid, st.st_gid)
+        except OSError:
+            pass
     return f".lowforge/obs_archive/{filename}"
 
 

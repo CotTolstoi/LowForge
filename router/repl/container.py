@@ -30,8 +30,15 @@ class ReplContainer:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         (self.artifacts / "tmp").mkdir(exist_ok=True, mode=0o700)
         (self.artifacts / "pycache").mkdir(exist_ok=True, mode=0o700)
+        (self.artifacts / "obs_archive").mkdir(exist_ok=True, mode=0o700)
         if owner[0] == 0:
-            for directory in (self.sockets, self.artifacts, self.artifacts / "tmp", self.artifacts / "pycache"):
+            for directory in (
+                self.sockets,
+                self.artifacts,
+                self.artifacts / "tmp",
+                self.artifacts / "pycache",
+                self.artifacts / "obs_archive",
+            ):
                 os.chown(directory, *self.sandbox_ids)
         self.client = ReplClient(self.sockets / "repl.sock")
         self.started = False
