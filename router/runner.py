@@ -6,13 +6,26 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shutil
+import signal
 import tempfile
+import threading
 import time
 from typing import Any, Callable
 
 from .engine import Engine, validate_project
 from .providers import validate_model
 from .store import Store, ident
+
+
+def interrupt_on_termination() -> None:
+    """Handle e.g. `timeout`, `systemctl stop`, a cancelled CI job or a closed terminal like Ctrl-C."""
+    def interrupt(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            if hasattr(signal, name) and signal.getsignal(getattr(signal, name)) is not signal.SIG_IGN:  # nohup
+                signal.signal(getattr(signal, name), interrupt)
 
 
 def wait_for_engine(

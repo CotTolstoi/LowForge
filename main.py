@@ -8,6 +8,7 @@ import webbrowser
 
 from router.engine import Engine
 from router import VERSION
+from router.runner import interrupt_on_termination
 from router.server import Server
 from router.store import Store
 
@@ -48,6 +49,7 @@ def serve_main(argv=None):
     try:
         if sys.version_info < (3, 11):
             raise RuntimeError('Потрібен Python 3.11 або новіший')
+        interrupt_on_termination()
         lock = InstanceLock(args.data_dir)
         store = Store(args.data_dir)
         engine = Engine(store)

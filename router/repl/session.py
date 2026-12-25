@@ -137,6 +137,10 @@ def is_wsl_mnt_path(path: Path | str) -> bool:
     return bool(_WSL_MNT_RE.match(str(path)))
 
 
+def ext4_runs_root() -> Path:
+    return Path.home() / ".cache" / "lowforge" / "runs"
+
+
 def resolve_ext4_run_dir(
     project_root: Path,
     store_run_dir: Path,
@@ -147,7 +151,7 @@ def resolve_ext4_run_dir(
 ) -> tuple[Path, bool]:
     """Stage run working copies onto native WSL2 ext4 when root or store sits on /mnt/<drive>."""
     if is_wsl(proc_version) and (is_wsl_mnt_path(project_root) or is_wsl_mnt_path(store_run_dir)):
-        base = cache_root if cache_root is not None else (Path.home() / ".cache" / "lowforge" / "runs")
+        base = cache_root if cache_root is not None else ext4_runs_root()
         return (base / run_id, True)
     return (store_run_dir, False)
 

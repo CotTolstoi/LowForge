@@ -5,9 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
-import signal
 import sys
-import threading
 from typing import Any
 
 from . import VERSION
@@ -15,7 +13,7 @@ from .config import default_config_path, default_config_toml, load_config, provi
 from .doctor import format_doctor_text, run_doctor
 from .engine import Engine
 from .redaction import redact
-from .runner import HeadlessRunConfig, run_headless
+from .runner import HeadlessRunConfig, interrupt_on_termination, run_headless
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -170,13 +168,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print(f"Cannot write --json-out: {error}", file=sys.stderr)
             return 2
 
-    def interrupt(_signum: int, _frame: Any) -> None:
-        raise KeyboardInterrupt
-
-    if threading.current_thread() is threading.main_thread():
-        for name in ("SIGTERM", "SIGHUP"):  # e.g. `timeout`, a cancelled CI job, a closed terminal
-            if hasattr(signal, name) and signal.getsignal(getattr(signal, name)) is not signal.SIG_IGN:  # nohup
-                signal.signal(getattr(signal, name), interrupt)
+    interrupt_on_termination()
     try:
         outcome = run_headless(run_cfg, engine_cls=Engine)
     except KeyboardInterrupt:

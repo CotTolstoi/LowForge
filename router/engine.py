@@ -536,6 +536,9 @@ def validate_project(data, data_folder):
     return result
 
 
+RESUMABLE_STATUSES=('interrupted','stopped','failed','loop_detected','blocked')
+
+
 class Engine:
     def __init__(self, store, router_factory=Router, checker=run_checks, final_verifier=None):
         self.store, self.router_factory, self.checker = store, router_factory, checker
@@ -565,7 +568,7 @@ class Engine:
             previous = None
             if resume_id:
                 previous = self.store.get('run', resume_id)
-                resumable_status=previous.get('status') in ('interrupted','stopped','failed')
+                resumable_status=previous.get('status') in RESUMABLE_STATUSES
                 resumable_unverified=(previous.get('status')=='done' and
                     previous.get('verification_status')=='unverified' and
                     previous.get('completion_status')=='unverified')
@@ -630,6 +633,8 @@ class Engine:
                 Path(project['root']).mkdir(parents=True, exist_ok=True)
             if previous:
                 run = previous
+                for key in ('termination_kind','error_type','traceback','stagnant_steps'):
+                    run.pop(key,None)  # they describe how the previous attempt ended
                 if run.get('project_config',{}).get('goal') != project['goal']:
                     run['plan']=[]
                 run.update(project_config=project, status='queued', error='', updated=time.time(),
@@ -822,6 +827,9 @@ class Engine:
                 staged_ext4 = bool(run.get('staged_run_dir'))
                 workspace = Workspace.resume(project['root'], run_folder, language_servers,
                                              project.get('mcp_servers', []))
+                for key in ('unpublished_changes','verification_status','verification_evidence',
+                            'completion_status','completion_basis'):
+                    run.pop(key,None)  # still valid if the working copy could not be opened
             else:
                 if repl_image:
                     run_folder, staged_ext4 = resolve_ext4_run_dir(
@@ -837,7 +845,8 @@ class Engine:
                                       project.get('mcp_servers', []))
             if staged_ext4:
                 ensure_container_readable(workspace.work)
-                workspace.refresh_work_stats()
+                # A resumed copy already holds changes, which must not become the baseline.
+                workspace.refresh_work_stats(keep=workspace.changes() if resume else ())
             run['work_dir'] = str(workspace.work)
             workspace.checkpoint(run.get('step', 0), run.get('feedback', ''))
             save()
@@ -1802,6 +1811,8 @@ class Engine:
                         guardrails.check_step_timeout(time.monotonic() - step_started)
                         feedback = '\n'.join(text for _, text in ordered_results)
                         run['feedback'] = feedback
+                        if current_rev != revision:
+                            run['changed'] = workspace.changes()
                         save()
                         if abort_pre_edit_stall(current_rev):
                             return
@@ -2497,7 +2508,8 @@ class Engine:
                     run['publication_signature']=verified_signature
                     run['status']='awaiting_approval'
                     save()
-                    log('Перевірки пройшли. Очікую рішення користувача перед публікацією змін.')
+                    log(('Перевірки пройшли.' if has_test_evidence else 'Перевірки не підтвердили зміни (unverified).')+
+                        ' Очікую рішення користувача перед публікацією змін.')
                     while not self.publication_decision.wait(.1):
                         if stop.is_set():raise Cancelled()
                     if stop.is_set():raise Cancelled()

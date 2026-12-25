@@ -972,16 +972,17 @@ class Workspace:
         self.last_action_metrics=action_metrics[-100:]
         return reads, list(pending)
 
-    def refresh_work_stats(self):
-        """Sync baseline work stats after initial permission adjustments (e.g. chmod on ext4)."""
+    def refresh_work_stats(self, keep=()):
+        """Sync baseline work stats after initial permission adjustments (e.g. chmod on ext4), except for the files in keep."""
         if not getattr(self, '_lazy_mode', False):
             return
         work_entries, _ = _scan_entries(self.work)
+        kept = {rel: self._work_stats[rel] for rel in keep if rel in self._work_stats}
         self._work_stats = {
             rel: (sz, mt, ct, ino)
             for rel, (_p, sz, mt, ct, ino) in work_entries.items()
             if rel in self._root_stats
-        }
+        } | kept
 
     def _get_baseline_hash(self, rel: str):
         if rel in self._baseline_hashes:
@@ -1055,10 +1056,16 @@ class Workspace:
         if not names:
             return False
         folder=self.folder/'checkpoints'/f'step-{int(step):04d}'
+        paths,existed=[],[]
         if folder.exists():
-            shutil.rmtree(folder)
-        folder.mkdir(parents=True)
-        existed=[]
+            # A step can edit several times; keep the copies from before its first edit.
+            try:
+                manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+                paths,existed=list(manifest['paths']),list(manifest['existed'])
+            except (OSError,ValueError,TypeError,KeyError):
+                shutil.rmtree(folder)
+        folder.mkdir(parents=True,exist_ok=True)
+        names=[name for name in names if name not in paths]
         for name in names:
             source=safe(self.work,name)
             if source.is_file():
@@ -1069,7 +1076,7 @@ class Workspace:
                 target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(source,target)
                 existed.append(name)
-        atomic(folder/'manifest.json',json.dumps({'step':int(step),'paths':names,'existed':existed},ensure_ascii=False).encode())
+        atomic(folder/'manifest.json',json.dumps({'step':int(step),'paths':paths+names,'existed':existed},ensure_ascii=False).encode())
         return True
 
     def rollback_last(self):

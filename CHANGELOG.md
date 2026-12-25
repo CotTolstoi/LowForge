@@ -10,6 +10,9 @@ All notable changes to LowForge are documented in this file.
 - **Unfinished runs:** `lowforge run` keeps the working copy when changes were not published and reports it in `unpublished_work_dir`. It used to delete them.
 - **Failed edits:** the model is always told which edits failed, and a run cannot finish together with one. An edit sent next to another tool call is applied once, not twice.
 - **Interruptions:** `SIGTERM`, `SIGHUP` and Ctrl-C end a run cleanly, remove its container and still produce the JSON result (exit code `130`).
+- **Resumed runs (dashboard):** on WSL2 with a project on `/mnt/<drive>` and more than 300 files, a resumed run ended as done without publishing the changes made before the interruption. Runs that ended as `loop_detected` or `blocked` can now be resumed, and a run stopped for lack of progress is no longer ended again after one call.
+- **Dashboard on WSL2:** for such projects the diff showed changed files as deleted, and check reports, rollback, commits, disk usage and cleanup did not find the run.
+- **Dashboard results:** it shows whether a result is verified, the evidence, and which changes were not published. Rolling back a step undoes all of its edits. `SIGTERM` and `SIGHUP` stop the server cleanly and remove the container.
 
 ### Fixed: runs that failed for no good reason
 - **Context limit:** a long history is compacted before the request would be refused. With the example configuration from the README, a run could fail after one large `read_files`.

@@ -15,12 +15,27 @@ import urllib.parse
 
 from . import VERSION
 from .checks import detect
-from .engine import validate_project
+from .engine import RESUMABLE_STATUSES, validate_project
 from .providers import normalize_base, request, profile_request, validate_model, ProviderError
 from .store import ident
 from .workspace import private, safe, linked, Workspace
 
 WEB = Path(__file__).resolve().parent.parent / 'web'
+
+
+def run_folder(store, run):
+    """Folder with the run's work copy, backup, checks and checkpoints; on WSL2 the engine can stage it outside the data folder."""
+    return Path(run['staged_run_dir']) if run.get('staged_run_dir') else store.folder/'runs'/run['id']
+
+
+def owned_run_folder(store, run):
+    """run_folder, refused unless it is exactly where LowForge creates it. Use before deleting or committing."""
+    from .repl.session import ext4_runs_root
+    folder=run_folder(store,run)
+    parent=ext4_runs_root() if run.get('staged_run_dir') else store.folder/'runs'
+    if folder.is_symlink() or folder.name!=run['id'] or folder.resolve().parent!=parent.resolve():
+        raise ValueError('Папка запуску має некоректне посилання')
+    return folder
 
 
 def folder_bytes(path):
@@ -41,7 +56,7 @@ def storage_report(store):
     for run in store.all('run'):
         run_id=run.get('id','')
         if not isinstance(run_id,str) or not re.fullmatch(r'[a-f0-9]{32}',run_id):continue
-        runs.append({'id':run_id,'status':run.get('status'),'bytes':folder_bytes(store.folder/'runs'/run_id)})
+        runs.append({'id':run_id,'status':run.get('status'),'bytes':folder_bytes(run_folder(store,run))})
     backups=folder_bytes(store.folder/'backups')
     worktrees=folder_bytes(store.folder/'git-worktrees')
     database=sum((store.folder/name).stat().st_size for name in ('router.sqlite3','router.sqlite3-wal','router.sqlite3-shm') if (store.folder/name).is_file())
@@ -148,18 +163,21 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(parsed.query)
             run = store.get('run', query.get('id', [''])[0])
             if path == '/api/run':
-                folder=store.folder/'runs'/run['id']/'checkpoints'
+                folder=run_folder(store,run)/'checkpoints'
                 run['checkpoint_steps']=sorted(int(p.name[-4:]) for p in folder.glob('step-[0-9][0-9][0-9][0-9]') if p.is_dir()) if folder.exists() else []
                 return self.send(200, {'run': run, 'events': store.events(run['id'])})
             if path == '/api/check':
                 name=query.get('check',[''])[0]
                 if name not in {c.get('report_file') for c in run.get('checks',[])}:
                     raise ValueError('Невідома перевірка')
-                return self.send(200,json.loads(safe(store.folder/'runs'/run['id']/'checks',name).read_text(encoding='utf-8')))
+                return self.send(200,json.loads(safe(run_folder(store,run)/'checks',name).read_text(encoding='utf-8')))
             if path == '/api/diff':
                 result = []
-                folder = store.folder / 'runs' / run['id']
-                for name in run.get('changed', []):
+                folder = run_folder(store, run)
+                names = run.get('changed', []) if run['status'] == 'done' else run.get('unpublished_changes', run.get('changed', []))
+                if names and not (folder / 'work').is_dir():
+                    raise ValueError('Робочу копію цього запуску не знайдено: ' + str(folder / 'work'))
+                for name in names:
                     old = safe(folder / 'backup', name)
                     # For an unpublished candidate, the source snapshot is still in the project.
                     if run['status'] != 'done':
@@ -216,9 +234,8 @@ class Handler(BaseHTTPRequestHandler):
                     if run.get('status')!='done' or type(stamp) not in (int,float) or stamp>=cutoff:
                         continue
                     if not isinstance(run_id,str) or not re.fullmatch(r'[a-f0-9]{32}',run_id):continue
-                    target=store.folder/'runs'/run_id
-                    if target.is_symlink() or target.resolve().parent!=(store.folder/'runs').resolve():
-                        continue
+                    try:target=owned_run_folder(store,run)
+                    except ValueError:continue
                     if run.get('git_worktree'):
                         expected_path=store.folder/'git-worktrees'/run_id
                         try:
@@ -255,20 +272,21 @@ class Handler(BaseHTTPRequestHandler):
                 if engine.active:
                     raise ValueError('Зупиніть активну задачу перед відкатом')
                 run=store.get('run',str(data.get('id','')))
-                if run.get('status') not in ('interrupted','stopped','failed') or not run.get('rollback_available'):
+                if run.get('status') not in RESUMABLE_STATUSES or not run.get('rollback_available'):
                     raise ValueError('Для цього запуску немає доступного відкату')
                 project=run.get('project_config',{})
-                workspace=Workspace.resume(project['root'],store.folder/'runs'/run['id'])
+                workspace=Workspace.resume(project['root'],run_folder(store,run))
                 requested=data.get('step')
                 if requested is None:
                     step=workspace.rollback_last()
                 else:
                     workspace.rollback_to_step(requested)
                     step=requested
-                checkpoints=store.folder/'runs'/run['id']/'checkpoints'
+                checkpoints=workspace.folder/'checkpoints'
                 message=(f'Крок {step} та наступні контрольні точки відкотили.' if requested is not None else f'Крок {step} відкотили.')
                 run.update(status='failed',error=message+' Можна продовжити роботу з копії.',
                            step=max(0,step-1),next_step=step,changed=workspace.changes(),
+                           unpublished_changes=workspace.changes(),
                            rollback_available=any(checkpoints.glob('step-[0-9][0-9][0-9][0-9]')))
                 run['feedback']=message+' Продовжуй з відновленого стану й повторно перевір вимоги.'
                 store.put('run',run);store.log(run['id'],run['error'])
@@ -286,9 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                 if run.get('git_commit'):
                     raise ValueError('Для цього запуску коміт уже створено')
                 project=run.get('project_config',{})
-                folder=store.folder/'runs'/run_id
-                if folder.is_symlink() or folder.resolve().parent!=(store.folder/'runs').resolve():
-                    raise ValueError('Папка запуску має некоректне посилання')
+                folder=owned_run_folder(store,run)
                 if linked(folder/'work') or linked(folder/'backup'):
                     raise ValueError('Посилання у робочій або резервній копії заборонені')
                 try:publication=json.loads((folder/'publication.json').read_text(encoding='utf-8'))
