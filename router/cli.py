@@ -1,0 +1,206 @@
+"""LowForge CLI entry point (`lowforge run`, `init`, `doctor`, `serve`)."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from . import VERSION
+from .config import default_config_path, default_config_toml, load_config, provider_to_model
+from .doctor import format_doctor_text, run_doctor
+from .engine import Engine
+from .redaction import redact
+from .runner import HeadlessRunConfig, run_headless
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="lowforge", description=f"LowForge {VERSION} CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    serve_p = sub.add_parser("serve", help="Start the local LowForge Web UI server")
+    serve_p.add_argument("--data-dir", type=Path, default=None)
+    serve_p.add_argument("--port", type=int, default=8876)
+    serve_p.add_argument("--no-browser", action="store_true")
+
+    init_p = sub.add_parser("init", help="Write a clean template TOML configuration (no secrets)")
+    init_p.add_argument("--path", type=Path, default=None)
+    init_p.add_argument("--force", action="store_true")
+
+    doc_p = sub.add_parser("doctor", help="Check Python, config, key env vars, Docker, and invariants")
+    doc_p.add_argument("--config", type=Path, default=None)
+    doc_p.add_argument("--data-dir", type=Path, default=None)
+    doc_p.add_argument("--probe", action="store_true", help="Send free GET /models check to configured endpoints")
+    doc_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report")
+
+    run_p = sub.add_parser("run", help="Run one headless coding task against a workspace")
+    run_p.add_argument("workspace", type=Path)
+    goal_group = run_p.add_mutually_exclusive_group(required=True)
+    goal_group.add_argument("--goal", type=str)
+    goal_group.add_argument("--goal-file", type=Path)
+    run_p.add_argument("--commands", type=str, default="{python} -m pytest -q -p no:cacheprovider")
+    run_p.add_argument("--provider", type=str, default="")
+    run_p.add_argument("--config", type=Path, default=None)
+    run_p.add_argument("--max-calls", type=int, default=None)
+    run_p.add_argument("--max-steps", type=int, default=None)
+    run_p.add_argument("--run-timeout", type=int, default=None)
+    run_p.add_argument("--max-cost-usd", type=float, default=None)
+    run_p.add_argument("--max-step-seconds", type=float, default=None)
+    run_p.add_argument("--max-step-tokens", type=int, default=None)
+    run_p.add_argument("--circuit-breaker-repeats", type=int, default=None)
+    run_p.add_argument("--json-out", type=Path, default=None)
+    return parser
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    target = Path(args.path).expanduser() if args.path is not None else default_config_path()
+    if target.exists() and not args.force:
+        print(f"Config already exists: {target} (use --force to overwrite)", file=sys.stderr)
+        return 1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(default_config_toml(), encoding="utf-8")
+    print(f"Wrote LowForge config template: {target}")
+    return 0
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    report = run_doctor(config_path=args.config, data_dir=args.data_dir, probe=bool(args.probe))
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(format_doctor_text(report))
+    return 1 if report.get("status") == "fail" else 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    import main as entry_main
+
+    serve_argv: list[str] = []
+    if args.data_dir is not None:
+        serve_argv.extend(["--data-dir", str(args.data_dir)])
+    if args.port is not None:
+        serve_argv.extend(["--port", str(args.port)])
+    if args.no_browser:
+        serve_argv.append("--no-browser")
+    return entry_main.serve_main(serve_argv)
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    workspace = Path(args.workspace).resolve()
+    if not workspace.is_dir():
+        print(f"Workspace directory does not exist: {workspace}", file=sys.stderr)
+        return 2
+    if args.goal_file is not None:
+        goal_path = Path(args.goal_file).resolve()
+        if not goal_path.is_file():
+            print(f"Goal file does not exist: {goal_path}", file=sys.stderr)
+            return 2
+        goal = goal_path.read_text(encoding="utf-8")
+    else:
+        goal = str(args.goal or "")
+    if not goal.strip():
+        print("Goal must not be empty", file=sys.stderr)
+        return 2
+
+    try:
+        cfg = load_config(args.config, cwd=workspace)
+    except (FileNotFoundError, OSError, ValueError) as error:
+        print(f"Config error: {error}", file=sys.stderr)
+        return 2
+
+    defaults = dict(cfg["defaults"])
+    guardrails = dict(cfg["guardrails"])
+    if args.max_cost_usd is not None:
+        guardrails["max_cost_usd"] = args.max_cost_usd
+    if args.max_step_seconds is not None:
+        guardrails["max_step_seconds"] = args.max_step_seconds
+    if args.max_step_tokens is not None:
+        guardrails["max_step_tokens"] = args.max_step_tokens
+    if args.circuit_breaker_repeats is not None:
+        guardrails["circuit_breaker_repeats"] = args.circuit_breaker_repeats
+
+    provider_name = (args.provider or defaults.get("provider") or "").strip()
+    if not provider_name:
+        if len(cfg["providers"]) == 1:
+            provider_name = next(iter(cfg["providers"]))
+        else:
+            print("No provider selected; pass --provider or set defaults.provider in config.toml", file=sys.stderr)
+            return 2
+
+    try:
+        models = [provider_to_model(provider_name, cfg)]
+        audit_name = str(defaults.get("audit_provider") or "").strip()
+        if audit_name and audit_name != provider_name:
+            models.append(provider_to_model(audit_name, cfg, roles=["audit"]))
+    except ValueError as error:
+        print(f"Provider error: {error}", file=sys.stderr)
+        return 2
+
+    max_calls = args.max_calls if args.max_calls is not None else int(defaults.get("max_calls", 12))
+    max_steps = args.max_steps if args.max_steps is not None else int(defaults.get("max_steps", 5))
+    run_cfg = HeadlessRunConfig(
+        workspace=workspace,
+        goal=goal,
+        models=models,
+        commands=args.commands,
+        name=f"CLI {workspace.name}",
+        max_steps=max_steps,
+        max_calls=max_calls,
+        run_timeout=args.run_timeout,
+        resource_profile=str(defaults.get("resource_profile", "balanced")),
+        guardrails=guardrails,
+        cleanup_data_dir=True,
+    )
+    try:
+        outcome = run_headless(run_cfg, engine_cls=Engine)
+    except (OSError, ValueError) as error:
+        print(f"LowForge run failed: {redact(error)}", file=sys.stderr)
+        return 2
+
+    run_record = outcome["run_record"]
+    usage = dict(run_record.get("usage") or {})
+    result: dict[str, Any] = {
+        "schema_version": 1,
+        "tool": "LowForge",
+        "tool_version": VERSION,
+        "workspace": str(workspace),
+        "provider": provider_name,
+        "status": outcome["status"],
+        "exit_code": outcome["exit_code"],
+        "termination_kind": run_record.get("termination_kind"),
+        "verification_status": run_record.get("verification_status"),
+        "calls": run_record.get("calls"),
+        "steps": run_record.get("step"),
+        "duration_seconds": outcome["elapsed"],
+        "usage": usage,
+        "cost_usd": float(usage.get("cost_usd") or 0.0),
+        "kpis": run_record.get("kpis"),
+        "changed": list(run_record.get("changed") or []),
+        "error": redact(run_record.get("error") or "") or None,
+    }
+    if args.json_out is not None:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return int(result["exit_code"])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "init":
+        return _cmd_init(args)
+    if args.command == "doctor":
+        return _cmd_doctor(args)
+    if args.command == "serve":
+        return _cmd_serve(args)
+    if args.command == "run":
+        return _cmd_run(args)
+    parser.error(f"Unknown command: {args.command}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

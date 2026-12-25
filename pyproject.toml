@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lowforge"
+version = "1.6.6"
+description = "Test-driven local AI coding router (Python 3.11+, stdlib only)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+lowforge = "router.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["router*"]

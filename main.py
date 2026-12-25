@@ -38,12 +38,12 @@ class InstanceLock:
         self.file.close()
 
 
-def main():
+def serve_main(argv=None):
     parser = argparse.ArgumentParser(description='LowForge '+VERSION+' — локальний AI router')
     parser.add_argument('--data-dir', type=Path, default=Path(__file__).resolve().parent / '.router-data')
     parser.add_argument('--port', type=int, default=8876)
     parser.add_argument('--no-browser', action='store_true')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     lock = store = engine = server = None
     try:
         if sys.version_info < (3, 11):
@@ -72,6 +72,15 @@ def main():
             store.close()
         if lock:
             lock.close()
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ('run', 'init', 'doctor', 'serve'):
+        from router.cli import main as cli_main
+
+        return cli_main(args)
+    return serve_main(args)
 
 
 if __name__ == '__main__':
