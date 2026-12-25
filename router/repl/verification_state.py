@@ -334,6 +334,37 @@ class LowCoverageGuard:
         return message
 
 
+def _normalize_test_target(raw: str) -> str:
+    text = str(raw or "").strip().replace("\\", "/").lstrip("./")
+    if "::" in text:
+        text = text.split("::", 1)[0]
+    return text
+
+
+def _is_not_k_filter(k_expr: str) -> bool:
+    text = str(k_expr or "").strip()
+    if not text:
+        return False
+    return bool(re.search(r"(?:^|\s|\()not\s+", text, re.IGNORECASE))
+
+
+def _is_narrowing_k(k_expr: str) -> bool:
+    return bool(str(k_expr or "").strip())
+
+
+def _is_empty_zero_test_overwrite(current: TestDigest | None, candidate: TestDigest) -> bool:
+    return (
+        current is not None
+        and current.workspace_rev == candidate.workspace_rev
+        and current.passed > 0
+        and current.failed == 0
+        and current.errors == 0
+        and candidate.passed == 0
+        and candidate.failed == 0
+        and candidate.errors == 0
+    )
+
+
 @dataclass
 class VerificationState:
     collected: int | None = None
@@ -346,6 +377,108 @@ class VerificationState:
     fast_revision: str | None = None
     smoke_revision: str | None = None
     matrix: RequirementsMatrix | None = None
+    failed_selected_rev: str | None = None
+    failed_selected_targets: set[str] = field(default_factory=set)
+    failed_selected_nodeids: set[str] = field(default_factory=set)
+    failed_selected_digest: TestDigest | None = None
+    narrowed_passing_rev: str | None = None
+    narrowed_passing_digest: TestDigest | None = None
+    _unrelated_selected_rejected_rev: str | None = None
+
+    def clear_revision_failures(self) -> None:
+        self.failed_selected_rev = None
+        self.failed_selected_targets.clear()
+        self.failed_selected_nodeids.clear()
+        self.failed_selected_digest = None
+        self.narrowed_passing_rev = None
+        self.narrowed_passing_digest = None
+        self._unrelated_selected_rejected_rev = None
+
+    def _targets_cover_failures(self, targets: list[str] | None) -> bool:
+        norm_new = {_normalize_test_target(t) for t in (targets or []) if _normalize_test_target(t)}
+        if self.failed_selected_targets:
+            return bool(norm_new) and self.failed_selected_targets.issubset(norm_new)
+        return not norm_new
+
+    def _nodeids_cover_failures(self, digest: TestDigest) -> bool:
+        if not self.failed_selected_nodeids or not digest.passed_nodeids:
+            return False
+        passed_set = set(digest.passed_nodeids)
+        return self.failed_selected_nodeids.issubset(passed_set)
+
+    def record_digest(
+        self,
+        digest: TestDigest,
+        *,
+        targets: list[str] | None = None,
+        k_expr: str = "",
+        behavioral_smoke_rev: str | None = None,
+        synthetic_error: bool = False,
+    ) -> bool:
+        """Record a TestDigest while protecting passing digests from 0-test wipes and failed selected digests from narrower/unrelated wipes."""
+        rev = digest.workspace_rev
+        if self.failed_selected_rev is not None and self.failed_selected_rev != rev:
+            self.clear_revision_failures()
+
+        if digest.scope == "all":
+            if _is_empty_zero_test_overwrite(self.digest, digest):
+                return False
+            self.digest = digest
+            if digest.passed > 0 and not digest.failed and not digest.errors:
+                if self.failed_selected_rev == rev:
+                    self.clear_revision_failures()
+            return True
+
+        if digest.scope == "selected":
+            if _is_empty_zero_test_overwrite(self.selected_digest, digest):
+                return False
+            if digest.failed or digest.errors:
+                if not synthetic_error:
+                    self.failed_selected_rev = rev
+                    self.failed_selected_digest = digest
+                    self.narrowed_passing_rev = None
+                    self.narrowed_passing_digest = None
+                    self._unrelated_selected_rejected_rev = None
+                    for t in (targets or []):
+                        nt = _normalize_test_target(t)
+                        if nt:
+                            self.failed_selected_targets.add(nt)
+                    for fg in getattr(digest, "failure_groups", ()) or ():
+                        loc = str(getattr(fg, "location", "") or "").split(":", 1)[0].strip()
+                        if loc.endswith(".py"):
+                            self.failed_selected_targets.add(_normalize_test_target(loc))
+                        nid = str(getattr(fg, "sample_nodeid", "") or "").strip()
+                        if nid:
+                            self.failed_selected_nodeids.add(nid)
+                self.selected_digest = digest
+                return True
+
+            if digest.passed > 0 and not digest.failed and not digest.errors:
+                if self.failed_selected_rev == rev:
+                    targets_ok = self._targets_cover_failures(targets)
+                    nodeids_ok = self._nodeids_cover_failures(digest)
+                    if (not _is_narrowing_k(k_expr) and (targets_ok or nodeids_ok)):
+                        self.clear_revision_failures()
+                        self.selected_digest = digest
+                        return True
+                    if _is_not_k_filter(k_expr) and (targets_ok or not self.failed_selected_targets):
+                        if behavioral_smoke_rev == rev:
+                            self.clear_revision_failures()
+                            self.selected_digest = digest
+                            return True
+                        self.narrowed_passing_rev = rev
+                        self.narrowed_passing_digest = digest
+                        self._unrelated_selected_rejected_rev = None
+                        return False
+                    self._unrelated_selected_rejected_rev = rev
+                    return False
+                self.selected_digest = digest
+                return True
+
+            self.selected_digest = digest
+            return True
+
+        return False
 
     def _scoped_allowed(self) -> bool:
         return bool(
@@ -354,7 +487,7 @@ class VerificationState:
             or (self.collected is not None and self.collected >= 100)
         )
 
-    def passing_digest(self, workspace_rev: str) -> TestDigest | None:
+    def passing_digest(self, workspace_rev: str, *, behavioral_smoke_rev: str | None = None) -> TestDigest | None:
         digest = self.digest
         if (
             digest is not None
@@ -365,6 +498,17 @@ class VerificationState:
             and not digest.errors
         ):
             return digest
+        if self.failed_selected_rev == workspace_rev:
+            if (
+                self.narrowed_passing_rev == workspace_rev
+                and self.narrowed_passing_digest is not None
+                and behavioral_smoke_rev == workspace_rev
+            ):
+                promoted = self.narrowed_passing_digest
+                self.clear_revision_failures()
+                self.selected_digest = promoted
+                return promoted
+            return None
         if self._scoped_allowed() or self.collected == 0:
             for cand in (self.selected_digest, digest):
                 if (
@@ -378,8 +522,8 @@ class VerificationState:
                     return cand
         return None
 
-    def has_passing_digest(self, workspace_rev: str) -> bool:
-        return self.passing_digest(workspace_rev) is not None
+    def has_passing_digest(self, workspace_rev: str, *, behavioral_smoke_rev: str | None = None) -> bool:
+        return self.passing_digest(workspace_rev, behavioral_smoke_rev=behavioral_smoke_rev) is not None
 
     def record_host_pass(self, workspace_rev: str, report: str) -> TestDigest:
         """Credit a passing host test run for the exact workspace revision."""
@@ -481,12 +625,31 @@ class VerificationState:
             "narrow with k='not <conflicting_test>' and verify the new behavior via py_repl assert."
         )
 
-    def finish_blocker(self, workspace_rev: str, workspace_root: Path | None = None) -> str | None:
+    def finish_blocker(
+        self,
+        workspace_rev: str,
+        workspace_root: Path | None = None,
+        *,
+        behavioral_smoke_rev: str | None = None,
+    ) -> str | None:
         if self.collected is None:
             return "Test collection has not completed successfully."
         if self.collection_deferred:
-            if self.has_passing_digest(workspace_rev):
+            if self.has_passing_digest(workspace_rev, behavioral_smoke_rev=behavioral_smoke_rev):
                 return self.requirements_blocker(workspace_rev, workspace_root)
+            if self.failed_selected_rev == workspace_rev:
+                if self.narrowed_passing_rev == workspace_rev:
+                    return (
+                        "Narrowed test run passed, but a prior targeted test failed on this revision; "
+                        "run one concise py_repl behavioral assert verifying the requirement before finishing."
+                    )
+                if self._unrelated_selected_rejected_rev == workspace_rev and self.failed_selected_targets:
+                    targets_str = ", ".join(sorted(self.failed_selected_targets)[:5])
+                    return (
+                        f"Unresolved test failure on this revision in: {targets_str}. "
+                        + self._failed_selected_blocker()
+                    )
+                return self._failed_selected_blocker()
             selected = self.selected_digest
             if selected is not None and selected.workspace_rev == workspace_rev and (
                 selected.failed or selected.errors
@@ -503,12 +666,25 @@ class VerificationState:
                 "print(lf.test.run(targets=[...])) on the current revision with passed > 0 and 0 failures."
             )
         if self.collected == 0:
-            if self.has_passing_digest(workspace_rev):
+            if self.has_passing_digest(workspace_rev, behavioral_smoke_rev=behavioral_smoke_rev):
                 return self.requirements_blocker(workspace_rev, workspace_root)
+            if self.failed_selected_rev == workspace_rev:
+                if self.narrowed_passing_rev == workspace_rev:
+                    return (
+                        "Narrowed test run passed, but a prior targeted test failed on this revision; "
+                        "run one concise py_repl behavioral assert verifying the requirement before finishing."
+                    )
+                if self._unrelated_selected_rejected_rev == workspace_rev and self.failed_selected_targets:
+                    targets_str = ", ".join(sorted(self.failed_selected_targets)[:5])
+                    return (
+                        f"Unresolved test failure on this revision in: {targets_str}. "
+                        + self._failed_selected_blocker()
+                    )
+                return self._failed_selected_blocker()
             if self.fast_revision == self.smoke_revision == workspace_rev:
                 return self.requirements_blocker(workspace_rev, workspace_root)
             return "No tests collected at phase entry. Fast Gate and smoke imports must pass on this revision."
-        if self.has_passing_digest(workspace_rev):
+        if self.has_passing_digest(workspace_rev, behavioral_smoke_rev=behavioral_smoke_rev):
             return self.requirements_blocker(workspace_rev, workspace_root)
         digest = self.digest
         if digest is not None and digest.workspace_rev == workspace_rev and (
@@ -520,6 +696,19 @@ class VerificationState:
                     "print(lf.test.run(targets=[...])) on the current revision with passed > 0 and 0 failures."
                 )
             return "The current pytest suite requires at least one pass and zero failures or errors."
+        if self.failed_selected_rev == workspace_rev:
+            if self.narrowed_passing_rev == workspace_rev:
+                return (
+                    "Narrowed test run passed, but a prior targeted test failed on this revision; "
+                    "run one concise py_repl behavioral assert verifying the requirement before finishing."
+                )
+            if self._unrelated_selected_rejected_rev == workspace_rev and self.failed_selected_targets:
+                targets_str = ", ".join(sorted(self.failed_selected_targets)[:5])
+                return (
+                    f"Unresolved test failure on this revision in: {targets_str}. "
+                    + self._failed_selected_blocker()
+                )
+            return self._failed_selected_blocker()
         selected = self.selected_digest
         if selected is not None and selected.workspace_rev == workspace_rev and (
             selected.failed or selected.errors

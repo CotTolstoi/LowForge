@@ -73,6 +73,54 @@ def _is_empty_zero_test_overwrite(current: TestDigest | None, candidate: TestDig
     )
 
 
+def _extract_test_run_selector(code: str) -> tuple[list[str], str]:
+    """Extract literal targets and k expression from lf.test.run(...) / lf.test.start(...) calls."""
+    targets: list[str] = []
+    k_expr = ""
+    if not code or "test" not in code:
+        return targets, k_expr
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return targets, k_expr
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not isinstance(func, ast.Attribute) or func.attr not in ("run", "start"):
+            continue
+        raw_targets = None
+        raw_k = None
+        if node.args:
+            raw_targets = node.args[0]
+        if len(node.args) >= 2:
+            raw_k = node.args[1]
+        for kw in node.keywords:
+            if kw.arg == "targets":
+                raw_targets = kw.value
+            elif kw.arg == "k":
+                raw_k = kw.value
+        if raw_targets is not None:
+            try:
+                val = ast.literal_eval(raw_targets)
+                if isinstance(val, (list, tuple, set)):
+                    for item in val:
+                        if isinstance(item, str) and item.strip():
+                            targets.append(item.strip())
+                elif isinstance(val, str) and val.strip():
+                    targets.append(val.strip())
+            except (ValueError, TypeError):
+                pass
+        if raw_k is not None:
+            try:
+                val = ast.literal_eval(raw_k)
+                if isinstance(val, str):
+                    k_expr = val.strip()
+            except (ValueError, TypeError):
+                pass
+    return targets, k_expr
+
+
 def is_wsl(proc_version: Path = Path("/proc/version")) -> bool:
     """Return True when running inside Windows Subsystem for Linux."""
     if os.name != "posix":
@@ -682,6 +730,13 @@ class Session:
                 and _behavioral_contract_check(code)):
             self.behavioral_smoke_revision = revision
         digests = result.pop("test_digests", [])
+        sel_targets, sel_k = ([], "")
+        if answer["_repl_tool"] == "py_repl":
+            sel_targets, sel_k = _extract_test_run_selector(code)
+            if sel_targets or sel_k:
+                self._last_test_selector = (sel_targets, sel_k)
+        elif answer["_repl_tool"] == "py_poll":
+            sel_targets, sel_k = getattr(self, "_last_test_selector", ([], ""))
         runner_passed = False
         if (answer["_repl_tool"] == "py_repl" and result.get("status") == "ok"
                 and not digests and re.search(r"runtests\.py|\bunittest\b", code)):
@@ -728,13 +783,29 @@ class Session:
                     synthetic_error=synthetic_no_targets,
                 )
                 if digest.scope == "all":
-                    if not _is_empty_zero_test_overwrite(self.verification.digest, digest):
+                    if hasattr(self.verification, "record_digest"):
+                        self.verification.record_digest(
+                            digest,
+                            targets=sel_targets,
+                            k_expr=sel_k,
+                            behavioral_smoke_rev=self.behavioral_smoke_revision,
+                            synthetic_error=synthetic_no_targets,
+                        )
+                    elif not _is_empty_zero_test_overwrite(self.verification.digest, digest):
                         self.verification.digest = digest
                     if (digest.failed or digest.errors) and _is_env_suite_failure(digest):
                         self.verification.full_suite_unviable = True
                         env_unviable_hook = True
                 elif digest.scope == "selected":
-                    if not _is_empty_zero_test_overwrite(self.verification.selected_digest, digest):
+                    if hasattr(self.verification, "record_digest"):
+                        self.verification.record_digest(
+                            digest,
+                            targets=sel_targets,
+                            k_expr=sel_k,
+                            behavioral_smoke_rev=self.behavioral_smoke_revision,
+                            synthetic_error=synthetic_no_targets,
+                        )
+                    elif not _is_empty_zero_test_overwrite(self.verification.selected_digest, digest):
                         self.verification.selected_digest = digest
         redirect = ""
         if answer["_repl_tool"] in ("py_repl", "py_poll"):
@@ -790,7 +861,7 @@ class Session:
                     "\nSuggested targeted test files: " + ", ".join(candidates)
                 )
         if (digests or runner_passed) and answer["_repl_tool"] in ("py_repl", "py_poll"):
-            passing = self.verification.passing_digest(revision)
+            passing = self.verification.passing_digest(revision, behavioral_smoke_rev=self.behavioral_smoke_revision)
             if passing is not None:
                 verified_revs = getattr(self, "_verified_hook_revisions", None)
                 if verified_revs is None:
@@ -835,6 +906,8 @@ class Session:
             self._verified_hook_revisions = set()
             self.verification.digest = None
             self.verification.selected_digest = None
+            if hasattr(self.verification, "clear_revision_failures"):
+                self.verification.clear_revision_failures()
         self.progress.patch_applied()
         if getattr(self, "repo_graph", None) is not None:
             self.repo_graph.update(changed)
@@ -880,7 +953,11 @@ class Session:
         self.behavioral_smoke_revision = None
 
     def sync_completion(self, revision: str) -> CompletionLoop:
-        digest = self.verification.passing_digest(revision) or self.verification.digest or self.verification.selected_digest
+        digest = (
+            self.verification.passing_digest(revision, behavioral_smoke_rev=self.behavioral_smoke_revision)
+            or self.verification.digest
+            or self.verification.selected_digest
+        )
         evidence = ((digest.workspace_rev, digest.scope, digest.passed, digest.failed, digest.errors)
                     if digest is not None else None)
         self.completion_loop.sync(revision, evidence)
@@ -922,7 +999,11 @@ class Session:
                     self.verification.smoke_revision = revision
                 else:
                     return "Smoke imports failed: " + render_result(response)
-        return self.verification.finish_blocker(revision, self.workspace)
+        return self.verification.finish_blocker(
+            revision,
+            self.workspace,
+            behavioral_smoke_rev=self.behavioral_smoke_revision,
+        )
 
     def commit(self, result: str, *, repl: bool = False) -> None:
         if self.pending is None:
