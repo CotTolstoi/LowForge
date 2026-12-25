@@ -6,7 +6,7 @@ The ordinary LowForge strict action decoder still validates the selected text.
 import copy
 import hashlib
 
-from .providers import ProviderError
+from .providers import ProviderError, upstream_error
 
 
 def responses_payload(chat, *, preserve_unphased=False):
@@ -93,6 +93,20 @@ def phase_metadata(response):
     return result
 
 
+def chat_usage(response):
+    """Token usage under Chat Completions names; a failed or truncated response can carry it too."""
+    if isinstance(response,dict) and isinstance(response.get('response'),dict):response=response['response']
+    raw_usage=response.get('usage') if isinstance(response,dict) else None
+    usage={}
+    if not isinstance(raw_usage,dict):return usage
+    for source,target in (('input_tokens','prompt_tokens'),('output_tokens','completion_tokens'),('total_tokens','total_tokens')):
+        value=raw_usage.get(source)
+        if type(value) is int and value>=0:usage[target]=value
+    if isinstance(raw_usage.get('input_tokens_details'),dict):usage['prompt_tokens_details']=raw_usage['input_tokens_details']
+    if isinstance(raw_usage.get('output_tokens_details'),dict):usage['completion_tokens_details']=raw_usage['output_tokens_details']
+    return usage
+
+
 def chat_response(response):
     if not isinstance(response,dict):
         raise ProviderError('Responses body must be an object',False,kind='response_format')
@@ -106,11 +120,13 @@ def chat_response(response):
     error=response.get('error')
     if error:
         kind='invalid_prompt' if isinstance(error,dict) and error.get('code')=='invalid_prompt' else 'response_failed'
-        raise ProviderError('Responses endpoint returned an error; no action was selected',False,kind=kind)
+        raise ProviderError('Responses endpoint returned an error; no action was selected: '+str(error)[:300],
+                            *upstream_error(error),kind=kind)
     if response.get('status')!='completed':
         reason=(response.get('incomplete_details') or {}).get('reason')
         raise ProviderError('Responses endpoint did not complete: '+str(reason or response.get('status')),
-                            False,kind='refusal' if reason=='content_filter' else 'response_incomplete')
+                            reason!='content_filter',kind='refusal' if reason=='content_filter' else
+                            'output_limit' if reason=='max_output_tokens' else 'response_incomplete')
     output=response.get('output')
     if not isinstance(output,list):
         raise ProviderError('Responses output array is missing',False,kind='response_format')
@@ -147,15 +163,10 @@ def chat_response(response):
     elif len(messages)==1 and messages[0][0] is None:
         selected=messages[0][1]
     else:
-        raise ProviderError('No unambiguous final answer phase; refusing to guess',False,kind='ambiguous_response')
+        raise ProviderError('No unambiguous final answer phase; refusing to guess',True,kind='ambiguous_response')
     if not selected.strip():
-        raise ProviderError('Empty final answer',False,kind='response_format')
-    raw_usage=response.get('usage') or {};usage={}
-    for source,target in (('input_tokens','prompt_tokens'),('output_tokens','completion_tokens'),('total_tokens','total_tokens')):
-        value=raw_usage.get(source)
-        if type(value) is int and value>=0:usage[target]=value
-    if isinstance(raw_usage.get('input_tokens_details'),dict):usage['prompt_tokens_details']=raw_usage['input_tokens_details']
-    if isinstance(raw_usage.get('output_tokens_details'),dict):usage['completion_tokens_details']=raw_usage['output_tokens_details']
+        raise ProviderError('Empty final answer',True,kind='response_format')
+    usage=chat_usage(response)
     message={'role':'assistant','content':selected}
     if finals:message['phase']='final_answer'
     return {'id':response.get('id'),'model':response.get('model'),'usage':usage,

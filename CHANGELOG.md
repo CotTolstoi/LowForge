@@ -15,6 +15,7 @@ All notable changes to LowForge are documented in this file.
 - **Context limit:** a long history is compacted before the request would be refused. With the example configuration from the README, a run could fail after one large `read_files`.
 - **Default limits:** `max_calls` and `max_steps` are `60`, as in the benchmarks, instead of `12` and `5`; `max_step_seconds` is `600`; `max_input_tokens` is `128000` when not set.
 - **Provider errors:** cut or malformed replies are retried, rate limits and loading models get more time, Gemini's retry delay is respected, and errors sent with HTTP 200 are shown.
+- **Interrupted replies:** a streamed reply that breaks off no longer ends the run: it is dropped as a whole and requested again, at most twice in a row and within the call and time limits. The same applies to replies that the provider itself cut short, and to truncated replies and server errors of the Responses API. Usage reported before the break is counted; `kpis.requests_usage_missing` says how many replies had none, so the real cost can be higher.
 - **Weak models:** text without a tool call before any edit no longer counts as finished; raw newlines, decoded arguments, `<tool_call>` text and duplicate call ids are handled.
 - **Unrelated failing test:** in a small project it no longer blocks a checked change, which is published as `unverified`.
 

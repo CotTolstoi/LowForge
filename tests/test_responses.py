@@ -73,7 +73,7 @@ class ResponsesAdapterTests(unittest.TestCase):
         with self.assertRaises(ProviderError) as caught:
             chat_response(response(message('{"a":1}'),message('{"b":2}')))
         self.assertEqual(caught.exception.kind,'ambiguous_response')
-        self.assertFalse(caught.exception.retryable)
+        self.assertTrue(caught.exception.retryable)
 
     def test_two_final_json_values_are_still_rejected_by_strict_decoder(self):
         selected=chat_response(response(message('{"a":1}','final_answer'),

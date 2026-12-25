@@ -291,7 +291,8 @@ class StreamTests(unittest.TestCase):
         for tail in (b'',b'data: [DONE]\n\n',b'data: {'):
             stream=self.decoder();stream.feed(event({'content':'{"actions":['})+tail)
             with self.assertRaises(ProviderError) as caught:stream.result()
-            self.assertFalse(caught.exception.retryable)
+            self.assertEqual(caught.exception.kind,'incomplete_stream')
+            self.assertTrue(caught.exception.retryable)
 
     def test_repetition_and_byte_budget_abort_before_callback(self):
         for text,cap,kind in [('repeat this fragment '*80,8192,'repetition'),('x'*300,64,'output_limit')]:
@@ -348,7 +349,7 @@ class StreamTests(unittest.TestCase):
         with self.assertRaises(ProviderError) as caught:
             request(base,'/chat/completions',body={'stream':True,'max_tokens':64},timeout=2,idle_timeout=.05)
         self.assertEqual(caught.exception.error_type,'idle_timeout')
-        self.assertFalse(caught.exception.retryable)
+        self.assertTrue(caught.exception.retryable)
         base=self.serve([b': ping\n\n']*20,.03)
         with self.assertRaises(ProviderError) as caught:
             request(base,'/chat/completions',body={'stream':True,'max_tokens':64},timeout=.12,idle_timeout=.1)

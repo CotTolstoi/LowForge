@@ -200,6 +200,7 @@ def compute_run_kpis(run: dict[str, Any]) -> dict[str, Any]:
         'status': str(run.get('status') or ''),
         'calls': calls,
         'requests': len(requests),
+        'requests_usage_missing': sum(1 for r in requests if r.get('usage_missing')),
         'total_input_tokens': total_input,
         'total_output_tokens': total_output,
         'total_cached_input_tokens': total_cached,

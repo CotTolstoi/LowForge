@@ -261,6 +261,18 @@ def _network_error_kind(error):
     return type(error).__name__.lower()
 
 
+def upstream_error(error):
+    """Return (retryable, cooldown) for an error object delivered inside an HTTP 200 reply."""
+    fields=[error.get(name) for name in ('code','type','status')] if isinstance(error,dict) else []
+    names=' '.join(value.lower() for value in fields if isinstance(value,str))
+    status=next((int(value) for value in fields if type(value) is int or isinstance(value,str) and value.isdecimal()),0)
+    if (re.search('invalid|policy|mismatch|image|quota|billing|credit|auth|permission|denied|not_found|unsupported|context_length',names)
+            or 400<=status<500 and status not in (408,429)):
+        return False,0
+    limited=status in (429,503) or re.search('rate_limit|usage_limit|overloaded|exhausted|cooldown',names)
+    return True,OVERLOAD_COOLDOWN_SECONDS if limited else 0
+
+
 def _is_deepseek(model):
     base = str(model.get('base') or '').lower()
     name = str(model.get('model') or '').lower()
@@ -390,6 +402,9 @@ def validate_model(data):
 
 
 CONNECT_TIMEOUT_SECONDS=8
+OVERLOAD_COOLDOWN_SECONDS=10
+# Finish reasons of a generation that the provider itself broke off (DeepSeek, OpenRouter).
+INTERRUPTED_FINISH=('insufficient_system_resource','aborted','error')
 # Match validate_model's maximum. The configured profile may impose a lower cap.
 MAX_CODING_OUTPUT_TOKENS=32768
 
@@ -484,9 +499,7 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
                 raise ProviderError('API returned a JSON value that is not an object: '+str(value)[:300],True,kind='invalid_json')
             failure=value.get('error')
             if failure and route=='/chat/completions' and not value.get('choices'):
-                code=failure.get('code') if isinstance(failure,dict) else None
-                raise ProviderError('API returned an error with HTTP 200: '+str(failure)[:500],
-                                    not (type(code) is int and 400<=code<500 and code not in (408,429)),kind='http')
+                raise ProviderError('API returned an error with HTTP 200: '+str(failure)[:500],*upstream_error(failure),kind='http')
             measured['decoded_response_bytes']=len(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode())
             if not streaming:
                 choice=(value.get('choices') or [{}])[0]
@@ -568,7 +581,7 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
                         'idle_timeout' if streaming else
                         'read_timeout')
         measured.update(error_kind=kind,error_type=error_type)
-        raise ProviderError('API недоступний: ' + message,not streaming or measured['response_bytes']==0,kind=kind,error_type=error_type,
+        raise ProviderError('API недоступний: ' + message,True,kind=kind,error_type=error_type,
                             elapsed_seconds=elapsed) from None
     except (ValueError, UnicodeError):
         raise ProviderError('API повернув некоректний JSON',True,kind='invalid_json',
@@ -629,7 +642,7 @@ def profile_request(model, key, body, *, timeout=None, telemetry=None, stop=None
     native=model.get('api_protocol','chat_completions')=='responses'
     route='/responses' if native else '/chat/completions'
     if native:
-        from .responses import responses_payload,chat_response,phase_metadata
+        from .responses import responses_payload,chat_response,chat_usage,phase_metadata
         payload=responses_payload(body,preserve_unphased=bool(model.get('_repl_replay')))
     else:payload=body
     measured.update(request_fields(payload))
@@ -644,6 +657,7 @@ def profile_request(model, key, body, *, timeout=None, telemetry=None, stop=None
     else:value=call(model['base'],route,key,payload,deadline)
     if native:
         measured['response_output_shapes']=phase_metadata(value)
+        measured['_usage']=chat_usage(value)
         value=chat_response(value)
     return value
 
@@ -739,11 +753,21 @@ class Router:
                 self._finalize_usage_and_cost(model,result['value'],metric)
                 metric['status']='ok'
             else:
+                self._account_interrupted(model,metric)
                 metric['status']='cancelled'
             raise Cancelled()
         metric['wait_seconds']=round(time.monotonic()-started,4)
-        if 'error' in result:raise result['error']
-        return result['value']
+        if 'error' in result:
+            self._account_interrupted(model,metric)
+            raise result['error']
+        value=result['value'];metric.pop('_usage',None)
+        choice=(value.get('choices') or [None])[0] if isinstance(value,dict) else None
+        finish=choice.get('finish_reason') if isinstance(choice,dict) else None
+        if finish in INTERRUPTED_FINISH:
+            self._finalize_usage_and_cost(model,value,metric)
+            raise ProviderError(f'The provider interrupted its reply (finish_reason={finish}); partial actions discarded',True,
+                                OVERLOAD_COOLDOWN_SECONDS if finish=='insufficient_system_resource' else 0,kind='interrupted_reply')
+        return value
 
     def _adaptive_score(self, model, role):
         metrics=self.metrics['models'].get(model['id'],{})
@@ -784,13 +808,22 @@ class Router:
             self.usage['cost_usd'] = self.cost_usd
         return cost
 
+    def _account_interrupted(self, model, metric):
+        """Count what the provider reported before the reply broke; it may bill a reply that never finished."""
+        usage=metric.get('_usage')
+        if usage or metric.get('http_status')==200 and metric.get('response_bytes'):
+            self._finalize_usage_and_cost(model,{'usage':usage},metric)
+
     def _finalize_usage_and_cost(self, model, response, metric):
+        metric.pop('_usage', None)
         if not isinstance(response, dict) or metric.get('usage_accounted'):
             return
         metric.update(response_fields(response))
         usage = response.get('usage') or {}
+        if not usage:
+            metric['usage_missing'] = True
         for field, name in (('prompt_tokens', 'input_tokens'), ('completion_tokens', 'output_tokens')):
-            value = usage.get(field, 0)
+            value = usage.get(field)
             if type(value) is int and value >= 0:
                 self.usage[name] += value
                 metric[name] = value

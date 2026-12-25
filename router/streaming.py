@@ -12,9 +12,9 @@ class ChatStream:
         self.message={'role':'assistant','content':''};self.tools={};self.slots={};self.usage={}
         self.model='';self.finish=None;self.generated_bytes=0;self.tails={}
 
-    def fail(self, message, kind):
+    def fail(self, message, kind, retryable=False, cooldown=0):
         from .providers import ProviderError
-        raise ProviderError(message,False,kind=kind,error_type=kind)
+        raise ProviderError(message,retryable,cooldown,kind=kind,error_type=kind)
 
     def image_overflow(self):
         sample=self.pending.lower()+b''.join(self.data).lower()
@@ -63,8 +63,9 @@ class ChatStream:
             if isinstance(error,dict) and error.get('type')=='unexpected_image':
                 self.metric.update(response_image_generation_detected=True,response_image_content_detected=True)
                 self.fail('Unexpected image-generation tool or image content in coding response','unexpected_image')
+            from .providers import upstream_error
             kind = 'invalid_prompt' if isinstance(error, dict) and error.get('code') == 'invalid_prompt' else 'stream_error'
-            self.fail('Upstream SSE error: '+str(error)[:300],kind)
+            self.fail('Upstream SSE error: '+str(error)[:300],kind,*upstream_error(error))
         markers=image_markers(event)
         self.metric.update(response_image_generation_detected=markers['image_generation_detected'],
                            response_image_content_detected=markers['image_content_detected'])
@@ -72,7 +73,7 @@ class ChatStream:
             self.fail('Unexpected image-generation tool or image content in coding response','unexpected_image')
         self.model=event.get('model',self.model)
         if event.get('usage'):
-            self.usage=event['usage']
+            self.usage=self.metric['_usage']=event['usage']
             if self.usage.get('completion_tokens',0)>self.max_tokens:
                 self.fail('Upstream exceeded max_tokens','output_limit')
         for choice in event.get('choices') or []:
@@ -106,8 +107,9 @@ class ChatStream:
         if self.on_event:self.on_event(event)
 
     def result(self):
-        if self.pending.strip() or self.data or not self.done or not self.finished:
-            self.fail('Incomplete SSE response; partial actions discarded','incomplete_stream')
+        # finish_reason marks a complete reply; some servers close the stream without sending [DONE].
+        if not self.finished:
+            self.fail('Incomplete SSE response; partial actions discarded','incomplete_stream',True)
         if self.tools:self.message['tool_calls']=[self.tools[k] for k in sorted(self.tools)]
         return {'model':self.model,'choices':[{'index':0,'message':self.message,'finish_reason':self.finish}],
                 'usage':self.usage}
