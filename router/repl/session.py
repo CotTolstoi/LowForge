@@ -725,6 +725,19 @@ class Session:
                 "Do NOT re-run the full suite; run targeted offline tests with "
                 "print(lf.test.run(targets=['path/to/test_file.py'], k='keyword')) on the relevant test file(s)."
             )
+        last_changed = getattr(self, "_last_changed_files", None)
+        if digests and last_changed and any(
+            isinstance(row, dict)
+            and row.get("errors")
+            and "pass targeted test file(s)" in str(row.get("filtered_log") or "")
+            and "Suggested targeted test files:" not in str(row.get("filtered_log") or "")
+            for row in digests
+        ):
+            from .test_tools import suggest_candidate_tests
+
+            candidates = suggest_candidate_tests(self.workspace, last_changed, limit=5)
+            if candidates:
+                redirect += "\nSuggested targeted test files: " + ", ".join(candidates)
         # Keep the exception at the head and stderr at the tail of a bounded observation.
         observation = {"status": result.get("status"), "error": result.get("error"),
                        **{key: value for key, value in result.items() if key != "stderr"},
@@ -751,6 +764,7 @@ class Session:
                     batch_report: dict[str, Any] | None = None) -> None:
         # A smoke check is evidence only for the exact workspace state it inspected.
         self._reset_behavioral_smoke()
+        self._last_changed_files = list(changed)
         if changed:
             self.verification.digest = None
             self.verification.selected_digest = None
@@ -772,6 +786,12 @@ class Session:
                 report["lsp_unavailable"] = type(error).__name__
         details = admit(render_result(report), self.blobs, kind="fast_gate", turn_id=revision).text
         self.patch_notice = "Auto Fast Gate: " + details
+        if changed and getattr(getattr(self, "verification", None), "collection_deferred", False):
+            from .test_tools import suggest_candidate_tests
+
+            candidates = suggest_candidate_tests(self.workspace, changed, limit=5)
+            if candidates:
+                self.patch_notice += "\nSuggested targeted test files: " + ", ".join(candidates)
         self.verification.fast_revision = revision if report.get("ok", True) else None
         self.verification.smoke_revision = None
 

@@ -129,11 +129,52 @@ def filter_pytest_log(
 
     kept: list[str] = []
     summary_line = ""
+    unittest_ran_line = ""
+    unittest_result_line = ""
     passed_count = 0
     in_failures = False
     in_short_summary = False
+    in_unittest_block = False
+    unittest_body_started = False
+    unittest_block_lines = 0
 
     for line in lines:
+        stripped = line.strip()
+        if stripped and len(stripped) >= 10 and stripped[0] == "=" and len(set(stripped)) == 1:
+            in_failures = False
+            in_short_summary = False
+            in_unittest_block = False
+            unittest_body_started = False
+            continue
+
+        if in_unittest_block:
+            if stripped and len(stripped) >= 10 and stripped[0] == "-" and len(set(stripped)) == 1:
+                if not unittest_body_started:
+                    unittest_body_started = True
+                    kept.append(line)
+                else:
+                    in_unittest_block = False
+                    unittest_body_started = False
+                continue
+            if line.startswith("Ran ") and re.match(r"^Ran\s+\d+\s+tests?\b", stripped):
+                in_unittest_block = False
+                unittest_body_started = False
+                unittest_ran_line = stripped
+                continue
+            if unittest_block_lines < 30:
+                kept.append(line)
+                unittest_block_lines += 1
+            continue
+
+        if line.startswith(("FAIL: ", "ERROR: ")):
+            in_failures = False
+            in_short_summary = False
+            in_unittest_block = True
+            unittest_body_started = False
+            unittest_block_lines = 0
+            kept.append(line)
+            continue
+
         if line.startswith("==="):
             if "FAILURES" in line or "ERRORS" in line:
                 in_failures = True
@@ -167,17 +208,24 @@ def filter_pytest_log(
                 kept.append(line)
             continue
 
-        stripped = line.strip()
         if "PASSED" in line:
+            passed_count += 1
+        elif stripped.endswith(" ... ok") or stripped == "ok":
             passed_count += 1
         elif stripped and all(ch in ".sFxX" for ch in stripped):
             passed_count += stripped.count(".")
         elif line.startswith(("FAILED ", "ERROR ")):
             kept.append(line)
+        elif line.startswith("Ran ") and re.match(r"^Ran\s+\d+\s+tests?\b", stripped):
+            unittest_ran_line = stripped
+        elif stripped == "OK" or stripped.startswith(("OK (", "FAILED (")):
+            unittest_result_line = stripped
         elif stripped and (" passed" in stripped or " failed" in stripped or " error" in stripped):
             if stripped[0].isdigit() or stripped.startswith("=="):
                 summary_line = line
 
+    if not summary_line and (unittest_ran_line or unittest_result_line):
+        summary_line = " — ".join(filter(None, (unittest_ran_line, unittest_result_line)))
     header = summary_line or (f"[pytest summary] {passed_count} passed test markers collapsed" if passed_count else "[pytest summary]")
     parts = [header]
     if kept:

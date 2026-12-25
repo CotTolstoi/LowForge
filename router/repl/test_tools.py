@@ -1,6 +1,7 @@
 """Run pytest in the workspace and return structured evidence."""
 from __future__ import annotations
 
+import ast
 import importlib.util
 import logging
 import os
@@ -16,7 +17,7 @@ from uuid import uuid4
 from xml.etree.ElementTree import ParseError
 
 from .blob_store import BlobStore
-from .pytest_digest import TestDigest, filter_pytest_log, parse_junit
+from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log, parse_junit
 from .repo_index import ImportGraph
 
 SPEC_SMOKE_NORECURSEDIRS = (
@@ -61,6 +62,105 @@ def _django_target_to_label(workspace: Path, raw: str) -> str:
     return target
 
 
+def suggest_candidate_tests(
+    workspace: Path,
+    modified: list[str] | None,
+    *,
+    limit: int = 5,
+) -> list[str]:
+    """Suggest targeted test files from import dependencies and path/stem heuristics."""
+    workspace = workspace.resolve()
+    norm_modified = [str(p).replace("\\", "/").lstrip("./") for p in (modified or []) if p]
+    if not norm_modified or limit <= 0:
+        return []
+
+    stems: set[str] = set()
+    dir_tokens: set[str] = set()
+    for rel in norm_modified:
+        p = Path(rel)
+        stem = p.stem.lower()
+        if stem and stem != "__init__":
+            stems.add(stem)
+        for part in p.parent.parts:
+            low = part.lower()
+            if low and low not in {"src", "lib", "pkg", "core", "utils"}:
+                dir_tokens.add(low)
+
+    py_files = 0
+    test_files: list[str] = []
+    stack = [str(workspace)]
+    while stack:
+        cur_dir = stack.pop()
+        try:
+            with os.scandir(cur_dir) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_symlink():
+                continue
+            name = entry.name
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if name.lower() in _PROBE_EXCLUDED_DIRS or name.startswith("."):
+                    continue
+                stack.append(entry.path)
+            elif name.endswith(".py"):
+                py_files += 1
+                low = name.lower()
+                if low in {"__init__.py", "conftest.py", "runtests.py"}:
+                    continue
+                rel = Path(entry.path).relative_to(workspace).as_posix()
+                parts_low = {part.lower() for part in Path(rel).parts}
+                if (
+                    parts_low & {"test", "tests", "testing"}
+                    or low.startswith("test_")
+                    or low.endswith("_test.py")
+                    or low == "tests.py"
+                ):
+                    test_files.append(rel)
+
+    dep_set: set[str] = set()
+    if py_files <= LARGE_REPO_PY_THRESHOLD:
+        try:
+            dep_set = set(ImportGraph(workspace).dependent_tests(norm_modified))
+        except OSError:
+            dep_set = set()
+
+    scored: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    for rel in sorted(dict.fromkeys([*dep_set, *test_files])):
+        if rel in seen:
+            continue
+        seen.add(rel)
+        score = 100 if rel in dep_set else 0
+        p = Path(rel)
+        low_rel = rel.lower()
+        t_stem = p.stem.lower()
+        stripped_stem = t_stem[5:] if t_stem.startswith("test_") else (t_stem[:-5] if t_stem.endswith("_test") else t_stem)
+        parts_low = {part.lower() for part in p.parts}
+        for s in stems:
+            if stripped_stem == s or t_stem == f"test_{s}":
+                score += 25
+            elif len(s) >= 4 and (s in stripped_stem or stripped_stem in s and len(stripped_stem) >= 4):
+                score += 12
+            elif len(s) >= 4 and s in low_rel:
+                score += 6
+        for tok in dir_tokens:
+            if tok in parts_low:
+                score += 15
+            elif len(tok) >= 4 and any(tok in part for part in parts_low):
+                score += 8
+        if score > 0:
+            scored.append((-score, len(rel), rel))
+
+    scored.sort()
+    return [rel for _, _, rel in scored[:limit]]
+
+
 def _parse_unittest_output(
     output: str,
     status: int,
@@ -68,6 +168,7 @@ def _parse_unittest_output(
     scope: str,
     elapsed: float,
     blob: str,
+    workspace: Path = Path("/workspace"),
 ) -> TestDigest:
     """Parse unittest/Django runtests.py output into a TestDigest."""
     ran = 0
@@ -87,6 +188,63 @@ def _parse_unittest_output(
     elif match := re.search(r"\bOK\s*\(([^)]+)\)", output):
         if m_skip := re.search(r"skipped=(\d+)", match.group(1)):
             skipped = int(m_skip.group(1))
+
+    groups: dict[tuple[str, str], FailureGroup] = {}
+    lines = output.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if line.startswith(("FAIL: ", "ERROR: ")):
+            kind = "FAIL" if line.startswith("FAIL: ") else "ERROR"
+            header_match = re.match(r"^(?:FAIL|ERROR):\s+(.+?)\s+\(([^)]+)\)\s*$", line)
+            if header_match:
+                test_name, test_loc = header_match.group(1).strip(), header_match.group(2).strip()
+                sample_nodeid = f"{test_loc}::{test_name}"
+            else:
+                test_name = line.split(":", 1)[1].strip()
+                test_loc = test_name
+                sample_nodeid = test_name
+            idx += 1
+            if idx < len(lines) and len(lines[idx].strip()) >= 10 and set(lines[idx].strip()) == {"-"}:
+                idx += 1
+            tb_lines: list[str] = []
+            while idx < len(lines):
+                cur = lines[idx]
+                s_cur = cur.strip()
+                if (
+                    (len(s_cur) >= 10 and set(s_cur) in ({"-"}, {"="}))
+                    or re.match(r"^Ran\s+\d+\s+tests?\b", s_cur)
+                ):
+                    break
+                tb_lines.append(cur)
+                idx += 1
+            location = test_loc or sample_nodeid
+            for tb_line in reversed(tb_lines):
+                m_loc = re.search(r'([^\s"]+\.py)(?::(\d+)|", line (\d+))', tb_line)
+                if m_loc:
+                    cand = Path(m_loc.group(1))
+                    if not cand.is_absolute() or cand.is_relative_to(workspace):
+                        location = f"{cand}:{m_loc.group(2) or m_loc.group(3)}"
+                        break
+            exc_type = "AssertionError" if kind == "FAIL" else "Error"
+            for tb_line in reversed(tb_lines):
+                m_exc = re.search(r"(?:^|\s)([\w.]+(?:Error|Exception|Failure|Exit))(?=[:\s]|$)", tb_line)
+                if m_exc:
+                    exc_type = m_exc.group(1)
+                    break
+            key = (exc_type, location)
+            if key in groups:
+                groups[key].count += 1
+            else:
+                groups[key] = FailureGroup(
+                    exc_type,
+                    location,
+                    "\n".join(tb_lines[-9:])[-1300:],
+                    sample_nodeid,
+                )
+            continue
+        idx += 1
+
     if status != 0 and failures == 0 and errors == 0:
         errors = 1
     passed = max(0, ran - failures - errors - skipped)
@@ -98,8 +256,154 @@ def _parse_unittest_output(
         errors=errors,
         skipped=skipped,
         duration_sec=elapsed,
+        failure_groups=list(groups.values()),
         full_log_blob_id=blob,
     )
+
+
+def _extract_negated_k_tokens(k: str) -> list[str] | None:
+    """Parse simple pytest negation expressions like 'not foo' or 'not (a or b)'."""
+    text = k.strip()
+    if not text:
+        return None
+    text = re.sub(r"\bnot\s*\(([^()]+)\)", lambda m: " and ".join(f"not {part.strip()}" for part in re.split(r"\bor\b", m.group(1)) if part.strip()), text)
+    clauses = [c.strip().strip("()") for c in re.split(r"\band\b", text) if c.strip()]
+    if not clauses:
+        return None
+    tokens: list[str] = []
+    for clause in clauses:
+        m = re.fullmatch(r"not\s+([A-Za-z0-9_.\-]+)", clause)
+        if not m:
+            return None
+        tokens.append(m.group(1))
+    return tokens
+
+
+def _resolve_unittest_target_file(workspace: Path, raw: str) -> tuple[Path | None, str, str | None, str | None]:
+    """Return (file_path_or_None, module_label, class_filter, method_filter) for a Django target."""
+    target = str(raw or "").strip()
+    label = _django_target_to_label(workspace, target)
+    if target.endswith(".py") or "::" in target or "/" in target or "\\" in target:
+        filename, _, node_tail = target.replace("\\", "/").partition("::")
+        resolved = (workspace / filename).resolve()
+        parts = [seg for seg in node_tail.split("::") if seg] if node_tail else []
+        mod_label = label
+        for _ in parts:
+            mod_label = mod_label.rsplit(".", 1)[0]
+        cls_filter = parts[0] if len(parts) >= 1 else None
+        meth_filter = parts[1] if len(parts) >= 2 else None
+        return (resolved if resolved.is_file() else None), mod_label, cls_filter, meth_filter
+
+    seg_parts = label.split(".")
+    for cut in (len(seg_parts), len(seg_parts) - 1, len(seg_parts) - 2):
+        if cut <= 0:
+            continue
+        mod_parts = seg_parts[:cut]
+        rest = seg_parts[cut:]
+        for base in (workspace / "tests", workspace):
+            cand = base.joinpath(*mod_parts[:-1], f"{mod_parts[-1]}.py")
+            if cand.is_file():
+                cls_filter = rest[0] if len(rest) >= 1 else None
+                meth_filter = rest[1] if len(rest) >= 2 else None
+                return cand, ".".join(mod_parts), cls_filter, meth_filter
+    return None, label, None, None
+
+
+def _resolve_unittest_k(
+    workspace: Path,
+    targets: list[str],
+    labels: list[str],
+    k: str,
+) -> tuple[list[str], str | None]:
+    """Translate k filter for unittest/runtests.py or return a structured diagnostic."""
+    expr = k.strip()
+    if not expr:
+        return list(labels), None
+    if not re.search(r"\b(?:not|and|or)\b", expr) and not expr.startswith("-"):
+        return ["-k", expr, *labels], None
+
+    neg_tokens = _extract_negated_k_tokens(expr)
+    resolved_labels: list[str] = []
+    available_samples: list[str] = []
+    excluded_any = False
+
+    if neg_tokens is not None:
+        neg_low = [tok.lower() for tok in neg_tokens]
+        for raw in targets:
+            fpath, mod_label, cls_filter, meth_filter = _resolve_unittest_target_file(workspace, raw)
+            if fpath is None:
+                resolved_labels = []
+                break
+            try:
+                tree = ast.parse(fpath.read_text(encoding="utf-8"), filename=str(fpath))
+            except (OSError, UnicodeError, SyntaxError):
+                resolved_labels = []
+                break
+            for node in tree.body:
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                if cls_filter and node.name != cls_filter:
+                    continue
+                methods = [
+                    item.name
+                    for item in node.body
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and item.name.startswith("test_")
+                    and (not meth_filter or item.name == meth_filter)
+                ]
+                if not methods:
+                    continue
+                for m_name in methods:
+                    if len(available_samples) < 15:
+                        available_samples.append(f"{mod_label}.{node.name}.{m_name}")
+                cls_low = node.name.lower()
+                if any(tok in cls_low for tok in neg_low):
+                    excluded_any = True
+                    continue
+                kept_methods = [
+                    m_name for m_name in methods if not any(tok in m_name.lower() for tok in neg_low)
+                ]
+                if len(kept_methods) < len(methods):
+                    excluded_any = True
+                if not kept_methods:
+                    continue
+                if len(kept_methods) == len(methods) and not meth_filter:
+                    resolved_labels.append(f"{mod_label}.{node.name}")
+                else:
+                    resolved_labels.extend(f"{mod_label}.{node.name}.{m_name}" for m_name in kept_methods)
+
+        if excluded_any and resolved_labels:
+            return resolved_labels, None
+
+    if not available_samples:
+        for raw in targets:
+            fpath, mod_label, cls_filter, _ = _resolve_unittest_target_file(workspace, raw)
+            if fpath is None:
+                continue
+            try:
+                tree = ast.parse(fpath.read_text(encoding="utf-8"), filename=str(fpath))
+            except (OSError, UnicodeError, SyntaxError):
+                continue
+            for node in tree.body:
+                if not isinstance(node, ast.ClassDef) or (cls_filter and node.name != cls_filter):
+                    continue
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
+                        available_samples.append(f"{mod_label}.{node.name}.{item.name}")
+                        if len(available_samples) >= 15:
+                            break
+                if len(available_samples) >= 15:
+                    break
+
+    hint = (
+        f"unittest/runtests.py does not support pytest boolean k={expr!r}. "
+        "Target compatible test class(es)/method(s) explicitly via "
+        "lf.test.run(targets=['tests/.../test_file.py::ClassName::test_method']) "
+        "or pass a positive substring k='pattern'."
+    )
+    if available_samples:
+        hint += " Available tests: " + ", ".join(available_samples)
+    return [], hint
 
 
 class TestTools:
@@ -298,6 +602,13 @@ class TestTools:
 
         if (self.workspace / "tests" / "runtests.py").is_file() and scope != "affected":
             if not targets:
+                msg = (
+                    "Django repo detected (tests/runtests.py): pass targeted test file(s) or "
+                    "label(s) via lf.test.run(targets=['tests/.../test_x.py'])."
+                )
+                candidates = suggest_candidate_tests(self.workspace, modified, limit=5) if modified else []
+                if candidates:
+                    msg += "\nSuggested targeted test files: " + ", ".join(candidates)
                 return TestDigest(
                     revision,
                     "selected",
@@ -306,20 +617,31 @@ class TestTools:
                     1,
                     0,
                     0.0,
-                    filtered_log=(
-                        "Django repo detected (tests/runtests.py): pass targeted test file(s) or "
-                        "label(s) via lf.test.run(targets=['tests/.../test_x.py'])."
-                    ),
+                    filtered_log=msg,
                 )
             labels = [_django_target_to_label(self.workspace, t) for t in targets]
+            run_args = labels
+            if k:
+                run_args, k_error = _resolve_unittest_k(self.workspace, targets, labels, k)
+                if k_error:
+                    return TestDigest(
+                        revision,
+                        "selected",
+                        0,
+                        0,
+                        1,
+                        0,
+                        0.0,
+                        filtered_log=k_error,
+                    )
             status, log, elapsed = self._command(
-                ["tests/runtests.py", "--parallel=1", "--verbosity=2", *labels],
+                ["tests/runtests.py", "--parallel=1", "--verbosity=2", *run_args],
                 timeout,
                 pytest=False,
                 cancelled=cancelled,
             )
             blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status, "runner": "django_runtests"})
-            digest = _parse_unittest_output(log, status, revision, "selected", elapsed, blob)
+            digest = _parse_unittest_output(log, status, revision, "selected", elapsed, blob, self.workspace)
             digest.filtered_log = filter_pytest_log(
                 log,
                 obs_archive_dir=self.obs_archive_dir,

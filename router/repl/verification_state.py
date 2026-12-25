@@ -467,6 +467,20 @@ class VerificationState:
                 )
         return None
 
+    def _failed_selected_blocker(self) -> str:
+        if self.detected_runner in ("django_runtests", "unittest"):
+            return (
+                "Targeted unittest run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
+                "If a failure is strictly from a missing offline plugin/network or a protected test asserting the old buggy behavior, "
+                "target compatible test classes/methods directly via lf.test.run(targets=['path/to/test_file.py::ClassName::test_method']) "
+                "(or a positive substring k='pattern') and verify the new behavior via py_repl assert."
+            )
+        return (
+            "Targeted pytest run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
+            "If a failure is strictly from a missing offline plugin/network or a protected test asserting the old buggy behavior, "
+            "narrow with k='not <conflicting_test>' and verify the new behavior via py_repl assert."
+        )
+
     def finish_blocker(self, workspace_rev: str, workspace_root: Path | None = None) -> str | None:
         if self.collected is None:
             return "Test collection has not completed successfully."
@@ -477,11 +491,7 @@ class VerificationState:
             if selected is not None and selected.workspace_rev == workspace_rev and (
                 selected.failed or selected.errors
             ):
-                return (
-                    "Targeted test run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
-                    "If a failure is strictly from a missing offline plugin/network or a protected test asserting the old buggy behavior, "
-                    "narrow with k='not <conflicting_test>' and verify the new behavior via py_repl assert."
-                )
+                return self._failed_selected_blocker()
             if self.detected_runner == "django_runtests":
                 return (
                     "Django test runner detected (tests/runtests.py). Run targeted tests via "
@@ -514,11 +524,7 @@ class VerificationState:
         if selected is not None and selected.workspace_rev == workspace_rev and (
             selected.failed or selected.errors
         ):
-            return (
-                "Targeted pytest run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
-                "If a failure is strictly from a missing offline plugin/network or a protected test asserting the old buggy behavior, "
-                "narrow with k='not <conflicting_test>' and verify the new behavior via py_repl assert."
-            )
+            return self._failed_selected_blocker()
         if self._scoped_allowed():
             return (
                 "Call py_repl with print(lf.test.run(targets=[...])) on the relevant test file(s) "
