@@ -672,6 +672,7 @@ class Router:
         self.limit = 30
         self.cost_usd = 0.0
         self.unreported_cost_usd = 0.0  # estimate for replies without usage; only the cost limit uses it
+        self._last_prompt = (None, 0)  # model and estimated prompt tokens of the previous request
         self.usage = {'input_tokens': 0, 'output_tokens': 0}
         if any(m.get('pricing') for m in self.models):
             self.usage['cost_usd'] = 0.0
@@ -824,8 +825,11 @@ class Router:
         if not usage:
             from .guardrails import compute_request_cost_usd
             metric['usage_missing'] = True
+            previous, tokens = self._last_prompt  # a run only appends to its prompt, so providers have most of it cached
             self.unreported_cost_usd += compute_request_cost_usd(
-                metric.get('estimated_input_tokens') or 0, (metric.get('generated_bytes') or 0)//4, 0, model.get('pricing'))
+                metric.get('estimated_input_tokens') or 0, (metric.get('generated_bytes') or 0)//4,
+                tokens if previous == model.get('id') else 0, model.get('pricing'))
+        self._last_prompt = (model.get('id'), metric.get('estimated_input_tokens') or 0)
         for field, name in (('prompt_tokens', 'input_tokens'), ('completion_tokens', 'output_tokens')):
             value = usage.get(field)
             if type(value) is int and value >= 0:

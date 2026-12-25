@@ -1,5 +1,6 @@
 """Host-owned staged checks and evidence tied to the exact source snapshot."""
 import ast
+import configparser
 import fnmatch
 import hashlib
 from html.parser import HTMLParser
@@ -7,9 +8,11 @@ import json
 from pathlib import Path
 import posixpath
 import re
+import shlex
 import shutil
 import tempfile
 import time
+import tomllib
 from urllib.parse import urlsplit, unquote
 
 from .checks import detect, parse_commands, run_checks, excerpt, failure_feedback
@@ -199,9 +202,42 @@ _HIDES_TESTS_RE={
     '.py':re.compile(r'\bpytest_(?:collection_modifyitems|ignore_collect|collect_file|deselected|pyfunc_call|sessionfinish|'
                      r'report_teststatus|runtest_(?:protocol|call|makereport))\b|\bcollect_ignore(?:_glob)?\b|'
                      r'\bpytest\.(?:skip|xfail|exit)\b|\bmark\.(?:skip|skipif|xfail)\b'),
-    'ini':re.compile(r'(?<![\w-])(?:-[km]\b|--(?:ignore|deselect|collect-only|co\b))'),
     'js':re.compile(r'\b(?:testPathIgnorePatterns|testNamePattern|passWithNoTests|exclude|grep)\b'),
+    # Only what was appended to an existing test command: a filter, or something that ignores its result.
+    'script':re.compile(r'(?<![\w-])(?:-[tgkm]\b|--(?:testPathIgnorePatterns|testNamePattern|passWithNoTests|exclude|'
+                        r'f?grep|ignore|deselect)\b)|\|\||;|(?<!&)&(?!&)'),
 }
+
+
+def _pytest_filters(name, text):
+    """Options in the pytest `addopts` setting that leave tests out."""
+    try:
+        if name.endswith('.toml'):
+            data=tomllib.loads(text)
+            section=(data.get('tool') or {}).get('pytest') or data.get('pytest') or {}
+            options=(section.get('ini_options') or section).get('addopts') or ''
+        else:
+            parser=configparser.ConfigParser(interpolation=None,strict=False)
+            parser.read_string(text)
+            options=next((parser.get(key,'addopts',fallback='') for key in ('pytest','tool:pytest') if key in parser),'')
+        options=shlex.split(options) if isinstance(options,str) else [str(item) for item in options]
+    except (ValueError,TypeError,AttributeError,configparser.Error):
+        return set()
+    found=set()
+    for option,value in zip(options,options[1:]+['']):
+        match=re.match(r'(-[km]|--(?:ignore(?:-glob)?|deselect|collect-only|co)(?![\w-]))=?(.*)',option,re.S)
+        if match:found.add((match[1],match[2] or (value if match[1] not in ('--collect-only','--co') else '')))
+    return found
+
+
+def _script_hides_tests(old, new):
+    """Whether a changed package.json test script may run fewer tests than before."""
+    old,new=({key:value for key,_,value in (line[7:].partition('=') for line in lines if line.startswith('script '))}
+             for lines in (old,new))
+    for key,command in old.items():
+        before,found,after=new.get(key,'').partition(command)
+        if not found or _HIDES_TESTS_RE['script'].search(before+' '+after):return True
+    return any(_HIDES_TESTS_RE['script'].search(value) for key,value in new.items() if key not in old)
 
 
 def _test_setup_lines(name, text):
@@ -238,13 +274,17 @@ def changed_tests_evidence(workspace, changed):
     setup=[];hidden=[]
     for name in changed:
         if not (_TEST_SETUP_FILE_RE.fullmatch(Path(name).name) or Path(name).name in _TEST_SETUP_PARTS):continue
-        old=_test_setup_lines(name,read(workspace.root,name)) if name in workspace.before else set()
-        new=_test_setup_lines(name,read(workspace.work,name))
+        old_text,new_text=read(workspace.root,name) if name in workspace.before else '',read(workspace.work,name)
+        old,new=_test_setup_lines(name,old_text),_test_setup_lines(name,new_text)
         if old==new:continue
         setup.append(name)
-        pattern=_HIDES_TESTS_RE['.py' if name.endswith('.py') else 'ini' if name.endswith(('.ini','.toml','.cfg')) else 'js']
-        if any(pattern.search(line) for line in new-old) or any(line.startswith('script ') for line in old-new):
-            hidden.append(name)
+        if name.endswith(('.ini','.toml','.cfg')):
+            hides=bool(_pytest_filters(name,new_text)-_pytest_filters(name,old_text))
+        else:
+            pattern=_HIDES_TESTS_RE['.py' if name.endswith('.py') else 'js']
+            hides=any(pattern.search(line) for line in new-old if not line.startswith('script ')) or \
+                _script_hides_tests(old,new)
+        if hides:hidden.append(name)
     if not any(is_test(name) for name in workspace.before):hidden=[]  # There was nothing to hide.
     tests=[name for name in changed if name in workspace.before and is_test(name) and name not in setup]
     facts={'existing_tests_changed':tests,'test_setup_changed':setup,'tests_may_be_hidden':hidden}

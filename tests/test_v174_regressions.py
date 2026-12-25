@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -255,12 +256,12 @@ def test_a_summary_may_mention_a_tool_call_tag():
     assert turn
 
 
-@pytest.mark.parametrize("stdout, notice, deferred", [
+@pytest.mark.parametrize("stdout, notice, scoped", [
     ("12 ", "pytest collected 12 tests.", False),
-    ("0 pytest collection degraded (exit 124, log x)", "their number is unknown", True),
+    ("0 pytest collection degraded (exit 124, log x)", "their number is unknown", True),  # targeted runs are enough
     ("0 pytest collection degraded (exit 2, log x)", "collected 0 tests (pytest collection degraded (exit 2", False),
 ])
-def test_a_slow_test_listing_is_not_reported_as_no_tests(tmp_path, stdout, notice, deferred):
+def test_a_slow_test_listing_is_not_reported_as_no_tests(tmp_path, stdout, notice, scoped):
     from tests.test_v173_patch_gate import _phase_session
 
     sess = _phase_session(tmp_path)
@@ -271,7 +272,8 @@ def test_a_slow_test_listing_is_not_reported_as_no_tests(tmp_path, stdout, notic
     sess.container = SimpleNamespace(request=lambda *_a, **_k: {"status": "ok", "stdout": stdout + "\n"})
     sess.enter_phase(0, "rev")
     assert notice in sess.collection_notice
-    assert sess.verification.collection_deferred is deferred
+    assert sess.verification.allow_scoped is scoped
+    assert not sess.verification.collection_deferred  # a project whose only "test" is a slow script can still finish
 
 
 @pytest.mark.skipif(os.name != "posix", reason="signals a process group")
@@ -292,3 +294,62 @@ def test_ctrl_c_in_the_terminal_does_not_interrupt_docker(tmp_path):
     while not (tmp_path / "done").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert (tmp_path / "done").exists()
+
+
+INI = "[tool.pytest.ini_options]\n"
+
+
+@pytest.mark.parametrize("name, before, after, hidden", [
+    ("pyproject.toml", INI, INI + 'markers = ["slow: marks tests as slow (deselect with \'-m \\"not slow\\"\')"]\n', False),
+    ("pyproject.toml", INI + "addopts = \"-m 'not slow'\"\n", INI + "addopts = \"-ra -m 'not slow'\"\n", False),
+    ("pyproject.toml", INI + "addopts = \"-m 'not slow'\"\n", INI + "addopts = \"-m 'not slow and not net'\"\n", True),
+    ("pyproject.toml", INI, INI + 'addopts = [\n  "-ra",\n  "--ignore=tests/test_a.py",\n]\n', True),
+    ("setup.cfg", "[tool:pytest]\n", "[tool:pytest]\naddopts = -ra\n    --deselect tests/test_a.py::test_a\n", True),
+    ("pytest.ini", "[pytest]\n", "[pytest]\naddopts = --cov=app --import-mode=importlib\n", False),
+    ("package.json", '{"scripts": {"test": "jest"}}', '{"scripts": {"test": "jest --coverage"}}', False),
+    ("package.json", '{"scripts": {"test": "jest"}}', '{"scripts": {"test": "tsc && jest"}}', False),
+    ("package.json", '{"scripts": {"test": "jest"}}', '{"scripts": {"test": "jest -t smoke"}}', True),
+    ("package.json", '{"scripts": {"test": "jest"}}', '{"scripts": {"test": "jest || true"}}', True),
+    ("package.json", '{"scripts": {"test": "jest"}}', '{"scripts": {"test": "true"}}', True),
+    ("package.json", '{"scripts": {"test": "jest"}}', '{"scripts": {}}', True),
+])
+def test_only_new_filters_can_hide_tests(tmp_path, name, before, after, hidden):
+    from tests.test_v174_weak_evidence import evidence
+
+    facts = evidence(tmp_path, {"tests/test_a.py": "def test_a(): pass\n", name: before}, {name: after})
+    assert ("tests_may_be_hidden" in facts) is hidden
+
+
+def test_a_character_the_encoding_cannot_store_leaves_the_whole_batch_undone(tmp_path):
+    from router.workspace import Workspace
+
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "b.py").write_bytes(b"# -*- coding: latin-1 -*-\ny = 1\n")
+    workspace = Workspace(root, tmp_path / "run")
+    with pytest.raises(ValueError):
+        workspace.apply([{"type": "edit", "path": "a.py", "old": "x = 1", "new": "x = 2"},
+                         {"type": "edit", "path": "b.py", "old": "y = 1", "new": "y = '\u2192'"}])
+    assert workspace.changes() == []
+
+
+def test_an_empty_finish_reason_does_not_complete_a_cut_stream():
+    from router.providers import ProviderError
+    from router.streaming import ChatStream
+
+    stream = ChatStream({}, time.monotonic(), 1000)
+    stream.feed(b'data: {"choices":[{"index":0,"delta":{"content":"I will "},"finish_reason":""}]}\n\n')
+    with pytest.raises(ProviderError):
+        stream.result()
+
+
+def test_the_cost_estimate_expects_the_repeated_prompt_to_be_cached():
+    from router.providers import Router
+
+    router = Router([], threading.Event(), lambda _message: None)
+    model = {"id": "m", "pricing": {"input_per_1m_usd": 1.0, "cached_input_per_1m_usd": 0.1}}
+    router._finalize_usage_and_cost(model, {}, {"estimated_input_tokens": 100_000})
+    assert router.unreported_cost_usd == pytest.approx(0.1)
+    router._finalize_usage_and_cost(model, {}, {"estimated_input_tokens": 110_000})
+    assert router.unreported_cost_usd == pytest.approx(0.1 + 0.01 + 0.01)

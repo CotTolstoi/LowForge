@@ -103,7 +103,7 @@ class ChatStream:
                     value=(call.get('function') or {}).get(field,'')
                     if value and not (field=='name' and target['function']['name']==value):
                         self.add(('tool',index,field),value);target['function'][field]+=value
-            if choice.get('finish_reason') is not None:
+            if choice.get('finish_reason'):
                 self.finish=choice['finish_reason'];self.finished=True
         if self.on_event:self.on_event(event)
 

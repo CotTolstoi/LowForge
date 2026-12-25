@@ -649,7 +649,6 @@ class Session:
         else:
             count, degraded_note = self._collect_tests(revision)
             uncounted = "(exit 124," in degraded_note  # too slow to list, which does not mean that there are none
-            deferred = uncounted
         if self.phase is None and getattr(self, "_phase_start_python_fresh", False):
             self._phase_start_python_fresh = False
         else:
@@ -668,7 +667,7 @@ class Session:
             patch_gate_at=window[0] + PATCH_GATE_TIME_FRACTION * window[1] if window else None,
             patch_gate_reasoning=flag_tokens("LOWFORGE_PATCH_GATE_REASONING"),
         )
-        allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or count >= 100)
+        allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or uncounted or count >= 100)
         self.verification = VerificationState(
             collected=count,
             allow_scoped=allow_scoped,

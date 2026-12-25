@@ -15,7 +15,12 @@ function verificationText(r) {
   const text={verified:'Результат підтверджено перевірками LowForge.',unverified:'Результат НЕ підтверджено: його не підтвердив жоден тест або остання власна перевірка агента не пройшла.',failed:'Фінальні перевірки не пройшли.'}[r.verification_status]||r.verification_status;
   const e=r.verification_evidence;if(!e)return text;
   const scope={all:' (усі)',selected:' (вибрані)'}[e.test_scope]||'',own={passed:'пройшла',failed:'не пройшла',none:'не запускалася'}[e.own_check]||e.own_check;
-  return `${text} Пройшло тестів: ${e.tests_passed||0}${scope} · власна перевірка агента: ${own}.`;
+  const cause={environment:'схоже на обмеження пісочниці',unknown:'можливо, давніша помилка',change:'через ці зміни'}[e.full_run_failed?.cause];
+  const notes=[['Зміни могли приховати тести',e.tests_may_be_hidden],['Змінено налаштування тестів',e.test_setup_changed],['Змінено наявні тести',e.existing_tests_changed]].filter(n=>n[1]?.length).map(n=>`${n[0]}: ${n[1].join(', ')}.`);
+  if(e.full_run_failed)notes.unshift(`Повний набір тестів не пройшов${cause?` (${cause})`:''}.`);
+  if(e.tests_skipped)notes.unshift(`Пропущено тестів: ${e.tests_skipped}.`);
+  if(e.own_check)notes.unshift(`Пройшло тестів: ${e.tests_passed||0}${scope} · власна перевірка агента: ${own}.`);
+  return [text,...notes].join(' ');
 }
 async function api(path, data) {
   const options = {headers:{Authorization:'Bearer '+token}};

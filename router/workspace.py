@@ -956,6 +956,8 @@ class Workspace:
                 reads[f'mcp/{index}']='MCP call failed: '+str(error)[:1000]
             action_metrics[action_index]['seconds']=round(time.monotonic()-started,4)
             action_metrics[action_index]['result_chars']=len(reads[f'mcp/{index}'])
+        # Encode everything first: a character that a file cannot store must not leave half of the batch applied.
+        encoded={name: encode_like(safe(self.work, name), content) for name, content in pending.items() if content is not None}
         for name, content in pending.items():
             started=time.monotonic()
             path = safe(self.work, name)
@@ -963,7 +965,7 @@ class Workspace:
                 if path.exists():
                     path.unlink()
             else:
-                atomic(path, encode_like(path, content))
+                atomic(path, encoded[name])
             action_index=pending_action.get(name)
             if action_index is not None:
                 action_metrics[action_index]['seconds']=round(action_metrics[action_index].get('seconds',0)+time.monotonic()-started,4)
