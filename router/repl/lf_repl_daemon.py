@@ -29,7 +29,26 @@ from .lsp_tools import LspTools, Rpc
 from .mcp_tools import McpTools
 from .skills import Skills
 from .test_tools import TestTools
-from .wire import encode, read_frame
+from .wire import encode, exchange, read_frame
+
+
+def watch_host(host_socket: Path, *, interval: float = 20, strikes: int = 3) -> None:
+    """Return once the LowForge process that owns this sandbox is gone for good.
+
+    The kernel refuses connections to a Unix socket whose listener has died, and only then: a host that is idle,
+    busy, stopped or suspended still accepts them. A socket that never answered proves nothing, because some
+    platforms cannot reach the host from inside a container.
+    """
+    seen, missing = False, 0
+    while missing < strikes:
+        try:
+            exchange(host_socket, {"op": "ping", "args": {}}, 20)
+            seen, missing = True, 0
+        except (ConnectionRefusedError, FileNotFoundError):
+            missing += seen
+        except (OSError, ValueError):
+            missing = 0
+        time.sleep(interval)
 
 
 class ExecutionTimeout(BaseException):
@@ -262,6 +281,10 @@ class Daemon:
         result["duration_ms"] = round((time.monotonic() - started) * 1000)
         return result
 
+    def _exit_without_host(self) -> None:
+        watch_host(self.rpc.path)
+        os._exit(0)  # This is the main process of the container, so the container ends with it.
+
     def serve(self, path: Path) -> None:
         path.unlink(missing_ok=True)
         daemon = self
@@ -284,6 +307,7 @@ class Daemon:
         with socketserver.ThreadingUnixStreamServer(str(path), Handler) as server:
             path.chmod(0o600)
             threading.Thread(target=server.serve_forever, daemon=True, name="lf-repl-ipc").start()
+            threading.Thread(target=self._exit_without_host, daemon=True, name="lf-host-watch").start()
             while True:
                 job = self.queue.get()
                 self.active = job

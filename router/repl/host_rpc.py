@@ -1,6 +1,7 @@
 """Allowlisted host operations available to the isolated REPL."""
 from __future__ import annotations
 
+import contextlib
 import json
 import socketserver
 import threading
@@ -108,7 +109,8 @@ class HostRpcServer:
                     frame = encode({"req_id": request.get("req_id"), "result": result})
                 except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
                     frame = encode({"req_id": request.get("req_id"), "error": type(error).__name__})
-                self.wfile.write(frame)
+                with contextlib.suppress(OSError):  # the sandbox stopped waiting while this process was suspended
+                    self.wfile.write(frame)
 
         self.server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
         self.server.daemon_threads = True  # close() must not wait for an idle client connection

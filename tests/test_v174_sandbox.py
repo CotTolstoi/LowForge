@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import socket
+import subprocess
+import sys
 import threading
 import time
 
@@ -124,3 +127,45 @@ def test_a_timed_out_test_run_says_so(tmp_path):
     tools = TestTools(tmp_path / "w", tmp_path / "run", BlobStore(tmp_path / "blobs.db"))
     digest = tools.run(timeout=2)
     assert digest.errors == 1 and "stopped after its 2s time limit" in digest.filtered_log
+
+
+DAEMON = """
+import pathlib, sys
+from router.repl import lf_repl_daemon as daemon
+watch = daemon.watch_host
+daemon.watch_host = lambda path: watch(path, interval=0.05)
+base = pathlib.Path(sys.argv[1])
+daemon.Daemon(base, base, base, base / "host_rpc.sock").serve(base / "repl.sock")
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix sockets")
+def test_sandbox_ends_after_its_host_died_but_not_while_the_host_is_only_silent(tmp_path):
+    from router.repl.host_rpc import HostRpcServer
+
+    asked = threading.Event()
+
+    def started(base, with_host):
+        base.mkdir()
+        host = HostRpcServer(base / "host_rpc.sock", base, [], {}, BlobStore(base / "host.db"))
+        host.dispatch = lambda *_: asked.set()
+        if with_host:
+            host.start()
+        return host, subprocess.Popen([sys.executable, "-c", DAEMON, str(base)], cwd=Path(__file__).parents[1])
+
+    host, sandbox = started(tmp_path / "a", True)
+    _, other = started(tmp_path / "b", False)  # a sandbox that cannot reach any host proves nothing
+    try:
+        assert asked.wait(30)
+        with pytest.raises(subprocess.TimeoutExpired):
+            sandbox.wait(1)
+        host.server.shutdown()  # suspended host: it accepts nothing, but its socket is still open
+        with pytest.raises(subprocess.TimeoutExpired):
+            sandbox.wait(1)
+        host.server.server_close()  # SIGKILL: the socket file stays, nobody listens
+        assert sandbox.wait(30) == 0
+        assert other.poll() is None
+    finally:
+        for process in (sandbox, other):
+            process.kill()
+            process.wait()
