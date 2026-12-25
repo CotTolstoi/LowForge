@@ -465,5 +465,5 @@ def test_v171_container_and_compaction_obs_archive_chown(tmp_path: Path, monkeyp
 
 
 def test_v171_invariants_tool_surface_digest() -> None:
-    assert VERSION == "1.7.0"
+    assert VERSION == "1.7.1"
     assert tool_surface_digest() == "3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9"
