@@ -280,3 +280,35 @@ def test_failed_edit_grants_one_more_targeted_read(
                if e["event"] == "pre_edit_gate" and e.get("tool") == "read_files"]
     assert [e["call"] for e in refused] == [5]
     assert "sibling()" not in executed
+
+
+SECRET = "AKIA" + "ABCDEFGHIJKLMNOP"
+
+
+def test_trace_records_redacted_text_reasoning_and_parallel_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace = tmp_path / "trace.jsonl"
+    monkeypatch.setenv("LOWFORGE_JSON_DIAGNOSTICS", str(trace))
+    turns = [
+        [_tool("a", "py_repl", {"code": f"probe('{SECRET}')"})],
+        [_tool("b1", "read_files", BROAD), _tool("b2", "read_files", TARGETED)],
+    ]
+    message = {"content": f"plan {SECRET}", "reasoning_content": f"why {SECRET} " + "x" * 30_000}
+    _, executed, _, _ = _run(tmp_path, monkeypatch, turns, gated=False, message=message)
+
+    text = trace.read_text(encoding="utf-8")
+    assert SECRET not in text
+    single, parallel = [r for r in map(json.loads, text.splitlines()) if r["event"] == "accepted"]
+    assert single["tool"] == "py_repl" and single["content"].startswith("plan ")
+    assert single["reasoning"].startswith("why ") and "chars omitted]" in single["reasoning"]
+    assert len(single["reasoning"]) < 21_000
+    assert [c["tool"] for c in parallel["calls"]] == ["read_files", "read_files"]
+    # Masking applies to the trace only; the tool still receives the original arguments.
+    assert any(SECRET in code for code in executed)
+
+
+def test_trace_is_absent_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LOWFORGE_JSON_DIAGNOSTICS", raising=False)
+    _run(tmp_path, monkeypatch, [[_tool("a", "read_files", BROAD)]], gated=False)
+    assert not list(tmp_path.rglob("trace.jsonl"))

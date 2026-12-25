@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from . import VERSION
+from .redaction import redact
 from .telemetry import image_markers, request_fields, response_fields
 
 
@@ -652,6 +653,18 @@ class Router:
         except OSError:
             self.log('Could not write the private JSON diagnostics log.')
 
+    @classmethod
+    def _trace_value(cls, value, key='', limit=20_000):
+        """Mask credentials and cap every string before it reaches the opt-in trace."""
+        if isinstance(value, str):
+            text = redact(value.replace(key, '[KEY]') if key else value)
+            return text if len(text) <= limit else text[:limit] + f'...[{len(text) - limit} chars omitted]'
+        if isinstance(value, dict):
+            return {name: cls._trace_value(item, key, limit) for name, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [cls._trace_value(item, key, limit) for item in value]
+        return value
+
     def _json_rejection(self, metric, error, choice, parse_failure, protocol):
         message = choice.get('message') if isinstance(choice, dict) else None
         self._json_trace('json_format', call=metric['call'], protocol=protocol,
@@ -1156,9 +1169,16 @@ class Router:
                         exchange_message = {**exchange_message, 'content':answer.pop('_repl_content')}
                     answer['_tool_exchange']=(messages,exchange_message,native_repl,responses)
                 if self.json_diagnostics:
-                    self._json_trace('accepted', call=metric['call'], tool=answer.get('_repl_tool'),
-                                     arguments=answer.get('_repl_args'), actions=answer.get('actions', []),
-                                     finish=answer.get('finish'), verify=answer.get('verify'), blocked=answer.get('blocked'))
+                    message = choice.get('message') or {}
+                    self._json_trace('accepted', **self._trace_value({
+                        'call': metric['call'], 'tool': answer.get('_repl_tool'),
+                        'content': message.get('content'),
+                        'reasoning': message.get('reasoning_content') or message.get('reasoning'),
+                        'calls': [{name: call.get(name) for name in ('tool', 'args', 'payload')}
+                                  for call in answer.get('_repl_calls') or []],
+                        'arguments': answer.get('_repl_args'), 'actions': answer.get('actions', []),
+                        'finish': answer.get('finish'), 'verify': answer.get('verify'), 'blocked': answer.get('blocked'),
+                    }, key))
                 return answer, model['id']
             except (ProviderError, ValueError, KeyError, TypeError, IndexError) as error:
                 last_error=error
