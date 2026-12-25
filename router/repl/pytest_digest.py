@@ -214,12 +214,12 @@ def filter_pytest_log(
             passed_count += 1
         elif stripped and all(ch in ".sFxX" for ch in stripped):
             passed_count += stripped.count(".")
+        elif stripped == "OK" or stripped.startswith(("OK (", "FAILED (")):
+            unittest_result_line = stripped
         elif line.startswith(("FAILED ", "ERROR ")):
             kept.append(line)
         elif line.startswith("Ran ") and re.match(r"^Ran\s+\d+\s+tests?\b", stripped):
             unittest_ran_line = stripped
-        elif stripped == "OK" or stripped.startswith(("OK (", "FAILED (")):
-            unittest_result_line = stripped
         elif stripped and (" passed" in stripped or " failed" in stripped or " error" in stripped):
             if stripped[0].isdigit() or stripped.startswith("=="):
                 summary_line = line
