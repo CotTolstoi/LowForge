@@ -46,14 +46,17 @@ def test_p1_proportional_outline_and_hint_prioritization(tmp_path: Path) -> None
     graph = RepoGraph(repo)
     outline_plain = graph.render_outline(target_tokens=4000)
     assert len(outline_plain) <= 16_000
-    assert "[+ " in outline_plain or "more symbols]" in outline_plain
+    assert "more symbols]" in outline_plain
     included_mods = sum(1 for idx in range(30) if f"pkg/mod_{idx:02d}.py:" in outline_plain)
-    assert included_mods >= 15
+    assert included_mods >= 20
 
-    # Goal hint promotes matching module even if PageRank would place it later.
+    # Goal hint promotes matching module even if followed by long doc/HTML paths.
     outline_hinted = graph.render_outline(
         target_tokens=4000,
-        query_text="Bug in MockRenderer.render_qualname when mocked classes render bases",
+        query_text=(
+            "Bug in MockRenderer.render_qualname when mocked classes render bases\n"
+            "See requirements/docs.txt and doc/_build/html/api/example.html\n"
+        ),
     )
     assert "pkg/mock_target.py:" in outline_hinted
     assert outline_hinted.index("pkg/mock_target.py:") < outline_hinted.index("pkg/mod_00.py:")

@@ -72,7 +72,7 @@ _PROMPT_STOPWORDS = {
 }
 
 
-def extract_prompt_hint_tokens(text: str, *, max_tokens: int = 32) -> list[str]:
+def extract_prompt_hint_tokens(text: str, *, max_tokens: int = 64) -> list[str]:
     """Extract general technical identifiers and path/symbol hint tokens from goal text."""
     if not text or max_tokens <= 0:
         return []
@@ -97,9 +97,25 @@ def extract_prompt_hint_tokens(text: str, *, max_tokens: int = 32) -> list[str]:
                 seen.add(stem)
                 tokens.append(stem)
 
-    # 1. Explicit file paths and dotted module references (excluding URLs).
     cleaned = re.sub(r"https?://\S+", " ", text)
-    for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z0-9_.-]+)+(?:\.py)?)\b", cleaned):
+
+    # 0. Issue title (first non-empty line) first so key domain terms are not crowded out.
+    first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), "")
+    if first_line:
+        for ident in re.findall(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b", first_line):
+            add(ident)
+            for camel in re.findall(r"[A-Z][a-z0-9]{2,}", ident):
+                add(camel)
+        for ident in re.findall(r"\b[a-z_][a-z0-9]*_[a-z0-9_]+\b", first_line):
+            add(ident)
+            for sub in ident.split("_"):
+                if len(sub) >= 4:
+                    add(sub)
+        for word in re.findall(r"\b[A-Za-z][A-Za-z0-9]{3,}\b", first_line):
+            add(word)
+
+    # 1. Explicit Python file paths (skip non-Python doc/HTML/shell paths).
+    for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z0-9_.-]+)+\.py)\b", cleaned):
         for seg in m.group(1).split("/"):
             if seg.endswith(".py"):
                 add(seg[:-3])
@@ -814,7 +830,8 @@ class RepoGraph:
             scored_files.sort()
             ranked = [item[3] for item in scored_files]
 
-        effective_file_cap = min(max(300, int(max_file_chars)), max(400, max_chars // 4))
+        adaptive_cap = max(350, max_chars // 24) if len(ranked) > 20 else max_file_chars
+        effective_file_cap = min(max(300, int(max_file_chars)), adaptive_cap, max(400, max_chars // 4))
         hint_set = set(tokens)
         blocks = [
             _compact_file_block(self._blocks[p], effective_file_cap, hint_set)
