@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, atomic, safe, safe_spec_smoke
+from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, atomic, encode_like, safe, safe_spec_smoke
 from .host_checks import ruff_check, syntax_check
 from .source_reader import _line_hash
 
@@ -102,6 +102,31 @@ def seek_sequence(source: str, pattern: str) -> SeekResult:
             return SeekResult(status="ambiguous", level=level_name, count=len(matches))
 
     return SeekResult(status="no_match")
+
+
+def _indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def reindent_like(old: str, matched: str, new: str) -> str:
+    """Carry the indentation shift between edit.old and the text it matched over to edit.new."""
+    pairs = [(_indent(o), _indent(m)) for o, m in zip(old.splitlines(), matched.splitlines()) if o.strip()]
+    if not pairs or all(o == m for o, m in pairs):
+        return new
+    rest = pairs[1:] or pairs
+    o0, m0 = rest[0]
+    if m0.endswith(o0) and all(m == m0[: len(m0) - len(o0)] + o for o, m in rest):
+        add, cut = m0[: len(m0) - len(o0)], ""
+    elif o0.endswith(m0) and all(o == o0[: len(o0) - len(m0)] + m for o, m in rest):
+        add, cut = "", o0[: len(o0) - len(m0)]
+    else:
+        return new
+    lines = new.splitlines(keepends=True)
+    out = [add + ln.removeprefix(cut) if ln.strip() else ln for ln in lines]
+    if out and lines[0].strip() and _indent(lines[0]) == pairs[0][0]:
+        out[0] = pairs[0][1] + lines[0].lstrip(" \t")
+    return "".join(out)
+
 
 PLACEHOLDER_PATTERNS = (
     re.compile(r"(?im)^\s*#\s*\.\.\.\s*(?:existing|rest\s+of|remaining|unchanged|omitted)\b.*$"),
@@ -561,6 +586,8 @@ def apply_batch(
                         epoch=epoch,
                     )
                     break
+                if seek.level in ("trimmed", "unicode"):
+                    new_snip = reindent_like(old_snip, working[seek.start : seek.end], new_snip)
                 working = working[: seek.start] + new_snip + working[seek.end :]
             elif kind == "edit_lines":
                 if working is None:
@@ -599,8 +626,13 @@ def apply_batch(
                         path=path,
                         code="E_STALE_CHECKSUM",
                         retryable=True,
-                        suggestion=f"Stale file_rev {expected_rev!r} (current {file_rev(working)!r}); retry using fresh_window.",
-                        current_text=working,
+                        suggestion=(
+                            f"An earlier action in this batch already changed {path}, so these line numbers are stale; "
+                            "put all hunks into one edit_lines action."
+                            if working != old_text else
+                            f"Stale file_rev {expected_rev!r} (current {file_rev(working)!r}); retry using fresh_window."
+                        ),
+                        current_text=old_text,
                         center_line=first_center,
                         failure_counts=counts,
                         was_edit_op=True,
@@ -677,7 +709,7 @@ def apply_batch(
                         code=err_code,
                         retryable=True,
                         suggestion=err_msg,
-                        current_text=working,
+                        current_text=old_text,
                         center_line=err_line,
                         failure_counts=counts,
                         was_edit_op=True,
@@ -721,10 +753,15 @@ def apply_batch(
                 break
 
         if file_failed is not None:
+            if len(file_actions) > 1:
+                file_failed.suggestion += f" None of the {len(file_actions)} actions for {path} were applied; resend them together."
             outcomes.append(file_failed)
             failed.append(path)
             continue
 
+        if working is not None:
+            # A lone surrogate from a broken JSON escape cannot be written as UTF-8.
+            working = working.encode("utf-8", "replace").decode("utf-8")
         if working is not None and len(working.encode("utf-8")) > MAX_FILE:
             outcomes.append(
                 _fail_outcome(
@@ -777,7 +814,14 @@ def apply_batch(
             outcomes.append(FileOutcome(path=path, status="ok", diff=f"--- a/{path}\n+++ /dev/null\n", file_rev="deleted"))
             committed.append(path)
         else:
-            atomic(target, working.encode("utf-8"))
+            try:
+                atomic(target, encode_like(target, working))
+            except (OSError, ValueError) as err:
+                # E.g. a directory at this path: siblings are already committed, so report, do not raise.
+                outcomes.append(FileOutcome(path=path, status="failed", code="E_INVALID", retryable=False,
+                                            suggestion=f"Cannot write {path}: {err}"))
+                failed.append(path)
+                continue
             _invalidate_workspace_cache(workspace, path)
             counts[path] = 0
             rev = file_rev(working)

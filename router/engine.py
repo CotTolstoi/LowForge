@@ -1649,7 +1649,7 @@ class Engine:
                             nonlocal current_rev, finish_payload
                             payload = call['payload']
                             matrix_msg, invalid_matrix = record_matrix(payload, current_rev)
-                            if invalid_matrix:
+                            if invalid_matrix and not payload.get('actions'):
                                 acts_raw = payload.get('actions', [])
                                 with parallel_lock:
                                     parallel_events.append({
@@ -1698,7 +1698,7 @@ class Engine:
                                 env_text = render_envelope(batch)
                                 if matrix_msg:
                                     env_text += '\n' + matrix_msg
-                                if payload.get('finish') and not batch.failed:
+                                if payload.get('finish') and not batch.failed and not invalid_matrix:
                                     finish_payload = payload
                                 with parallel_lock:
                                     parallel_events.append({
@@ -1933,7 +1933,9 @@ class Engine:
                 matrix_notice = None
                 if repl_session:
                     matrix_notice, invalid_matrix = record_matrix(answer, revision)
-                    if invalid_matrix:
+                    if invalid_matrix and answer.get('actions'):
+                        answer['finish'] = False  # The optional matrix is malformed, the edits are not: apply them.
+                    elif invalid_matrix:
                         feedback = matrix_notice
                         repl_session.commit(feedback)
                         run['feedback'] = feedback
@@ -1996,12 +1998,13 @@ class Engine:
                                 observations.pop(name, None)
                                 observations[name] = workspace.text(name) if (workspace.work / name).is_file() else '[DELETED]'
                             feedback=render_envelope(batch)
-                            if batch.failed:
-                                # Check and guard reports replace feedback below; commit() still delivers the failures.
-                                repl_session.batch_reads=feedback
-                                answer['finish']=False
                             if matrix_notice:
                                 feedback += '\n' + matrix_notice
+                            if batch.failed or matrix_notice:
+                                # Check and guard reports replace feedback below; commit() still delivers this one.
+                                repl_session.batch_reads=feedback
+                            if batch.failed:
+                                answer['finish']=False
                             result_chars=len(feedback)
                             run.setdefault('tool_metrics',[]).append({
                                 'name':'apply_batch','step':step,

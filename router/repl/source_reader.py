@@ -10,6 +10,9 @@ from typing import Any
 from ..workspace import linked, safe
 
 READ_BUDGET = 32_000
+GREP_PATH_HITS = 50
+GREP_PROD_HITS = 30
+GREP_TEST_HITS = 20
 _SAFE_ARCHIVE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _DIR_LIST_SKIP = {
     ".git", ".hg", ".svn", ".venv", "venv", "__pycache__",
@@ -152,7 +155,22 @@ def read_files(
 
         if grep_pattern:
             scope_paths = [name for name, _p, is_arc in resolved if not is_arc] or None
-            hits = graph.grep(grep_pattern, paths=scope_paths)
+            # One hit over each cap tells a complete result from a cut one.
+            hits = graph.grep(grep_pattern, paths=scope_paths, max_hits=GREP_PATH_HITS + 1 if scope_paths else 52,
+                              prod_limit=GREP_PROD_HITS + 1, test_limit=GREP_TEST_HITS + 1)
+            capped: list[str] = []
+            if scope_paths:
+                if len(hits) > GREP_PATH_HITS:
+                    hits = hits[:GREP_PATH_HITS]
+                    capped.append(f"first {GREP_PATH_HITS} matches")
+            else:
+                prod = [h for h in hits if not h.get("is_test")]
+                tests = [h for h in hits if h.get("is_test")]
+                if len(prod) > GREP_PROD_HITS:
+                    capped.append(f"first {GREP_PROD_HITS} production matches")
+                if len(tests) > GREP_TEST_HITS:
+                    capped.append(f"first {GREP_TEST_HITS} test matches")
+                hits = [*prod[:GREP_PROD_HITS], *tests[:GREP_TEST_HITS]]
             if scope_paths is None:
                 prod_hits = [h for h in hits if not h.get("is_test")]
                 test_hits = [h for h in hits if h.get("is_test")]
@@ -176,6 +194,15 @@ def read_files(
                 else:
                     for hit in hits:
                         grep_lines.append(f"{hit['path']}:{hit['line']}|{hit['text']}\n")
+            if start_line or end_line:
+                grep_lines.append("(start_line/end_line are ignored together with grep_pattern)\n")
+            if capped:
+                last = hits[-1]["path"] if scope_paths else ""
+                grep_lines.append(
+                    f"[INCOMPLETE: only the {' and '.join(capped)} are shown"
+                    + (f", search stopped in {last}" if last else "")
+                    + "; narrow grep_pattern or paths to see the rest]\n"
+                )
             grep_sec = "".join(grep_lines)
             available = READ_BUDGET - sum(map(len, sections)) - reserve
             if len(grep_sec) <= available:
@@ -202,8 +229,13 @@ def read_files(
             if not path.is_file():
                 raise ValueError("Expected a regular file")
             raw_text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as error:
-            raise ValueError(f"Cannot read {name}: {type(error).__name__}") from error
+        except (OSError, UnicodeError, ValueError) as error:
+            reason = str(error) if type(error) is ValueError else type(error).__name__
+            if len(resolved) == 1:
+                raise ValueError(f"Cannot read {name}: {reason}") from error
+            # One bad path must not discard the other files of the same call.
+            sections.append(f"--- {name} ---\n(cannot read: {reason})\n")
+            continue
 
         lines = raw_text.splitlines()
         sha256 = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
@@ -211,6 +243,9 @@ def read_files(
         start = start_line or 1
         end = min(end_line or len(lines), len(lines))
         available = READ_BUDGET - sum(map(len, sections)) - reserve
+        if start > max(1, len(lines)):
+            sections.append(f"--- {name} rev:{sha8} ---\n(start_line={start} is past the end: the file has {len(lines)} lines)\n")
+            continue
 
         # Check ServedFileRegistry deduplication for workspace source files.
         if not is_archive and registry is not None and not force:

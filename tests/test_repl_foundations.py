@@ -187,13 +187,16 @@ def test_first_repl_blocker_bounces_and_repeat_is_classified(tmp_path, monkeypat
         saved = store.get("run", run["id"])
         expected_events = ["model_blocker_bounced"]
         if invalid_matrix is not None:
-            feedback = json.JSONDecoder().raw_decode(requests[1]["messages"][-1]["content"])[0]
+            # The edit is applied although the optional matrix next to it is malformed; only the finish is refused.
+            content = requests[1]["messages"][-1]["content"]
+            feedback = json.JSONDecoder().raw_decode(content[content.index('{"ok": false'):])[0]
             assert feedback["error"] == "invalid_requirements_matrix" and feedback["recoverable"]
             if isinstance(invalid_matrix, list):
                 assert f"Invalid requirement id {invalid_matrix[0]['id']!r}; expected R1..R12" in feedback["message"]
-            assert not (Path(saved["work_dir"]) / "unexpected.py").exists()
-            expected_events.insert(0, "requirements_matrix_rejected")
-        assert len(requests) == len(expected_events) + 1, (saved.get("error"), saved.get("traceback"))
+            assert (Path(saved["work_dir"]) / "unexpected.py").read_text() == "value = 1\n"
+            assert not (root / "unexpected.py").exists()
+            expected_events[:0] = ["requirements_matrix_rejected", "patch_applied"]
+        assert len(requests) == (2 if invalid_matrix is None else 3), (saved.get("error"), saved.get("traceback"))
         assert MODEL_BLOCKER_HOOK in requests[-1]["messages"][-1]["content"]
         assert [event["event"] for event in saved["repl_completion_events"]] == expected_events
         assert saved["status"] == "failed" and saved["termination_kind"] == "model_blocker"

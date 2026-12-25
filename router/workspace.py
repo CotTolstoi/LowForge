@@ -1,5 +1,6 @@
 """Bounded source snapshots and conflict-checked, recoverable publication."""
 import ast
+import difflib
 import fnmatch
 import hashlib
 import json
@@ -94,11 +95,26 @@ def _is_build_bin_path(p: PurePosixPath, root: Path | None = None) -> bool:
     return False
 
 
+_AMBIGUOUS_DIRS = {'build', 'dist', 'target', 'obj', 'coverage'}
+
+
+def _is_source_package(path):
+    """A directory named like build output is source when it is itself a Python package."""
+    path = Path(path)
+    return path.name.casefold() in _AMBIGUOUS_DIRS and (path / '__init__.py').is_file()
+
+
+def _skipped_part(p, idx, root):
+    if p.parts[idx].casefold() not in SKIP:
+        return False
+    return root is None or not _is_source_package(Path(root) / Path(*p.parts[:idx + 1]))
+
+
 def private(name, root=None):
     p = PurePosixPath(name.replace('\\', '/'))
     if p.suffix.lower() in ('.pyc', '.pyo') or any(part.startswith('pytest-cache-files-') for part in p.parts):
         return True
-    return any(part.casefold() in SKIP for part in p.parts) or _is_build_bin_path(p, root=root) or any(
+    return any(_skipped_part(p, idx, root) for idx in range(len(p.parts))) or _is_build_bin_path(p, root=root) or any(
         part.lower().startswith('.env') and part.lower() not in ('.env.example', '.env.sample')
         for part in p.parts) or p.name.lower() in ('id_rsa', 'id_ed25519', 'credentials.json', 'secrets.json') or p.suffix.lower() in ('.pem', '.key', '.pfx')
 
@@ -109,7 +125,7 @@ def linked(path):
     try:
         # Path.is_junction is only available in Python 3.12+. Cover 3.10/3.11 too.
         return bool(getattr(path.lstat(), 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 
@@ -226,7 +242,7 @@ def _scan_entries(root, *, skipped=None, strict_limits=False):
             except OSError:
                 continue
             if is_dir:
-                if _is_private_dir_name(name):
+                if _is_private_dir_name(name) and not _is_source_package(entry.path):
                     continue
                 if name.casefold() == 'bin':
                     bin_flag = bin_dir_cache.get(entry.path)
@@ -296,6 +312,40 @@ def file_paths(root, *, skipped=None, strict_limits=False):
 def files(root, *, skipped=None, strict_limits=False):
     entries, _ = _scan_entries(root, skipped=skipped, strict_limits=strict_limits)
     return {rel: _hash_file(Path(src_path), size) for rel, (src_path, size, _mt, _ct, _ino) in entries.items()}
+
+
+def encode_like(path, text):
+    """Encode text for path, keeping the existing file's BOM and line endings."""
+    try:
+        raw = Path(path).read_bytes()
+        exact = raw.decode('utf-8-sig')
+    except (OSError, UnicodeError):
+        return text.encode('utf-8')
+    bom = b'\xef\xbb\xbf' if raw.startswith(b'\xef\xbb\xbf') and not text.startswith('\ufeff') else b''
+    if '\r' not in exact:
+        return bom + text.encode('utf-8')
+    parts = re.split(r'(\r\n|\r|\n)', exact)
+    old, ends = parts[::2], parts[1::2]
+    main = max(('\r\n', '\n', '\r'), key=ends.count)
+    new = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    if len(set(ends)) == 1:
+        return bom + main.join(new).encode('utf-8')
+    # Mixed endings: every unchanged line keeps its own terminator.
+    chosen = [main] * len(new)
+    head = 0
+    while head < min(len(old), len(new)) and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(old), len(new)) - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    blocks = [(0, 0, head), (len(old) - tail, len(new) - tail, tail)]
+    middle = difflib.SequenceMatcher(None, old[head:len(old) - tail], new[head:len(new) - tail])
+    blocks += [(head + a, head + b, size) for a, b, size in middle.get_matching_blocks()]
+    for a, b, size in blocks:
+        for k in range(size):
+            if a + k < len(ends):
+                chosen[b + k] = ends[a + k]
+    return bom + ''.join(line + (chosen[i] if i < len(new) - 1 else '') for i, line in enumerate(new)).encode('utf-8')
 
 
 def _copy_windows_dacl(source, destination):
@@ -916,7 +966,7 @@ class Workspace:
                 if path.exists():
                     path.unlink()
             else:
-                atomic(path, content.encode('utf-8'))
+                atomic(path, encode_like(path, content))
             action_index=pending_action.get(name)
             if action_index is not None:
                 action_metrics[action_index]['seconds']=round(action_metrics[action_index].get('seconds',0)+time.monotonic()-started,4)
@@ -946,8 +996,12 @@ class Workspace:
         src = self.root / rel
         if not src.is_file() or linked(src):
             return None
-        digest = _hash_file(src, src.stat().st_size)
-        self._baseline_hashes[rel] = digest
+        st = src.stat()
+        digest = _hash_file(src, st.st_size)
+        # Cache only while the project file is still the one that was snapshotted; otherwise
+        # publish() would take the user's concurrent edit for the baseline and overwrite it.
+        if (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino) == self._root_stats.get(rel):
+            self._baseline_hashes[rel] = digest
         return digest
 
     def file_changed(self, rel: str) -> bool:
@@ -1000,7 +1054,7 @@ class Workspace:
     def capture_step(self, actions, step):
         """Save pre-change copies for files a single model step may mutate."""
         names=list(dict.fromkeys(a.get('path') for a in actions
-                                 if isinstance(a,dict) and a.get('type') in ('write','write_chunk','edit','delete')))
+                                 if isinstance(a,dict) and a.get('type') in ('write','write_chunk','edit','edit_lines','delete')))
         if not names:
             return False
         folder=self.folder/'checkpoints'/f'step-{int(step):04d}'
@@ -1193,6 +1247,12 @@ class Workspace:
             for rel, (path_str, sz, mt, ct, ino) in root_entries.items():
                 if (sz, mt, ct, ino) != self._root_stats[rel]:
                     cached = self._baseline_hashes.get(rel)
+                    if cached is None and rel in self._work_stats:
+                        # The untouched working copy still holds the baseline content.
+                        copy = self.work / rel
+                        st = copy.lstat() if copy.is_file() and not linked(copy) else None
+                        if st and (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino) == self._work_stats[rel]:
+                            cached = _hash_file(copy, st.st_size)
                     if cached is None or _hash_file(Path(path_str), sz) != cached:
                         raise ValueError('Конфлікт: вихідні файли змінилися під час виконання. Робочу копію збережено.')
         for name in changed:
