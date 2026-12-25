@@ -1,11 +1,11 @@
-# LowForge v1.7.2 Docker REPL
+# LowForge v1.7.3 Docker REPL
 
 REPL потребує Python 3.11+, Linux процесу оркестратора й локального Docker Engine, який бачить ту саму файлову систему для bind mount та Unix-сокетів. `tools/repl/Dockerfile` також додає Node.js 22 LTS (`ARG NODE_IMAGE=node:22-slim`) для JS/Node.js перевірок у REPL-контейнері. У Windows запускайте оркестратор у налаштованому Linux або WSL середовищі з доступним Docker. Native Windows Python у цьому середовищі не надає необхідного Unix-сокета. Для WSL спочатку перевірте спільні шляхи командою smoke нижче.
 
 ```sh
-docker build -f tools/repl/Dockerfile -t lowforge-repl:1.7.2-wsl .
-python -m tools.repl.smoke_session --image lowforge-repl:1.7.2-wsl
-LOWFORGE_REPL_IMAGE=lowforge-repl:1.7.2-wsl python main.py
+docker build -f tools/repl/Dockerfile -t lowforge-repl:1.7.3-wsl .
+python -m tools.repl.smoke_session --image lowforge-repl:1.7.3-wsl
+LOWFORGE_REPL_IMAGE=lowforge-repl:1.7.3-wsl python main.py
 ```
 
 Якщо локальний базовий образ уже має pytest 8.4.2, його можна використати для збірки без мережі.

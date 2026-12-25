@@ -2,6 +2,36 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.7.3] - 2026-12-25
+
+Release `v1.7.3` makes runs finish reliably: a silent API no longer hangs a run or loses its result, research that never leads to a patch is cut off in time, and the completion guard stops demanding test targets that cannot be run.
+
+### Reliability
+- **Stalled API connections (`6eab03a`):** `close()` no longer waits for the thread that is still reading a response. The run ends within its own limit with status `timeout`, writes its output, and never resends the interrupted request.
+- **Usage and OTel on cancelled runs (`110082e`):** usage from a response that arrives while the run is being cancelled is now recorded.
+
+### Research and patching
+- **Pre-edit stall escalation (`73a36e8`):** a stronger notice at research turn `36` and a stop at turn `45` when there is still no patch; parallel calls are now covered by loop detection.
+- **Patch gate (`837b199`, `7a23277`):** once `50%` of the run time or `42` research turns pass without a patch, broad research closes until a patch is submitted. Two targeted reads stay available.
+
+### Verification
+- **Failed selected tests (`cb29a70`):** a narrower passing run can no longer hide a failed selected run on the same workspace revision.
+- **Reachable guard targets (`f1d4a8f`, `6f6230e`):** production files and helpers from a traceback are no longer required as test targets, and rerunning a directory covers the failing files inside it.
+- **Non-pytest runners (`a805a72`):** the workspace root is on `PYTHONPATH`, so runners such as Django's `tests/runtests.py` import the package under test.
+
+### Diagnostics
+- **Opt-in run trace (`fe5200c`, `7a23277`):** `LOWFORGE_JSON_DIAGNOSTICS` now also records redacted, length-capped assistant text, reasoning and parallel calls. Off by default.
+
+### Verification results
+- **Offline test suite:** `651 passed, 8 skipped` (`0 failed`, `0 warnings`). Core invariants unchanged.
+- **Blind comparison with `OpenCode v2.6.4` (`6f6230e`, `deepseek-flash low`, one run per task):** `17` fresh SWE-bench Verified tasks, `16` valid. Prod-Diff `13/16` for both; Strict (no test files changed) `13/16` vs `7/16`, where the difference comes from tests OpenCode added. LowForge cost `$0.191` vs `$0.148`. One task was excluded because OpenCode read the reference fix from the benchmark folder; wall times are not comparable because of the benchmark setup.
+- **Earlier blind set (`f1d4a8f`, `4` tasks):** Prod-Diff `3/4` for both; Strict `3/4` vs `2/4`.
+- **Not run for this release:** the paid internal regression (`bench_ledgerflow_v2`, `web-ui`).
+
+### Known limitations
+- A run can still be reported as `verified` when the patch is wrong: `3` of the `17` blind runs.
+- LowForge uses more reasoning tokens, and costs more per task, than OpenCode on the same model.
+
 ## [1.7.2] - 2026-12-25
 
 Release `v1.7.2` cuts pre-edit research calls and post-edit verification overhead through proportional Turn-1 `RepoGraph` outlines, directory/grep/bounded-test support in `read_files`, refined `Progress` hooks, actionable post-patch test hints, and enriched `read_files`/`repl_output` telemetry while keeping all core invariants intact.

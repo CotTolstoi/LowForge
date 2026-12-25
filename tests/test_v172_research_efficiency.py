@@ -388,5 +388,5 @@ def test_p5_p6_guidance_truncation_hint_telemetry_and_invariants(tmp_path: Path,
 
     # 4. Invariants preserved
     assert tool_surface_digest() == "3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9"
-    assert VERSION == "1.7.2"
+    assert VERSION == "1.7.3"
     assert PROFILES["fast_low_reasoning"].t_high == 95_000

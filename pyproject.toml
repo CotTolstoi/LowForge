@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lowforge"
-version = "1.7.2"
+version = "1.7.3"
 description = "Test-driven local AI coding router (Python 3.11+, stdlib only)"
 readme = "README.md"
 requires-python = ">=3.11"
