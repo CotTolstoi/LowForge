@@ -6,7 +6,7 @@ import socket
 import struct
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import pytest
 
@@ -54,6 +54,8 @@ def serve(*replies):
     server = socket.create_server(("127.0.0.1", 0))
     seen: list[dict] = []
     over = threading.Event()
+    clients: list[socket.socket] = []
+    threads: list[threading.Thread] = []
 
     def handle(client: socket.socket) -> None:
         with client, client.makefile("rb") as reader:
@@ -80,14 +82,22 @@ def serve(*replies):
                 client, _ = server.accept()
             except OSError:
                 return
-            threading.Thread(target=handle, args=(client,), daemon=True).start()
+            clients.append(client)
+            threads.append(threading.Thread(target=handle, args=(client,), daemon=True))
+            threads[-1].start()
 
-    threading.Thread(target=accept, daemon=True).start()
+    acceptor = threading.Thread(target=accept, daemon=True)
+    acceptor.start()
     try:
         yield f"http://127.0.0.1:{server.getsockname()[1]}/v1", seen
     finally:
         over.set()
+        for open_socket in (server, *clients):  # closing alone does not wake a thread blocked on the socket
+            with suppress(OSError):
+                open_socket.shutdown(socket.SHUT_RDWR)
         server.close()
+        for thread in (acceptor, *threads):  # other tests in this process need it to be single-threaded
+            thread.join(5)
 
 
 def profile(base: str, **fields) -> dict:

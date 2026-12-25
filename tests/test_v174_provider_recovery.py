@@ -1,6 +1,7 @@
 """Unreliable servers and weak models: recoverable replies are recovered, broken ones give a clear retryable error."""
 from __future__ import annotations
 
+import contextlib
 import json
 import socket
 import threading
@@ -39,7 +40,7 @@ def stream(*deltas: dict) -> bytes:
 
 @pytest.fixture
 def ask():
-    servers = []
+    servers, threads = [], []
 
     def run(raw: bytes, **profile) -> dict:
         server = socket.create_server(("127.0.0.1", 0))
@@ -59,7 +60,8 @@ def ask():
                     reader.read(length)
                     client.sendall(raw)
 
-        threading.Thread(target=serve, daemon=True).start()
+        threads.append(threading.Thread(target=serve, daemon=True))
+        threads[-1].start()
         router = Router([validate_model({
             "id": "p", "name": "p", "model": "m", "base": f"http://127.0.0.1:{server.getsockname()[1]}/v1",
             "roles": ["code"], "timeout": 5, "code_protocol": "native", **profile})], threading.Event(), lambda line: None)
@@ -70,7 +72,11 @@ def ask():
 
     yield run
     for server in servers:
+        with contextlib.suppress(OSError):  # closing alone does not wake accept()
+            server.shutdown(socket.SHUT_RDWR)
         server.close()
+    for thread in threads:  # other tests in this process need it to be single-threaded
+        thread.join(5)
 
 
 @pytest.mark.parametrize("raw", [
