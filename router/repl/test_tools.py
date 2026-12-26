@@ -459,7 +459,9 @@ class TestTools:
         elif (src := Path(self.workspace) / "src").is_dir() and not {p.stem for p in src.iterdir()} & sys.stdlib_module_names:
             # src/logging.py and the like would replace the standard library and stop Python itself.
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(self.workspace) / "src"), env.get("PYTHONPATH", "")]))
-        command = [sys.executable, *(["-m", "pytest"] if pytest else []), *args]
+        # A project that sets "--cov" by default would write .coverage and reports into the read-only workspace and stop there.
+        no_cov = ["--no-cov"] if pytest and importlib.util.find_spec("pytest_cov") else []
+        command = [sys.executable, *(["-m", "pytest", *no_cov] if pytest else []), *args]
         process = subprocess.Popen(command,
                                    cwd=self.workspace, env=env, start_new_session=os.name == "posix",
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

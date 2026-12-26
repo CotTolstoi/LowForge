@@ -272,7 +272,7 @@ def sandbox_command(root, command, image, allow_network=False, extra_mounts=None
                      '--read-only','--tmpfs','/tmp:rw,nosuid,nodev,size=256m,mode=1777',
                      '--tmpfs','/tmp/lf_run:rw,nosuid,nodev,size=512m,mode=1777',
                      '--env','PYTHONDONTWRITEBYTECODE=1',
-                     '--env','PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache',
+                     '--env','PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache','--env','COVERAGE_FILE=/tmp/lf_run/.coverage',
                      '--env','TMPDIR=/tmp/lf_run',*src_path,
                      '--env','HOME=/tmp/lf_run','--mount',
                      f'type=bind,source={workspace_source},target=/workspace,readonly',

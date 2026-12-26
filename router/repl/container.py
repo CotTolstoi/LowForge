@@ -84,6 +84,7 @@ class ReplContainer:
                 "--security-opt=no-new-privileges", "--user", f"{uid}:{gid}",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                 "--env", "PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache",
+                "--env", "COVERAGE_FILE=/tmp/lf_run/tmp/.coverage",
                 "--mount", self._mount(self.workspace, "/workspace", True),
                 "--mount", self._mount(self.skills, "/skills", True),
                 "--mount", self._mount(self.sockets, "/run/lf"),
