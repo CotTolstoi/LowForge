@@ -148,7 +148,7 @@ Results for earlier versions are in the [changelog](CHANGELOG.md).
 
 ## Known limitations
 
-- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3 and in 4 of the 16 runs with v1.7.4.
+- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3, in 4 of the 16 runs with v1.7.4, and in 5 of 15 later runs on DeepSWE tasks.
 - **LowForge uses more reasoning tokens than OpenCode** on the same model, which makes it more expensive.
 - **Some interface and error messages are in Ukrainian.**
 

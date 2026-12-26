@@ -2,6 +2,20 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.7.8] - 2026-12-26
+
+Release `v1.7.8` fixes five problems found with DeepSWE tasks. Rebuild the sandbox image to get all of them; an image built for `1.7.7` keeps working.
+
+### Fixed
+- **Library files named like tests:** a file such as `mobly/base_test.py` was protected as a test and could not be edited. It can be now if it is outside test folders, held no tests before the run, and ordinary project code imports it.
+- **Missing pytest plugins:** when the project's default pytest options belong to a plugin that is not installed, no test could run. LowForge now repeats the run without those options.
+- **Tests that cannot pass in the sandbox:** when every test in a file failed because of the sandbox, a finished change could be lost. After the agent excludes those tests and checks the behavior itself, the change is now published as `unverified`.
+- **Runs that stop early:** pytest stops after 5 failures by default, and the agent was not told that the remaining tests did not run.
+- **Sandbox user:** the user now has a name, so tests that ask for it, for example through GitPython, no longer fail.
+
+### Tested
+- Ten more DeepSWE v1.1 Python tasks with `deepseek-flash` at low reasoning, one run each: 7 solved, `$0.46` in total. All 3 wrong solutions were marked `verified`. This run included the first three fixes; the last two were made afterwards and tested only offline.
+
 ## [1.7.7] - 2026-12-26
 
 Release `v1.7.7` fixes three problems found while preparing LowForge for DeepSWE tasks. Rebuild the sandbox image to get all of the first fix; an image built for `1.7.6` keeps working.
