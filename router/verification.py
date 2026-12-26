@@ -144,11 +144,14 @@ def identifiers_from_goal(goal, project_files=()):
     for match in re.finditer(r'(?<!`)`([^`\n]{1,200})`(?!`)',text):
         token=match.group(1).strip()
         if re.fullmatch(r'(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.'+suffixes,token):
-            if '/' not in token and is_test(token) and token not in project_files:
-                candidates = [name for name in project_files if Path(name).name == token]
-                if len(candidates) != 1:
+            if token not in project_files:
+                # The task may shorten the path of a file the project already has.
+                candidates = [name for name in project_files if name.endswith('/' + token)]
+                if len(candidates) == 1:
+                    token = candidates[0]
+                elif candidates or ('/' not in token and is_test(token)) or token.endswith(('.json', '.yaml', '.yml')):
+                    # Unclear which file is meant; a new data file is often one that the program writes when it runs.
                     continue
-                token = candidates[0]
             add({'kind':'file','path':token})
             continue
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',token):continue
