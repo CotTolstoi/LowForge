@@ -1015,7 +1015,9 @@ class Engine:
                 if tier1 and tier1.get('masked_count', 0) > 0:
                     repl_completion_event('compaction_tier1', revision, **tier1)
                 post_tokens = max(0, prompt_tokens - ((tier1.get('saved_chars', 0) if tier1 else 0) // 3))
-                if should_compact_tier2(post_tokens) and getattr(repl_session, 'maybe_tier2_handoff', None):
+                # Tier 1 archives only tool output. When the agent's own edits fill the history, hand off instead of losing the run.
+                overfull = request_too_large()
+                if (overfull or should_compact_tier2(post_tokens)) and getattr(repl_session, 'maybe_tier2_handoff', None):
                     def _summarize(fork_messages):
                         return json.dumps({
                             'goal': project.get('goal', '')[:400],
@@ -1023,7 +1025,8 @@ class Engine:
                             'turns_used': repl_session.progress.turns_used,
                             'fork_messages': len(fork_messages),
                         }, ensure_ascii=False)
-                    vpath = repl_session.maybe_tier2_handoff(post_tokens, _summarize)
+                    vpath = (repl_session.maybe_tier2_handoff(max(1, post_tokens), _summarize, threshold=0) if overfull
+                             else repl_session.maybe_tier2_handoff(post_tokens, _summarize))
                     if vpath:
                         repl_completion_event('compaction_tier2', revision, archive=vpath)
                 if getattr(repl_session, 'maybe_escalate_reasoning', None) and repl_session.maybe_escalate_reasoning():

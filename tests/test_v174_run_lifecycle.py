@@ -188,6 +188,16 @@ def test_long_history_is_compacted_before_the_router_refuses_the_request(drive, 
     assert result.run["status"] == "done", result.run.get("error")
 
 
+def test_a_history_filled_by_the_agents_own_edits_does_not_end_the_run(drive) -> None:
+    body = "".join(f"value_{j} = {j}\n" for j in range(900))
+    writes = [submit({"type": "write", "path": f"pkg/new{i}.py", "content": body}) for i in range(10)]
+    result = drive([PATCH, *writes, SUITE, GOOD, FINISH], model_options={"max_input_tokens": 32_768, "context_chars": 400_000})
+    assert result.run["status"] == "done", result.run.get("error")
+    assert result.run["verification_status"] == "verified" and result.left == []
+    assert "compaction_tier2" in [event["event"] for event in result.run["repl_completion_events"]]
+    assert all((result.root / f"pkg/new{i}.py").is_file() for i in range(10))
+
+
 def test_failed_run_keeps_the_unfinished_changes(drive) -> None:
     result = drive([PATCH, SUITE], max_calls=2, cleanup_data_dir=True)
     assert result.outcome["exit_code"] == 1 and result.app == APP
