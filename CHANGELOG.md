@@ -2,6 +2,18 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.7.7] - 2026-12-26
+
+Release `v1.7.7` fixes three problems found while preparing LowForge for DeepSWE tasks. Rebuild the sandbox image to get all of the first fix; an image built for `1.7.6` keeps working.
+
+### Fixed
+- **Projects that measure coverage by default:** with `--cov` in the pytest settings, no test could run in the sandbox, because coverage tried to write into the read-only project folder.
+- **Web pages with server URLs:** a page that loads `/static/app.js` from a folder such as `web/static` was reported as broken, so every run on that project ended as `unverified`. Broken relative links and deleted files are still reported.
+- **Context limit:** a run failed, and its changes were not published, when the agent's own edits filled the context. The history is now replaced by a short summary and the run continues.
+
+### Tested
+- Five DeepSWE v1.1 Python tasks with `deepseek-flash` at low reasoning, one run each: 3 solved, `$0.21` in total. Both wrong solutions were marked `verified`. Five tasks are too few to estimate a success rate.
+
 ## [1.7.6] - 2026-12-26
 
 Release `v1.7.6` stops the agent from replacing files it has never read. A sandbox image built for `1.7.5` keeps working.
