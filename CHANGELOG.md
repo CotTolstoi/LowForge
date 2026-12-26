@@ -2,6 +2,23 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.7.9] - 2026-12-27
+
+Release `v1.7.9` looks for existing tests that a change breaks before the run finishes. A sandbox image built for `1.7.8` keeps working.
+
+### Added
+- **Broken existing tests:** in Docker mode, LowForge runs the tests that import the changed code, then the rest of the suite if there is time, and repeats the files with failures on the original project. If a test passed before the change and fails with it, the agent is told so that it can fix the change. If the test still fails at the end, the run is `unverified` and `broken_tests` names it.
+  - A listed test can also be outdated because of a correct change, and an empty result is not proof that nothing broke.
+  - The check can add up to about three minutes to a run. Set `LOWFORGE_REGRESSION_CHECK=0` to turn it off.
+  - It does not run in lite mode, without Docker, after a file was deleted, or for projects with Django's own test runner.
+
+### Fixed
+- **Library packages called `test`:** files in a package such as `django/test/` were protected as tests and could not be edited.
+- **Final checks with missing pytest plugins:** `v1.7.8` handled default pytest options of a missing plugin only in the agent's own test runs. The final checks now handle them too.
+
+### Tested
+- Offline only, without a paid model run. On 15 saved solutions of DeepSWE tasks, the new check marks 1 of the 5 wrong ones (`bandit`) as `unverified`. It also does so for 1 of the 10 correct ones (`langchain`), where the change makes an old test outdated. Whether a model repairs its change after the message has not been measured.
+
 ## [1.7.8] - 2026-12-26
 
 Release `v1.7.8` fixes five problems found with DeepSWE tasks. Rebuild the sandbox image to get all of them; an image built for `1.7.7` keeps working.
