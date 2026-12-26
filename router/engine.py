@@ -1059,8 +1059,8 @@ class Engine:
                 broken_reports.append(revision)
                 more = f' (+{len(broken) - 20} more)' if len(broken) > 20 else ''
                 return ('Regression check: these existing tests pass on the original project and fail with your change: '
-                        + ', '.join(broken[:20]) + more + '. Fix the change so that they pass again. If the task itself requires '
-                        'the new behavior, finish again; the change will be reported as unverified and these tests will be listed.')
+                        + ', '.join(broken[:20]) + more + '. Fix the change so that they pass again. Do not give up behavior '
+                        'that the task asks for: if it makes a test outdated, finish again; the change will be reported as unverified and these tests will be listed.')
 
             def repl_guard(revision, *, plain=False):
                 from .repl.verification_state import VERIFY_WITH_REPL

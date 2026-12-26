@@ -7,8 +7,9 @@ import stat
 import tempfile
 import time
 import warnings
+from collections import Counter
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
 
@@ -121,6 +122,21 @@ def _related_tests(workspace: Any) -> list[str]:
             and (name.rsplit("/", 1)[-1].startswith("test") or name.endswith("_test.py"))][:MAX_RELATED]
 
 
+def _project(workspace: Any, related: list[str]) -> str:
+    """Folder of the changed project in a monorepo ("libs/core/"), or "" for the whole workspace.
+
+    Tests of several projects usually cannot run together: their "tests" packages have the same name.
+    """
+    found: Counter[str] = Counter()
+    for name in workspace.changes():
+        if name.endswith(".py"):
+            folders = [folder.as_posix() for folder in PurePosixPath(name).parents]
+            found[next((folder for folder in folders if any(
+                (Path(workspace.work) / folder / mark).is_file() for mark in ("pyproject.toml", "setup.py"))), ".")] += 1
+    folder = found.most_common(1)[0][0] if found else "."
+    return folder + "/" if folder != "." and any(name.startswith(folder + "/") for name in related) else ""
+
+
 def _overlays(workspace: Any, folder: Path) -> dict[str, Path] | None:
     """Original contents of the changed files, and empty files in place of the added ones."""
     result = {}
@@ -144,9 +160,11 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
         return None
     now = Results()
     related = _related_tests(workspace)
+    project = _project(workspace, related)
+    related = [name for name in related if name.startswith(project)]
     left = limit - _run(session.container, revision, related, limit, now) if related else limit
     if left >= 10:
-        _run(session.container, revision, None, int(left), now)
+        _run(session.container, revision, [project] if project else None, int(left), now)
     files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before))[:MAX_FILES]
     if not files:
         return [] if now.passed else None

@@ -188,6 +188,24 @@ def test_tests_of_a_monorepo_project_are_found(tmp_path) -> None:
     assert regression._related_tests(workspace) == ["libs/core/tests/test_mod.py"]
 
 
+def test_only_the_changed_project_of_a_monorepo_is_tested(tmp_path, monkeypatch) -> None:
+    names = {"libs/core/pyproject.toml": "", "libs/core/pkg/__init__.py": "", "libs/core/pkg/mod.py": "",
+             "libs/core/tests/test_mod.py": "from pkg.mod import x\n",
+             "libs/other/pyproject.toml": "", "libs/other/tests/test_mod2.py": "from pkg.mod import x\n"}
+    for name, text in names.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    ran = []
+    monkeypatch.setattr(regression, "_run", lambda container, revision, files, limit, results: ran.append(files) or 0)
+    workspace = SimpleNamespace(work=tmp_path, before=names, changes=lambda: ["libs/core/pkg/mod.py"])
+    session = SimpleNamespace(run_window=None, container=None)
+    assert regression.broken_tests(session, workspace, "r") is None  # nothing ran
+    assert ran == [["libs/core/tests/test_mod.py"], ["libs/core/"]]
+    (tmp_path / "libs/core/pyproject.toml").unlink()  # an ordinary project: all tests may run together
+    assert regression.broken_tests(session, workspace, "r") is None
+    assert ran[2:] == [["libs/core/tests/test_mod.py", "libs/other/tests/test_mod2.py"], None]
+
+
 def test_changed_files_are_shown_with_their_original_contents(tmp_path) -> None:
     for folder, text in (("root", "old"), ("work", "new")):
         (tmp_path / folder).mkdir()
