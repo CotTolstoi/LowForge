@@ -129,6 +129,8 @@ def digest(passed=(), failed=(), errors=0):
     ([digest(failed=["tests.test_a::x"]), digest(["tests.test_a::x"]), digest(failed=["tests.test_a::x"])], ["tests.test_a::x"]),
     ([digest(errors=1)], None),                                      # the suite did not run
     ([None], None),
+    ([digest(failed=["tests.test_a::x"]), digest(failed=["tests.test_a::x"])], None),  # no test works here at all
+    ([digest(["tests.test_a::y"], ["tests.test_a::x"]), digest(["tests.test_a::y"], ["tests.test_a::x"])], []),
     ([{"passed": 1, "errors": 0, "passed_nodeids": []}], None),      # an older image does not name failing tests
     ([digest(failed=["tests.test_a::x"]), None], None),
 ])

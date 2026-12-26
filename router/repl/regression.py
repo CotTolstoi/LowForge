@@ -94,7 +94,7 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
 
     suspects = [nodeid for nodeid, file in failed.items() if file in files and used_to_pass(nodeid)]
     if not suspects:
-        return []
+        return [] if passed or now["passed_nodeids"] else None  # None: not a single test works in this sandbox
     # Run them once more in the same way as on the original project: a flaky or order-dependent test proves nothing.
     again = _run(session.container, revision, sorted({failed[nodeid] for nodeid in suspects}), limit)
     return None if again is None else sorted(set(suspects) & set(again["failed_nodeids"]))
