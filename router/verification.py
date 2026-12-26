@@ -197,21 +197,33 @@ _TEST_CONTENT_RE=re.compile(r'(?m)^\s*(?:(?:async\s+)?def\s+test|class\s+Test\w*
 
 
 def is_library_module(workspace, name):
-    """A module that is only named like a test, such as `pkg/base_test.py` of a test framework.
+    """A module that is only named like a test, such as `pkg/base_test.py` of a test framework or `pkg/test/client.py`.
 
-    It lies outside test folders, held no tests before the run, and ordinary project code imports it.
+    It held no tests before the run, and ordinary project code imports it. Inside a folder named like tests that
+    folder must be a part of an importable package, and ordinary code must import the folder itself.
     """
     path=Path(name);root=getattr(workspace,'root',None)
-    if root is None or path.suffix!='.py' or not is_test(name) or any(is_test(f'{part}/x.py') for part in path.parts[:-1]):return False
+    if root is None or path.suffix!='.py' or not is_test(name) or path.name=='conftest.py':return False
     def original(item):
         try:
             return safe(root,item).read_text(encoding='utf-8-sig')
         except (OSError,UnicodeError,ValueError):
             return None
     text=original(name)
-    if not text or _TEST_CONTENT_RE.search(text):return False
-    stem=re.escape(path.stem)
-    imports=re.compile(rf'(?m)^\s*(?:from|import)\b[^\n#]*\b{stem}\b|^\s*from\s+\S+\s+import\s*\([^)]*\b{stem}\b')
+    if not text:return False
+    folder=next((i for i,part in enumerate(path.parts[:-1]) if is_test(f'{part}/x.py')),None)
+    if folder is None:
+        if _TEST_CONTENT_RE.search(text):return False
+        stem=re.escape(path.stem)
+        imports=rf'^\s*(?:from|import)\b[^\n#]*\b{stem}\b|^\s*from\s+\S+\s+import\s*\([^)]*\b{stem}\b'
+    else:
+        package=path.parts[:folder]
+        if (not package or is_test(path.name) or re.search(r'(?m)^\s*(?:async\s+)?def\s+test_',text)
+                or any('/'.join((*part,'__init__.py')) not in workspace.before for part in (package,path.parts[:folder+1]))):
+            return False
+        parent,own=re.escape(package[-1]),re.escape(path.parts[folder])
+        imports=rf'^\s*(?:from|import)\s+(?:[\w.]+\.)?{parent}\.{own}\b|^\s*from\s+(?:[\w.]+\.)?{parent}\s+import\s+[^\n#]*\b{own}\b'
+    imports=re.compile('(?m)'+imports)
     others=[n for n in workspace.before if n.endswith('.py') and not is_test(n) and Path(n).name!='conftest.py']
     others.sort(key=lambda n:(Path(n).parent!=path.parent,Path(n).parts[0]!=path.parts[0],n))
     return any(imports.search(original(n) or '') for n in others[:3000])
