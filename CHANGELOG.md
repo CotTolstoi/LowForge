@@ -2,6 +2,11 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Protected tests:** a goal pasted from a GitHub issue could unlock every existing test file, because a template line such as `- [ ] Include new tests or update existing tests when applicable` was read as permission. Checklist items and HTML comments no longer give that general permission; a checklist item that names a test file still allows that file.
+
 ## [1.7.4] - 2026-12-26
 
 Release `v1.7.4` is about reliability: no lost work, fewer runs that fail for no good reason, and a more honest `verified`. It was tested offline with scripted models; there is no new benchmark, so do not expect it to solve more tasks than `v1.7.3`.

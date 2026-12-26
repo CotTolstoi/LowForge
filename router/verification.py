@@ -422,6 +422,9 @@ _EDITABLE_TEST_WORD_RE = re.compile(r'\btests?\b|тест\w*', re.I)
 _EDITABLE_EXISTING_TESTS_RE = re.compile(r'\b(?:existing|project|current)\s+tests\b|наявн\w*\s+тест\w*', re.I)
 _EDITABLE_WRITE_VERB_RE = re.compile(r'\b(?:write|author|populate)\b', re.I)
 _BACKTICK_SPAN_RE = re.compile(r'`([^`\n]+)`')
+# Goals are often pasted issues. Their templates talk about tests in general, in checklists and hidden comments.
+_TEMPLATE_CHECKBOX_RE = re.compile(r'\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]')
+_HTML_COMMENT_RE = re.compile(r'<!--.*?(?:-->|\Z)', re.S)
 
 
 def task_editable_tests(goal, paths):
@@ -430,7 +433,7 @@ def task_editable_tests(goal, paths):
     if not test_paths:
         return []
     result = set()
-    for line in str(goal).splitlines():
+    for line in _HTML_COMMENT_RE.sub('', str(goal)).splitlines():
         if _EDITABLE_NEGATION_RE.search(line):
             continue
         line_norm = line.replace('\\', '/')
@@ -447,7 +450,7 @@ def task_editable_tests(goal, paths):
             }
             if named_tests:
                 result.update(named_tests)
-            elif _EDITABLE_EXISTING_TESTS_RE.search(line):
+            elif _EDITABLE_EXISTING_TESTS_RE.search(line) and not _TEMPLATE_CHECKBOX_RE.match(line):
                 result.update(p for p, _, _ in test_paths)
         if _EDITABLE_WRITE_VERB_RE.search(line):
             for p, p_norm, p_cf in test_paths:
