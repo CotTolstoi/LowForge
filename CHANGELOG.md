@@ -2,7 +2,9 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.4] - 2026-12-26
+
+Release `v1.7.4` is about reliability: no lost work, fewer runs that fail for no good reason, and a more honest `verified`. It was tested offline with scripted models; there is no new benchmark, so do not expect it to solve more tasks than `v1.7.3`.
 
 ### Fixed: lost or damaged work
 - **User edits during a run:** in projects with more than 300 files, publication could overwrite a file that the user saved before the agent first edited it. This is now a conflict. A file that was only touched is no longer one.
