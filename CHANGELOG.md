@@ -2,7 +2,9 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.6] - 2026-12-26
+
+Release `v1.7.6` stops the agent from replacing files it has never read. A sandbox image built for `1.7.5` keeps working.
 
 ### Changed
 - **`lowforge doctor`** lists the working copies kept from runs that ended without publishing, so you can review and delete them.

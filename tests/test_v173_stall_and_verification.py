@@ -402,5 +402,5 @@ def test_p3_dispatch_flushes_usage_and_otel_on_cancelled_timeout(tmp_path: Path)
 
 def test_v173_invariants() -> None:
     assert tool_surface_digest() == "3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9"
-    assert VERSION == "1.7.5"
+    assert VERSION == "1.7.6"
     assert PROFILES["fast_low_reasoning"].t_high == 95_000
