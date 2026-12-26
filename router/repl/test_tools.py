@@ -803,6 +803,12 @@ class TestTools:
         )
         if status == 124:
             digest.filtered_log = f"[test run stopped after its {timeout}s time limit]\n{digest.filtered_log}"
+        elif stopped := re.search(r"^!+ stopping after (\d+) failures !+$", log, re.M):
+            digest.filtered_log = (
+                f"[INCOMPLETE: pytest stopped after {stopped[1]} failures; the remaining tests did NOT run and may fail too. "
+                f"If these failures are unrelated to your change, exclude them with k='not ...' or pass maxfail=50.]\n"
+                f"{digest.filtered_log}"
+            )
         return digest
 
     def run(self, targets: list[str] | None = None, k: str | None = None,

@@ -11,6 +11,7 @@ import pytest
 
 from router.checks import sandbox_command
 from router.repl import test_tools
+from router.repl.blob_store import BlobStore
 from router.repl.container import ReplContainer
 from router.verification import Verification, changed_tests_evidence
 from router.workspace import Workspace
@@ -173,3 +174,18 @@ def test_default_options_of_a_missing_plugin_do_not_stop_every_test(tmp_path: Pa
     assert status == 0 and "2 passed, 1 deselected" in output, output  # doctest and marker options still apply
     status, output, _ = tools._command(["--lf-missing=pkg", "-q", "test_a.py"], 60)
     assert status == 4 and "unrecognized arguments" in output  # the caller's own mistake is still shown
+
+
+@pytest.mark.parametrize("maxfail, told", [(2, True), (50, False)])
+def test_a_run_cut_short_by_failures_says_that_the_rest_did_not_run(tmp_path: Path, maxfail: int, told: bool) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "test_a.py").write_text(
+        "import pytest\n\n@pytest.mark.parametrize('n', range(3))\ndef test_a(n):\n    assert 0\n\ndef test_z():\n    pass\n",
+        encoding="utf-8")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    tools = test_tools.TestTools(work, run_dir, BlobStore(run_dir / "blobs.sqlite"))
+    digest = tools.run(maxfail=maxfail)
+    assert (digest.failed, digest.passed) == ((2, 0) if told else (3, 1))
+    assert ("the remaining tests did NOT run" in repr(digest)) is told
