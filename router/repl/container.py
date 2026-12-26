@@ -85,6 +85,8 @@ class ReplContainer:
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                 "--env", "PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache",
                 "--env", "COVERAGE_FILE=/tmp/lf_run/tmp/.coverage",
+                # uid 1000 often has no passwd entry in the image, and then getpass.getuser() and GitPython fail.
+                "--env", "USER=lowforge", "--env", "LOGNAME=lowforge",
                 "--mount", self._mount(self.workspace, "/workspace", True),
                 "--mount", self._mount(self.skills, "/skills", True),
                 "--mount", self._mount(self.sockets, "/run/lf"),

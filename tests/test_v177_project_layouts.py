@@ -100,12 +100,14 @@ def test_container_keeps_coverage_data_out_of_the_workspace(tmp_path: Path, monk
     with pytest.raises(RuntimeError):
         container.start()
     assert "COVERAGE_FILE=/tmp/lf_run/tmp/.coverage" in calls[0]
+    assert "USER=lowforge" in calls[0] and "LOGNAME=lowforge" in calls[0]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX user ids")
 def test_final_checks_keep_coverage_data_out_of_the_workspace(tmp_path: Path) -> None:
     command = sandbox_command(tmp_path, ['{python}', '-m', 'pytest'], 'image', strict=True)
     assert "COVERAGE_FILE=/tmp/lf_run/.coverage" in command
+    assert "USER=lowforge" in command and "LOGNAME=lowforge" in command
 
 
 def guard(tmp_path: Path, files: dict[str, str], name: str) -> tuple[bool, dict]:
