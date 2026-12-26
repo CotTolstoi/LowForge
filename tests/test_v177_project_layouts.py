@@ -152,3 +152,24 @@ def test_a_library_module_named_like_a_test_can_be_edited(tmp_path: Path, import
 def test_real_tests_and_their_helpers_stay_protected(tmp_path: Path, name: str, text: str, importer: str) -> None:
     allowed, evidence = guard(tmp_path, {name: text, importer: "from pkg import base_test\n"}, name)
     assert not allowed and evidence["existing_tests_changed"] == [name]
+
+
+@pytest.mark.parametrize("name, text", [
+    ("setup.cfg", "[tool:pytest]\nmissing_plugin_setting = 1\naddopts =\n  --strict-config\n  --doctest-modules\n"
+                  "  # reports\n  --lf-missing=pkg\n  --lf-other pkg\n  -m 'not slow'\n"),
+    ("pytest.ini", "[pytest]\naddopts = --lf-missing=pkg --doctest-modules -m 'not slow'\n"),
+    ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = ['--lf-missing=pkg', '--doctest-modules', '-m', 'not slow']\n"),
+])
+def test_default_options_of_a_missing_plugin_do_not_stop_every_test(tmp_path: Path, name: str, text: str) -> None:
+    tools = object.__new__(next(v for v in vars(test_tools).values() if isinstance(v, type) and "_command" in vars(v)))
+    tools.run_dir, tools.workspace = tmp_path / "run", tmp_path / "work"
+    (tmp_path / "work" / "pkg").mkdir(parents=True)
+    (tools.workspace / name).write_text(text, encoding="utf-8")
+    (tools.workspace / "pkg" / "other.py").write_text("raise RuntimeError\n", encoding="utf-8")
+    (tools.workspace / "test_a.py").write_text(
+        '"""\n>>> 1 + 1\n2\n"""\nimport pytest\n\ndef test_a():\n    pass\n\n@pytest.mark.slow\ndef test_b():\n    assert 0\n',
+        encoding="utf-8")
+    status, output, _ = tools._command(["-q", "-p", "no:cacheprovider", "test_a.py"], 60)
+    assert status == 0 and "2 passed, 1 deselected" in output, output  # doctest and marker options still apply
+    status, output, _ = tools._command(["--lf-missing=pkg", "-q", "test_a.py"], 60)
+    assert status == 4 and "unrecognized arguments" in output  # the caller's own mistake is still shown
