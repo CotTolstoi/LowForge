@@ -168,7 +168,7 @@ $('#diff-filter').oninput=()=>{if(selectedTab==='diff')renderOutput().catch(e=>n
 
 /* Free API code models: catalog of free-tier providers; user supplies own free key. Code role only. */
 const FREE_API_CATALOG=[
-{id:'gemini',name:'Google Gemini (AI Studio)',base:'https://generativelanguage.googleapis.com/v1beta/openai',env:'GEMINI_API_KEY',url:'https://aistudio.google.com/apikey',models:['gemini-2.5-flash','gemini-2.5-flash-lite']},
+{id:'gemini',name:'Google Gemini (AI Studio)',base:'https://generativelanguage.googleapis.com/v1beta/openai',env:'GEMINI_API_KEY',url:'https://aistudio.google.com/apikey',models:['gemini-3.5-flash-lite','gemini-2.5-flash-lite']},
 {id:'groq',name:'Groq',base:'https://api.groq.com/openai/v1',env:'GROQ_API_KEY',url:'https://console.groq.com/keys',models:['openai/gpt-oss-120b','qwen/qwen3-32b']},
 {id:'openrouter',name:'OpenRouter (:free)',base:'https://openrouter.ai/api/v1',env:'OPENROUTER_API_KEY',url:'https://openrouter.ai/keys',models:['qwen/qwen3-coder:free','openai/gpt-oss-120b:free']},
 {id:'cerebras',name:'Cerebras',base:'https://api.cerebras.ai/v1',env:'CEREBRAS_API_KEY',url:'https://cloud.cerebras.ai',models:['gpt-oss-120b','qwen-3-32b']},

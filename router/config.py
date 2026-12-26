@@ -407,7 +407,7 @@ output_per_1m_usd = 0.60
 
 [providers.gemini]
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-model = "gemini-2.5-flash"
+model = "gemini-3.5-flash-lite"
 key_env = "GEMINI_API_KEY"
 roles = ["plan", "code", "audit"]
 api_protocol = "chat_completions"
@@ -425,9 +425,9 @@ supports_parallel_tool_calls = true
 send_ollama_options = false
 
 [providers.gemini.pricing]
-input_per_1m_usd = 0.15
-cached_input_per_1m_usd = 0.0375
-output_per_1m_usd = 0.60
+input_per_1m_usd = 0.30
+cached_input_per_1m_usd = 0.03
+output_per_1m_usd = 2.50
 
 [providers.strata]
 base_url = "http://127.0.0.1:8080/v1"

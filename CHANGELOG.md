@@ -36,7 +36,7 @@ All notable changes to LowForge are documented in this file.
 
 ### Changed
 - **Speed:** the sandbox reuses compiled bytecode, so imports and test runs start faster.
-- **`lowforge init` template:** uses `deepseek-flash` with current off-peak prices.
+- **`lowforge init` template:** uses `deepseek-flash` with current off-peak prices, and `gemini-3.5-flash-lite` instead of the retired `gemini-2.5-flash`. Google already routes the old name to the new model at a higher price ($2.50 instead of $0.60 per million output tokens), so change the model and `pricing` in an existing configuration too.
 - **Images must be rebuilt** to get the changes that run inside the sandbox.
 
 ## [1.7.3] - 2026-12-25
