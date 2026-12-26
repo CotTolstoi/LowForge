@@ -124,19 +124,24 @@ To debug a run, set `LOWFORGE_JSON_DIAGNOSTICS=/path/to/trace.jsonl`. The trace 
 
 ## Benchmarks
 
-LowForge v1.7.3 code against OpenCode v2.6.4, on December 25, 2026. Both used the same model (`deepseek-flash`, low reasoning) on SWE-bench Verified tasks chosen before either agent ran, with one run per task and a 300-second limit.
+Two comparisons with OpenCode v2.6.4, on December 25 and 26, 2026. Both agents used the same model (`deepseek-flash`, low reasoning) on SWE-bench Verified tasks chosen before either agent ran, with one run per task and a 300-second limit. The two sets have no task in common.
 
 | | LowForge | OpenCode |
 | :--- | :---: | :---: |
-| Solved | 13/16 | 13/16 |
-| Solved without changing test files | 13/16 | 7/16 |
+| **v1.7.4:** solved | 12/16 | 14/16 |
+| Solved without changing existing test files | 12/16 | 3/16 |
+| Total cost | $0.156 | $0.177 |
+| **v1.7.3:** solved | 13/16 | 13/16 |
+| Solved without changing existing test files | 13/16 | 7/16 |
 | Total cost | $0.191 | $0.148 |
 
-**The two solved the same number of tasks, and OpenCode was cheaper.** When reading these numbers, keep in mind:
+**OpenCode solved slightly more tasks: 27 of 32 against 25 of 32.** When reading these numbers, keep in mind:
 
-- The test-file row does not mean that OpenCode cheated: in this set it added new tests and did not weaken existing ones.
-- The set had 17 tasks. One was excluded because OpenCode found the reference fix in the benchmark folder; LowForge solved that task.
-- The tasks come from three projects (Django, SymPy, and xarray), and 16 tasks are too few to detect small differences.
+- The sets are too small to show whether such a difference is real, and neither agent was cheaper in both.
+- **`verified` does not mean correct.** In the v1.7.4 set, 11 of LowForge's 15 `verified` changes passed the hidden tests.
+- The rows about test files do not mean that OpenCode cheated: it almost only added new tests to existing files.
+- The v1.7.3 set had 17 tasks. One was excluded because OpenCode found the reference fix in the benchmark folder; LowForge solved that task.
+- The tasks come from five projects (Django, SymPy, xarray, pytest, and Sphinx), mostly the first three.
 - Run times are not compared because the benchmark setup slowed OpenCode down.
 
 Results for earlier versions are in the [changelog](CHANGELOG.md).
