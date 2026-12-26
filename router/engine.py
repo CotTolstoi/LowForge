@@ -1032,6 +1032,36 @@ class Engine:
                 if getattr(repl_session, 'maybe_escalate_reasoning', None) and repl_session.maybe_escalate_reasoning():
                     repl_completion_event('reasoning_escalated', revision, effort='medium')
 
+            broken_by_revision, broken_reports = {}, []
+
+            def regression_guard(revision):
+                """Tell the model, at most twice, about existing tests that its change broke."""
+                from .repl import regression
+
+                if (not regression.enabled() or not workspace.changes() or not repl_session.verification.collected
+                        or getattr(repl_session.profile, 'mode', '') == 'lite'):
+                    return None
+                if revision not in broken_by_revision:
+                    began = time.monotonic()
+                    try:
+                        broken = regression.broken_tests(repl_session, workspace, revision)
+                    except Cancelled:
+                        raise
+                    except Exception as error:  # An extra check must never cost a finished run.
+                        log(f'Порівняння з початковими тестами не вдалося: {redact(error)[:300]}')
+                        broken = None
+                    broken_by_revision[revision] = broken
+                    repl_completion_event('regression_check', revision, broken=broken[:20] if broken else broken,
+                                          seconds=round(time.monotonic() - began, 1))
+                broken = broken_by_revision[revision]
+                if not broken or revision in broken_reports or len(broken_reports) >= 2:
+                    return None
+                broken_reports.append(revision)
+                more = f' (+{len(broken) - 20} more)' if len(broken) > 20 else ''
+                return ('Regression check: these existing tests pass on the original project and fail with your change: '
+                        + ', '.join(broken[:20]) + more + '. Fix the change so that they pass again. If the task itself requires '
+                        'the new behavior, finish again; the change will be reported as unverified and these tests will be listed.')
+
             def repl_guard(revision, *, plain=False):
                 from .repl.verification_state import VERIFY_WITH_REPL
 
@@ -2322,7 +2352,7 @@ class Engine:
                             run['execution_profile'] = {'mode': 'standard', 'reason': 'host_pytest_failed',
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', cur_rev, reason='host_pytest_failed')
-                    blocker=repl_guard(cur_rev,plain=answer.get('_repl_plain',False))
+                    blocker=repl_guard(cur_rev,plain=answer.get('_repl_plain',False)) or regression_guard(cur_rev)
                     if blocker:
                         if getattr(repl_session, 'profile', None) and repl_session.profile.mode == 'lite':
                             repl_session.escalate('verification_guard_rejected', cur_rev, router.limit - router.calls)
@@ -2438,7 +2468,10 @@ class Engine:
                     evidence_notes['full_run_failed'] = full_run
                     if final_digest is None:
                         has_test_evidence=False  # The latest full suite run on this revision failed.
-                if self.final_verifier is None and (evidence_notes.get('tests_may_be_hidden')
+                broken = broken_by_revision.get(final_rev) if repl_session else None
+                if broken:
+                    evidence_notes['broken_tests'] = broken[:20]
+                if self.final_verifier is None and (broken or evidence_notes.get('tests_may_be_hidden')
                                                     or (full_run and full_run['cause']=='change')):
                     has_test_evidence=False  # Passing tests do not outweigh the ones this change broke or may have hidden.
                 if own_check == 'failed' and self.final_verifier is None:

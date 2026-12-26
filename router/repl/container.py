@@ -42,7 +42,9 @@ def _docker(*args: str, timeout: int, check: bool = False) -> subprocess.Complet
 
 
 class ReplContainer:
-    def __init__(self, workspace: Path, skills: Path, session: Path, image: str = DEFAULT_REPL_IMAGE):
+    def __init__(self, workspace: Path, skills: Path, session: Path, image: str = DEFAULT_REPL_IMAGE,
+                 overlays: dict[str, Path] | None = None):
+        self.overlays = overlays or {}  # project files shown to the sandbox with other contents
         self.workspace = workspace.resolve(strict=True)
         self.skills = skills.resolve(strict=True)
         self.session = session.resolve()
@@ -72,7 +74,7 @@ class ReplContainer:
 
     @staticmethod
     def _mount(source: Path, target: str, readonly: bool = False) -> str:
-        if any(char in str(source) for char in ',\r\n"'):
+        if any(char in f"{source}{target}" for char in ',\r\n"'):
             raise ValueError("Unsupported Docker bind mount path")
         return f"type=bind,source={source},target={target}" + (",readonly" if readonly else "")
 
@@ -88,6 +90,8 @@ class ReplContainer:
                 # uid 1000 often has no passwd entry in the image, and then getpass.getuser() and GitPython fail.
                 "--env", "USER=lowforge", "--env", "LOGNAME=lowforge",
                 "--mount", self._mount(self.workspace, "/workspace", True),
+                *(part for name, source in self.overlays.items()
+                  for part in ("--mount", self._mount(source, f"/workspace/{name}", True))),
                 "--mount", self._mount(self.skills, "/skills", True),
                 "--mount", self._mount(self.sockets, "/run/lf"),
                 "--mount", self._mount(self.artifacts, "/tmp/lf_run"),

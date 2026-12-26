@@ -38,6 +38,7 @@ class TestDigest:
     filtered_log: str = ""
     targets: list[str] | None = None  # selector of this run; None when the runtime image predates it
     k_expr: str = ""
+    failed_nodeids: list[str] = field(default_factory=list)
 
     def __repr__(self) -> str:
         groups = self.failure_groups
@@ -84,6 +85,8 @@ def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
             if nodeid:
                 digest.passed_nodeids.append(nodeid)
             continue
+        if nodeid:
+            digest.failed_nodeids.append(nodeid)
         node = error if error is not None else failure
         assert node is not None
         if error is not None:

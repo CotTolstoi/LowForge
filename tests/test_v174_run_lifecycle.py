@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -38,6 +39,12 @@ class InProcessContainer(container_mod.ReplContainer):
 
     def start(self):
         self.started = False
+        if self.overlays:
+            merged = self.session / "merged"
+            shutil.copytree(self.workspace, merged)
+            for name, source in self.overlays.items():
+                shutil.copyfile(source, merged / name)
+            self.workspace = merged
         self.daemon = daemon_mod.Daemon(self.workspace, self.skills, self.artifacts, self.sockets / "x.sock")
         self.daemon.sdk.__dict__["test"].run_dir = self.artifacts
 

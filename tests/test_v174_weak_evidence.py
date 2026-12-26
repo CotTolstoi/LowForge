@@ -92,13 +92,14 @@ def test_edited_existing_tests_are_named(tmp_path) -> None:
     assert facts == {"existing_tests_changed": ["tests/test_a.py"]}
 
 
-@pytest.mark.parametrize("app, status, cause", [
-    ("def value():\n    return 2\n", "unverified", "change"),
-    ("def value():\n    return 2\nhelper = 0\n", "verified", "unknown"),
+@pytest.mark.parametrize("app, wanted, status, cause", [
+    ("def value():\n    return 2\n", 1, "unverified", "change"),
+    ("def value():\n    return 2\nhelper = 0\n", 1, "unverified", "unknown"),  # the regression check finds it
+    ("def value():\n    return 2\nhelper = 1\n", 2, "verified", "unknown"),  # test_b failed before the change too
 ])
-def test_targeted_pass_after_a_failed_full_run(drive, app, status, cause) -> None:  # noqa: F811
+def test_targeted_pass_after_a_failed_full_run(drive, app, wanted, status, cause) -> None:  # noqa: F811
     files = {"app.py": "def value():\n    return 1\nhelper = 1\n", **{f"m{i}.py": "x = 1\n" for i in range(80)},
-             "tests/test_b.py": "from app import helper\ndef test_b():\n    assert helper == 1\n"}
+             "tests/test_b.py": f"from app import helper\ndef test_b():\n    assert helper == {wanted}\n"}
     result = drive([submit(edit("def value():\n    return 1\nhelper = 1\n", app)), SUITE, py("print(lf.test.run(targets=['tests/test_a.py']))"), GOOD, FINISH, FINISH],
                    files)
     assert result.run["status"] == "done", result.run.get("error")
