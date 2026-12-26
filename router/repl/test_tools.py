@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import ast
-import configparser
 import importlib.util
 import logging
 import os
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -20,6 +18,7 @@ from uuid import uuid4
 from xml.etree.ElementTree import ParseError
 
 from .blob_store import BlobStore
+from .pytest_addopts import addopts_without_missing_plugins
 from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log, parse_junit
 from .repo_index import ImportGraph
 
@@ -428,48 +427,6 @@ def _resolve_unittest_k(
     return [], hint
 
 
-def _addopts_without_missing_plugins(output: str, args: list[str]) -> str | None:
-    """The project's own pytest options minus those pytest does not know, or None if they are not the problem.
-
-    Projects often set options of plugins such as pytest-cov by default. Without the plugin no test can start.
-    """
-    refused = re.search(r"error: unrecognized arguments: (.+)", output)
-    ini = re.search(r"^\s*inifile: (.+)$", output, re.M)
-    if not refused or not ini or ini[1].strip() == "None":
-        return None
-    path = Path(ini[1].strip())
-    try:
-        unknown = set(shlex.split(refused[1]))
-        if path.suffix == ".toml":
-            import tomllib
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
-            value = data.get("tool", {}).get("pytest", {}).get("ini_options", {}).get("addopts", "")
-        else:
-            parser = configparser.RawConfigParser(strict=False)
-            parser.read_string(path.read_text(encoding="utf-8"))
-            section = "tool:pytest" if path.name == "setup.cfg" else "pytest"
-            value = parser.get(section, "addopts", fallback="")
-        options = [str(item) for item in value] if isinstance(value, list) else shlex.split(str(value), comments=True)
-    except (ImportError, OSError, ValueError, AttributeError, configparser.Error):
-        return None
-    unknown -= {"--no-cov"}
-    if not unknown & set(options) or unknown & set(args):
-        return None
-    kept: list[str] = []
-    dropped = False
-    for option in options:
-        if option.startswith("-"):
-            # The settings and markers of a missing plugin are unknown as well, so the strict modes would stop pytest again.
-            dropped = option in unknown
-            if not dropped and option not in ("--strict", "--strict-config", "--strict-markers"):
-                kept.append(option)
-        elif not dropped:
-            kept.append(option)
-        else:
-            dropped = False  # the separate value of a dropped option, as in "--cov package"
-    return shlex.join(kept)
-
-
 class TestTools:
     __test__ = False
 
@@ -492,7 +449,7 @@ class TestTools:
     def _command(self, args: list[str], timeout: int, *, pytest: bool = True,
                  cancelled: Event | None = None) -> tuple[int, str, float]:
         status, output, seconds = self._execute(args, timeout, pytest=pytest, cancelled=cancelled)
-        if pytest and status == 4 and (addopts := _addopts_without_missing_plugins(output, args)) is not None:
+        if pytest and status == 4 and (addopts := addopts_without_missing_plugins(output, args)) is not None:
             status, output, more = self._execute(["-o", f"addopts={addopts}", *args], max(1, int(timeout - seconds)),
                                                  pytest=True, cancelled=cancelled)
             seconds += more

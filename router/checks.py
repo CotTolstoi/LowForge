@@ -287,6 +287,16 @@ def sandbox_command(root, command, image, allow_network=False, extra_mounts=None
             *mount_args, '--workdir', '/workspace', image, *command_args]
 
 
+def _without_missing_plugins(command, output, container_root):
+    """The same pytest command without the project's default options that this pytest does not know, or None."""
+    at = next((i for i, part in enumerate(command) if Path(part).stem == 'pytest'), None)
+    if at is None or any('addopts=' in part for part in command):
+        return None
+    from .repl.pytest_addopts import addopts_without_missing_plugins
+    addopts = addopts_without_missing_plugins(output, command, container_root)
+    return None if addopts is None else [*command[:at + 1], '-o', f'addopts={addopts}', *command[at + 1:]]
+
+
 def run_checks(root, commands, timeout, stop, log, sandbox=None):
     if not commands:
         return False, 'Немає команд перевірки. Додайте команду тестів/збірки в налаштуваннях проєкту.'
@@ -386,6 +396,13 @@ def run_checks(root, commands, timeout, stop, log, sandbox=None):
                 text=head.decode('utf-8',errors='replace')+'\n[Середину виводу скорочено]\n'+tail.decode('utf-8',errors='replace')
             else:
                 output.seek(0);text=output.read().decode('utf-8',errors='replace')
+        if process.returncode == 4 and not timed_out and (retry := _without_missing_plugins(command, text, root if docker else None)):
+            log('Повтор без типових параметрів pytest, які потребують невстановленого плагіна.')
+            good, report = run_checks(root, [retry], timeout, stop, log, sandbox)
+            reports.append(report)
+            if not good:
+                return False, '\n\n'.join(reports)[-30000:]
+            continue
         no_tests = bool(re.search(r'Ran 0 tests|no tests ran|No test is available|Total tests:\s*0|\b0 passing', text, re.I))
         # `go test ./...` prints this line for every package without tests, next to the ones that passed.
         no_tests |= 'no test files' in text and not re.search(r'(?m)^ok\s', text)

@@ -5,11 +5,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from router.checks import sandbox_command
+from router.checks import run_checks, sandbox_command
 from router.repl import test_tools
 from router.repl.blob_store import BlobStore
 from router.repl.container import ReplContainer
@@ -191,3 +192,42 @@ def test_a_run_cut_short_by_failures_says_that_the_rest_did_not_run(tmp_path: Pa
     digest = tools.run(maxfail=maxfail)
     assert (digest.failed, digest.passed) == ((2, 0) if told else (3, 1))
     assert ("the remaining tests did NOT run" in repr(digest)) is told
+
+
+PACKAGE = {"pkg/__init__.py": "", "pkg/test/__init__.py": "", "pkg/test/client.py": "class Client:\n    pass\n"}
+
+
+@pytest.mark.parametrize("importer", ["from pkg.test import client\n", "import pkg.test.client\n", "from pkg import other, test\n"])
+def test_a_library_package_called_test_can_be_edited(tmp_path: Path, importer: str) -> None:
+    allowed, evidence = guard(tmp_path, {**PACKAGE, "pkg/commands.py": importer}, "pkg/test/client.py")
+    assert allowed and "existing_tests_changed" not in evidence
+
+
+@pytest.mark.parametrize("files, name", [
+    ({"pkg/commands.py": "from pkg import other\n"}, "pkg/test/client.py"),                             # nobody imports it
+    ({"pkg/commands.py": "from other.test import client\n"}, "pkg/test/client.py"),                    # another package
+    ({"tests/runner.py": "from pkg.test import client\n"}, "pkg/test/client.py"),                      # only tests import it
+    ({"pkg/commands.py": "import pkg.test\n", "pkg/test/test_a.py": "x = 1\n"}, "pkg/test/test_a.py"),
+    ({"pkg/commands.py": "import pkg.test\n", "pkg/test/conftest.py": "x = 1\n"}, "pkg/test/conftest.py"),
+    ({"pkg/commands.py": "import pkg.test\n", "pkg/test/shared.py": "def test_a():\n    pass\n"}, "pkg/test/shared.py"),
+    ({"commands.py": "from test import client\n", "test/__init__.py": "", "test/client.py": "x = 1\n"}, "test/client.py"),
+])
+def test_files_in_real_test_folders_stay_protected(tmp_path: Path, files: dict[str, str], name: str) -> None:
+    allowed, evidence = guard(tmp_path, {**PACKAGE, **files}, name)
+    assert not allowed and (name.endswith("conftest.py") or evidence["existing_tests_changed"] == [name])
+
+
+@pytest.mark.parametrize("body, options, good, retried", [
+    ("pass", [], True, True),
+    ("assert 0", [], False, True),
+    ("pass", ["--lf-missing"], False, False),  # the command's own mistake
+])
+def test_final_checks_run_without_the_options_of_a_missing_plugin(
+        tmp_path: Path, body: str, options: list[str], good: bool, retried: bool) -> None:
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --lf-missing -m 'not slow'\n", encoding="utf-8")
+    (tmp_path / "test_a.py").write_text(
+        f"import pytest\n\ndef test_a():\n    {body}\n\n@pytest.mark.slow\ndef test_b():\n    assert 0\n", encoding="utf-8")
+    command = ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider", *options]
+    ok, report = run_checks(tmp_path, [command, ["{python}", "-c", "print('next command')"]], 60, Event(), lambda _: None)
+    assert ok is good and ('"addopts=-m ' in report) is retried, report
+    assert ("next command" in report.split("$ ")[-1]) is good
