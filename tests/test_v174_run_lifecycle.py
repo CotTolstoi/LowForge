@@ -165,6 +165,31 @@ def test_unresolved_own_check_is_published_as_unverified_in_a_larger_repo(drive)
     assert result.run["verification_status"] == "unverified" and result.left == []
 
 
+WRITES = "from pathlib import Path\n\ndef test_out():\n    raise PermissionError('project folder is read-only')\n"
+
+
+def test_a_file_whose_tests_all_fail_in_the_sandbox_does_not_discard_a_checked_change(drive) -> None:
+    run = "print(lf.test.run(targets=['tests/test_b.py']{}))"
+    result = drive([PATCH, py(run.format("")), py(run.format(", k='not test_out'")), GOOD, FINISH, FINISH, FINISH],
+                   {"tests/test_b.py": WRITES})
+    assert result.run["status"] == "done", result.run.get("error")
+    assert result.run["verification_status"] == "unverified"
+    assert result.app == "def value():\n    return 2\n"
+
+
+@pytest.mark.parametrize("calls", [
+    ["k='not test_out'"],                                      # no behavioral check
+    ["k='test_other'", GOOD],                                  # not an exclusion
+    ["k='not test_out'", GOOD, ""],                            # the same test failed again afterwards
+])
+def test_excluding_every_test_is_not_enough_on_its_own(drive, calls) -> None:
+    run = "print(lf.test.run(targets=['tests/test_b.py'], {}))"
+    steps = [py(run.format(call)) if isinstance(call, str) else call for call in ["", *calls]]
+    result = drive([PATCH, *steps, FINISH], {"tests/test_b.py": WRITES}, max_calls=len(steps) + 2)
+    assert result.run["status"] != "done"
+    assert result.app == APP
+
+
 @pytest.mark.parametrize("second", [
     "print(lf.test.run(targets=['tests/test_a.py'])); print(lf.test.run(targets=['tests/test_b.py']))",
     "print(lf.test.run(targets=['tests/test_a.py::test_ok']))",

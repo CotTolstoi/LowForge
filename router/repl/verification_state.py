@@ -399,8 +399,10 @@ class VerificationState:
     narrowed_passing_digest: TestDigest | None = None
     _unrelated_selected_rejected_rev: str | None = None
     only_skipped_rev: str | None = None
+    nothing_left_rev: str | None = None
 
     def clear_revision_failures(self) -> None:
+        self.nothing_left_rev = None
         self.failed_selected_rev = None
         self.failed_selected_targets.clear()
         self.failed_selected_nodeids.clear()
@@ -450,12 +452,16 @@ class VerificationState:
             return True
 
         if digest.scope == "selected":
+            if (self.failed_selected_rev == rev and not (digest.passed or digest.failed or digest.errors or digest.skipped)
+                    and _is_not_k_filter(k_expr) and self._targets_cover_failures(targets)):
+                self.nothing_left_rev = rev  # Every test of these files was excluded as failing.
             if _is_empty_zero_test_overwrite(self.selected_digest, digest):
                 return False
             if digest.failed or digest.errors:
                 if not synthetic_error:
                     self.failed_selected_rev = rev
                     self.failed_selected_digest = digest
+                    self.nothing_left_rev = None
                     self.narrowed_passing_rev = None
                     self.narrowed_passing_digest = None
                     self._unrelated_selected_rejected_rev = None
@@ -647,13 +653,13 @@ class VerificationState:
         if self.detected_runner in ("django_runtests", "unittest"):
             return (
                 "Targeted unittest run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
-                "If a failure is strictly from a missing offline plugin/network or a protected test asserting the old buggy behavior, "
+                "If a failure is strictly from the sandbox (missing plugin, no network, read-only project folder) or a protected test asserting the old buggy behavior, "
                 "target compatible test classes/methods directly via lf.test.run(targets=['path/to/test_file.py::ClassName::test_method']) "
                 "(or a positive substring k='pattern') and verify the new behavior via py_repl assert."
             )
         return (
             "Targeted pytest run has failures or errors; fix them and re-run lf.test.run(targets=[...]). "
-            "If a failure is strictly from a missing offline plugin/network or a protected test asserting the old buggy behavior, "
+            "If a failure is strictly from the sandbox (missing plugin, no network, read-only project folder) or a protected test asserting the old buggy behavior, "
             "narrow with k='not <conflicting_test>' and verify the new behavior via py_repl assert."
         )
 
@@ -666,6 +672,13 @@ class VerificationState:
     ) -> str | None:
         if self.collected is None:
             return "Test collection has not completed successfully."
+        if (self.nothing_left_rev == self.failed_selected_rev == workspace_rev
+                and not self.has_passing_digest(workspace_rev, behavioral_smoke_rev=behavioral_smoke_rev)):
+            if behavioral_smoke_rev == workspace_rev:
+                return None  # No passing digest exists, so the change can only be published as unverified.
+            return ("No test is left after excluding the failing ones. Run other relevant tests, or one concise py_repl "
+                    "behavioral assert verifying the requirement, then finish; without a passing test the change will be "
+                    "reported as unverified.")
         if self.collection_deferred:
             if self.has_passing_digest(workspace_rev, behavioral_smoke_rev=behavioral_smoke_rev):
                 return self.requirements_blocker(workspace_rev, workspace_root)
