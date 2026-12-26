@@ -12,7 +12,7 @@ import pytest
 from router.checks import sandbox_command
 from router.repl import test_tools
 from router.repl.container import ReplContainer
-from router.verification import Verification
+from router.verification import Verification, changed_tests_evidence
 from router.workspace import Workspace
 
 
@@ -105,3 +105,50 @@ def test_container_keeps_coverage_data_out_of_the_workspace(tmp_path: Path, monk
 def test_final_checks_keep_coverage_data_out_of_the_workspace(tmp_path: Path) -> None:
     command = sandbox_command(tmp_path, ['{python}', '-m', 'pytest'], 'image', strict=True)
     assert "COVERAGE_FILE=/tmp/lf_run/.coverage" in command
+
+
+def guard(tmp_path: Path, files: dict[str, str], name: str) -> tuple[bool, dict]:
+    """Try to edit `name`; tell whether both guards allowed it, and what the evidence says."""
+    root = tmp_path / "root"
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    workspace = Workspace(root, tmp_path / "run")
+    try:
+        project = {"goal": "g", "commands": "", "check_timeout": 5, "command_sandbox": "none"}
+        verification = Verification(workspace, project, SimpleNamespace(is_set=lambda: False), lambda *_: None)
+        allowed = []
+        for check in (lambda: verification.guard_tests(),
+                      lambda: verification.guard_actions([{"type": "edit", "path": name}])):
+            (workspace.work / name).write_text("x = 2\n", encoding="utf-8")
+            try:
+                check()
+                allowed.append(True)
+            except ValueError:
+                allowed.append(False)
+        assert len(set(allowed)) == 1
+        return allowed[0], changed_tests_evidence(workspace, [name])
+    finally:
+        getattr(workspace, "close", lambda: None)()
+
+
+LIBRARY = "class BaseTestClass:\n    def run(self):\n        return 1\n"
+
+
+@pytest.mark.parametrize("importer", ["from pkg import base_test\n", "from pkg import (\n    other,\n    base_test,\n)\n"])
+def test_a_library_module_named_like_a_test_can_be_edited(tmp_path: Path, importer: str) -> None:
+    allowed, evidence = guard(tmp_path, {"pkg/base_test.py": LIBRARY, "pkg/runner.py": importer}, "pkg/base_test.py")
+    assert allowed and "existing_tests_changed" not in evidence
+
+
+@pytest.mark.parametrize("name, text, importer", [
+    ("pkg/base_test.py", LIBRARY + "def test_a():\n    pass\n", "pkg/runner.py"),          # has a test
+    ("pkg/base_test.py", "import unittest\n" + LIBRARY, "pkg/runner.py"),                  # uses a test framework
+    ("pkg/base_test.py", "class TestA(Shared):\n    value = 1\n", "pkg/runner.py"),        # inherits its tests
+    ("pkg/base_test.py", LIBRARY, "tests/runner.py"),                                      # only tests import it
+    ("pkg/base_test.py", LIBRARY, "pkg/conftest.py"),
+    ("tests/base_test.py", LIBRARY, "pkg/runner.py"),                                      # lies in a test folder
+])
+def test_real_tests_and_their_helpers_stay_protected(tmp_path: Path, name: str, text: str, importer: str) -> None:
+    allowed, evidence = guard(tmp_path, {name: text, importer: "from pkg import base_test\n"}, name)
+    assert not allowed and evidence["existing_tests_changed"] == [name]

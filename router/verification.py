@@ -193,6 +193,30 @@ def is_test(name):
         base.endswith(('_test.go','_spec.rb','_test.rb')) or bool(re.search(r'[a-z0-9_]Tests?\.(?:cs|java|kt)$',Path(name).name))
 
 
+_TEST_CONTENT_RE=re.compile(r'(?m)^\s*(?:(?:async\s+)?def\s+test|class\s+Test\w*\s*\(|(?:import|from)\s+(?:unittest|pytest|nose|hypothesis)\b)')
+
+
+def is_library_module(workspace, name):
+    """A module that is only named like a test, such as `pkg/base_test.py` of a test framework.
+
+    It lies outside test folders, held no tests before the run, and ordinary project code imports it.
+    """
+    path=Path(name);root=getattr(workspace,'root',None)
+    if root is None or path.suffix!='.py' or not is_test(name) or any(is_test(f'{part}/x.py') for part in path.parts[:-1]):return False
+    def original(item):
+        try:
+            return safe(root,item).read_text(encoding='utf-8-sig')
+        except (OSError,UnicodeError,ValueError):
+            return None
+    text=original(name)
+    if not text or _TEST_CONTENT_RE.search(text):return False
+    stem=re.escape(path.stem)
+    imports=re.compile(rf'(?m)^\s*(?:from|import)\b[^\n#]*\b{stem}\b|^\s*from\s+\S+\s+import\s*\([^)]*\b{stem}\b')
+    others=[n for n in workspace.before if n.endswith('.py') and not is_test(n) and Path(n).name!='conftest.py']
+    others.sort(key=lambda n:(Path(n).parent!=path.parent,Path(n).parts[0]!=path.parts[0],n))
+    return any(imports.search(original(n) or '') for n in others[:3000])
+
+
 _TEST_SETUP_FILE_RE=re.compile(r'conftest\.py|\.?pytest\.(?:ini|toml)|(?:jest|vitest)\.config\.\w+|\.mocharc\.\w+')
 _TEST_SETUP_PARTS=('pyproject.toml','setup.cfg','tox.ini','package.json')
 _PYTEST_SECTION_RE=re.compile(r'\[(?:tool[.:])?pytest\b')
@@ -286,7 +310,8 @@ def changed_tests_evidence(workspace, changed):
                 _script_hides_tests(old,new)
         if hides:hidden.append(name)
     if not any(is_test(name) for name in workspace.before):hidden=[]  # There was nothing to hide.
-    tests=[name for name in changed if name in workspace.before and is_test(name) and name not in setup]
+    tests=[name for name in changed if name in workspace.before and is_test(name) and name not in setup
+           and not is_library_module(workspace,name)]
     facts={'existing_tests_changed':tests,'test_setup_changed':setup,'tests_may_be_hidden':hidden}
     return {key:names[:20] for key,names in facts.items() if names}
 
@@ -503,6 +528,7 @@ class Verification:
         allowed = ', '.join(self.project.get('editable_test_files') or []) or 'none'
         for action in actions:
             if isinstance(action,dict) and action.get('type')!='read' and str(action.get('path','')).casefold() in {n.casefold() for n in self.pinned}:
+                if self._unpin_library_module(str(action['path'])):continue
                 raise ValueError(
                     f"Зміна початкового тесту заборонена: {action['path']}. "
                     f"Не повторюйте редагування захищеного тесту; перевірте нову поведінку через py_repl assert "
@@ -511,14 +537,21 @@ class Verification:
                     f"editable_test_files=[{allowed}]. Do not retry editing this file.)"
                 )
 
+    def _unpin_library_module(self, path):
+        name=next((n for n in self.pinned if n.casefold()==path.casefold()),None)
+        if name is None or not is_library_module(self.workspace,name):return False
+        del self.pinned[name]
+        return True
+
     def guard_tests(self):
         current=_workspace_snapshot(self.workspace)
         file_changed_fn=getattr(self.workspace,'file_changed',None)
         lazy_mode=bool(getattr(self.workspace,'_lazy_mode',False))
-        for n,h in self.pinned.items():
+        for n,h in list(self.pinned.items()):
             if current.get(n)!=h:
                 if lazy_mode and callable(file_changed_fn) and not file_changed_fn(n):
                     continue
+                if self._unpin_library_module(n):continue
                 raise ValueError('Початкові тести змінені під час перевірки. Перенесення заблоковано.')
 
     def static(self, final=False):
