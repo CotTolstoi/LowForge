@@ -2,7 +2,9 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.5] - 2026-12-26
+
+Release `v1.7.5` fixes one bug that switched off the protection of existing tests. A sandbox image built for `1.7.4` keeps working.
 
 ### Fixed
 - **Protected tests:** a goal pasted from a GitHub issue could unlock every existing test file, because a template line such as `- [ ] Include new tests or update existing tests when applicable` was read as permission. Checklist items and HTML comments no longer give that general permission; a checklist item that names a test file still allows that file.
