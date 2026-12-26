@@ -2,6 +2,14 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **`lowforge doctor`** lists the working copies kept from runs that ended without publishing, so you can review and delete them.
+
+### Fixed
+- **Own checks:** `try: call() / except SpecificError / else: raise` now counts as a check. The agent was asked to repeat it before finishing.
+
 ## [1.7.5] - 2026-12-26
 
 Release `v1.7.5` fixes one bug that switched off the protection of existing tests. A sandbox image built for `1.7.4` keeps working.

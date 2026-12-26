@@ -271,6 +271,18 @@ def _behavioral_contract_check(code: str) -> bool:
                 and tail not in _NON_BEHAVIORAL_CALLS
                 and not name.startswith("lf."))
 
+    def expects_exception(node: ast.Try) -> bool:
+        """`try: call() / except SpecificError: ... / else: raise` proves that the call raises that error."""
+        names = [[_call_name(item) for item in (handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type])]
+                 for handler in node.handlers if handler.type is not None]
+        broad = {"", "Exception", "BaseException", "AssertionError"}
+        return (len(names) == len(node.handlers) > 0 and not broad & {name for group in names for name in group}
+                and any(isinstance(item, ast.Raise) for item in (*node.orelse, node.body[-1]))
+                and any(isinstance(call, ast.Call) and is_project_call(call)
+                        for item in node.body if not isinstance(item, ast.Raise) for call in ast.walk(item)))
+
+    if any(isinstance(node, ast.Try) and expects_exception(node) for node in tree.body):
+        return True
     assertions = [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
     if not assertions:
         return False

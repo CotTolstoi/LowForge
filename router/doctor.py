@@ -14,7 +14,7 @@ from typing import Any
 from . import VERSION
 from .config import discover_config_path, load_config
 from .providers import request as http_request
-from .repl.session import is_wsl, is_wsl_mnt_path
+from .repl.session import ext4_runs_root, is_wsl, is_wsl_mnt_path
 from .schemas import tool_surface_digest
 
 EXPECTED_TOOL_SURFACE_DIGEST = "3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9"
@@ -204,7 +204,16 @@ def run_doctor(
         },
     })
 
-    # 7. Core invariants & writable data_dir
+    # 7. Working copies of runs that ended without publishing; they may hold the only copy of that work
+    kept = [folder for root, pattern in ((Path(tempfile.gettempdir()), "lfb-*-unpublished"), (ext4_runs_root(), "*-unpublished"))
+            for folder in root.glob(pattern) if folder.is_dir()]
+    checks.append({
+        "name": "unpublished_runs",
+        "status": "ok",
+        "detail": {"count": len(kept), "folders": sorted(str(folder) for folder in kept)[:20]},
+    })
+
+    # 8. Core invariants & writable data_dir
     actual_digest = tool_surface_digest()
     digest_ok = actual_digest == EXPECTED_TOOL_SURFACE_DIGEST
     data_dir_writable = None
