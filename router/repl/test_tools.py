@@ -427,9 +427,6 @@ def _resolve_unittest_k(
     return [], hint
 
 
-STOP_GRACE = 5  # seconds for a pytest that ran out of time to write its report
-
-
 class TestTools:
     __test__ = False
 
@@ -493,14 +490,6 @@ class TestTools:
                         raise
             status = process.returncode
         except BaseException as error:
-            # A process started in the background with "&" ignores SIGINT, and so does its pytest.
-            if (pytest and os.name == "posix" and isinstance(error, subprocess.TimeoutExpired)
-                    and signal.getsignal(signal.SIGINT) is not signal.SIG_IGN):
-                try:  # An interrupted pytest still writes its report, so the finished tests are known.
-                    os.kill(process.pid, signal.SIGINT)
-                    process.communicate(timeout=STOP_GRACE)
-                except (ProcessLookupError, subprocess.TimeoutExpired):
-                    pass
             if os.name == "posix":
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -762,9 +751,6 @@ class TestTools:
             digest = TestDigest(revision, effective_scope, 0, 0, 1, 0, elapsed, full_log_blob_id=blob)
         finally:
             xml.unlink(missing_ok=True)
-        if status == 124:  # Part of the tests did not run: name the finished ones, but never count them as a result.
-            digest = TestDigest(revision, effective_scope, 0, 0, 1, 0, elapsed, full_log_blob_id=blob,
-                                passed_nodeids=digest.passed_nodeids, failed_nodeids=digest.failed_nodeids)
         if status not in (0, 1, 5) or (status == 1 and not (digest.failed or digest.errors)):
             digest.errors = max(1, digest.errors)
         digest.filtered_log = filter_pytest_log(

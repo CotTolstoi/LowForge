@@ -1,42 +1,124 @@
 """Find existing tests that a change broke: they fail now and pass on the original project. Costs no model tokens."""
 from __future__ import annotations
 
+import json
 import os
+import stat
 import tempfile
 import time
+import warnings
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-TIME_LIMIT = 60  # seconds for one full run of the project's tests
+from .repo_index import ImportGraph
+
+TIME_LIMIT = 60  # seconds for one test run
 MAX_FILES = 20
+MAX_RELATED = 100
+MAX_SOURCES = 6000  # reading the imports of a larger project takes too long
+MAX_RECORD = 64 * 1024 * 1024
+
+# Writes every result at once, so a run that is stopped at its time limit still names the finished tests.
+PLUGIN = '''import json, os
+_out = open(os.environ["LF_RESULTS"], "a", buffering=1, encoding="utf-8")
+_root = [os.getcwd()]
+def pytest_configure(config):
+    _root[0] = str(config.rootpath)
+def _write(kind, nodeid):
+    name, sep, test = nodeid.partition("::")
+    try:
+        name = os.path.relpath(os.path.join(_root[0], name)).replace(os.sep, "/")
+    except ValueError:
+        pass
+    _out.write(json.dumps([kind, name, sep + test]) + "\\n")
+def pytest_runtest_logreport(report):
+    if report.failed:
+        _write("failed", report.nodeid)
+    elif report.passed and report.when == "call":
+        _write("passed", report.nodeid)
+def pytest_collectreport(report):
+    if report.failed:
+        _write("failed", report.nodeid)
+'''
+
+RUN = '''import os as _lf_os
+_lf_old = dict(_lf_os.environ)
+_lf_dir = _lf_os.path.join(str(lf.test.run_dir), {name!r})
+_lf_os.makedirs(_lf_dir, exist_ok=True)
+with open(_lf_os.path.join(_lf_dir, "lf_result_writer.py"), "w", encoding="utf-8") as _lf_file:
+    _lf_file.write({plugin!r})
+_lf_os.environ["LF_RESULTS"] = _lf_os.path.join(_lf_dir, "results.jsonl")
+_lf_os.environ["PYTHONPATH"] = _lf_os.pathsep.join(filter(None, [_lf_old.get("PYTHONPATH"), _lf_dir]))
+_lf_os.environ["PYTEST_ADDOPTS"] = (_lf_old.get("PYTEST_ADDOPTS", "") + " -p lf_result_writer --continue-on-collection-errors").strip()
+try:
+    lf.test.run(targets={files!r}, maxfail=50, timeout={limit})
+finally:
+    for _lf_key in ("LF_RESULTS", "PYTHONPATH", "PYTEST_ADDOPTS"):
+        _lf_os.environ.pop(_lf_key, None)
+        if _lf_key in _lf_old:
+            _lf_os.environ[_lf_key] = _lf_old[_lf_key]
+'''
 
 
 def enabled() -> bool:
     return os.environ.get("LOWFORGE_REGRESSION_CHECK", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
-def _run(container: Any, revision: str, files: list[str] | None, limit: int) -> dict[str, Any] | None:
-    """Run tests in a sandbox without telling the model or the verification state."""
-    code = f"""_lf_env = __import__("os").environ
-_lf_old = _lf_env.get("PYTEST_ADDOPTS")
-_lf_env["PYTEST_ADDOPTS"] = ((_lf_old or "") + " --continue-on-collection-errors").strip()
-try:
-    lf.test.run(targets={files!r}, maxfail=50, timeout={limit})
-finally:
-    _lf_env.pop("PYTEST_ADDOPTS") if _lf_old is None else _lf_env.update(PYTEST_ADDOPTS=_lf_old)
-"""
-    response = container.request("exec", code=code,
-                                 workspace_rev=revision, timeout_sec=limit + 30)
-    digests = response.get("test_digests") or []
-    # An older sandbox image does not name the failing tests.
-    return digests[-1] if digests and "failed_nodeids" in digests[-1] else None
+@dataclass
+class Results:
+    passed: set[str] = field(default_factory=set)
+    failed: dict[str, str] = field(default_factory=dict)  # test id -> its file
+
+    def add(self, lines: str) -> None:
+        for line in lines.splitlines():
+            try:
+                kind, name, test = json.loads(line)
+            except (TypeError, ValueError):
+                continue  # The last line may be cut off.
+            if isinstance(name, str) and isinstance(test, str):
+                if kind == "passed":
+                    self.passed.add(name + test)
+                elif kind == "failed":
+                    self.failed[name + test] = name
 
 
-def _file_of(nodeid: str, known: Any) -> str:
-    """Project file of a JUnit id such as tests.pkg.test_x.TestCase::test_name."""
-    parts = nodeid.split("::", 1)[0].split(".")
-    names = ("/".join(parts[:size]) + ".py" for size in range(len(parts), 0, -1))
-    return next((name for name in names if name in known), "")
+def _read(path: Path) -> str:
+    """Read a file written by the sandbox without following a link out of it."""
+    try:
+        handle = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return ""
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        return ""
+    with os.fdopen(handle, "rb") as file:
+        return file.read(MAX_RECORD).decode("utf-8", "replace")
+
+
+def _run(container: Any, revision: str, files: list[str] | None, limit: int, results: Results) -> float:
+    """Run tests in a sandbox without telling the model or the verification state. Returns the seconds it took."""
+    began, name = time.monotonic(), "regression-" + uuid4().hex
+    container.request("exec", code=RUN.format(name=name, plugin=PLUGIN, files=files, limit=limit),
+                      workspace_rev=revision, timeout_sec=limit + 30)
+    if not (container.artifacts / name).is_symlink():
+        results.add(_read(container.artifacts / name / "results.jsonl"))
+    return time.monotonic() - began
+
+
+def _related_tests(workspace: Any) -> list[str]:
+    """Existing test files that import the changed code, the most direct ones first."""
+    if sum(name.endswith(".py") for name in workspace.before) > MAX_SOURCES:
+        return []
+    changed = [name for name in workspace.changes() if name.endswith(".py")]
+    if not changed:
+        return []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # e.g. invalid escape sequences in the project's own code
+        tests = ImportGraph(Path(workspace.work)).dependent_tests(changed, nearest_first=True)
+    return [name for name in tests if name in workspace.before
+            and (name.rsplit("/", 1)[-1].startswith("test") or name.endswith("_test.py"))][:MAX_RELATED]
 
 
 def _overlays(workspace: Any, folder: Path) -> dict[str, Path] | None:
@@ -53,20 +135,22 @@ def _overlays(workspace: Any, folder: Path) -> dict[str, Path] | None:
 
 
 def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | None:
-    """Ids of existing tests broken by the change; None when the comparison was not possible."""
+    """Ids of existing tests broken by the change; None when nothing could be compared."""
     limit = TIME_LIMIT
     if window := getattr(session, "run_window", None):
         started, total = window
         limit = min(limit, int((started + total - time.monotonic()) / 6))
     if limit < 10:
         return None
-    now = _run(session.container, revision, None, limit)
-    if now is None:
-        return None
-    failed = {nodeid: _file_of(nodeid, workspace.before) for nodeid in now["failed_nodeids"]}
-    files = sorted(set(filter(None, failed.values())))[:MAX_FILES]
+    now = Results()
+    related = _related_tests(workspace)
+    left = limit - _run(session.container, revision, related, limit, now) if related else limit
+    if left >= 10:
+        _run(session.container, revision, None, int(left), now)
+    files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before))[:MAX_FILES]
     if not files:
-        return [] if now["passed"] and not now["errors"] else None
+        return [] if now.passed else None
+    before = Results()
     with tempfile.TemporaryDirectory(dir=session.container.session, prefix="baseline-") as name:
         folder = Path(name)
         folder.chmod(0o755)
@@ -77,24 +161,24 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
                                            session.container.image, overlays=overlays)
         try:
             baseline.start()
-            before = _run(baseline, revision, files, limit)
+            _run(baseline, revision, files, limit, before)
         finally:
             try:
                 baseline.close()
             finally:
                 baseline.release_sockets()
-    if before is None:
-        return None
-    passed = before["passed_nodeids"]
-    worked = set(passed)
 
-    def used_to_pass(nodeid: str) -> bool:
-        # A test file that can no longer be imported is reported by its module name alone.
-        return nodeid in worked or "::" not in nodeid and any(item.startswith((nodeid + "::", nodeid + ".")) for item in passed)
+    def used_to_pass(test: str) -> bool:
+        # A test file that can no longer be imported is reported by its name alone.
+        return test not in before.failed and (
+            test in before.passed or "::" not in test and any(item.startswith(test + "::") for item in before.passed))
 
-    suspects = [nodeid for nodeid, file in failed.items() if file in files and used_to_pass(nodeid)]
+    suspects = {test: name for test, name in now.failed.items() if name in files and used_to_pass(test)}
     if not suspects:
-        return [] if passed or now["passed_nodeids"] else None  # None: not a single test works in this sandbox
+        return [] if before.passed or now.passed else None
     # Run them once more in the same way as on the original project: a flaky or order-dependent test proves nothing.
-    again = _run(session.container, revision, sorted({failed[nodeid] for nodeid in suspects}), limit)
-    return None if again is None else sorted(set(suspects) & set(again["failed_nodeids"]))
+    again = Results()
+    _run(session.container, revision, list(dict.fromkeys(suspects.values())), limit, again)
+    if not (again.passed or again.failed):
+        return None
+    return sorted(suspects.keys() & again.failed.keys())

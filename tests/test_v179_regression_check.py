@@ -1,14 +1,15 @@
 """Before a run is reported as verified, LowForge compares the project's tests with the original project."""
 from __future__ import annotations
 
+import json
 import os
-import signal
+import re
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from router.repl import regression, test_tools
+from router.repl import regression
 from router.repl.blob_store import BlobStore
 from router.repl.test_tools import TestTools
 from test_v174_run_lifecycle import FINISH, GOOD, PATCH, SUITE, drive, edit, py, submit  # noqa: F401
@@ -26,22 +27,22 @@ def checks(result) -> list:
 
 def test_a_change_that_breaks_an_existing_test_is_not_verified(drive) -> None:  # noqa: F811
     result = drive([BREAK, SELECTED, GOOD, FINISH, FINISH], FILES)
-    assert "tests.test_b::test_b" in result.requests[4] and "Regression check" in result.requests[4]
+    assert "tests/test_b.py::test_b" in result.requests[4] and "Regression check" in result.requests[4]
     assert result.run["status"] == "done" and result.left == []
     assert result.run["verification_status"] == "unverified"
-    assert result.run["verification_evidence"]["broken_tests"] == ["tests.test_b::test_b"]
+    assert result.run["verification_evidence"]["broken_tests"] == ["tests/test_b.py::test_b"]
 
 
 def test_a_repaired_change_is_verified(drive) -> None:  # noqa: F811
     result = drive([BREAK, SELECTED, GOOD, FINISH, submit(edit("helper = 0", "helper = 1")), SELECTED, GOOD, FINISH], FILES)
-    assert checks(result) == [["tests.test_b::test_b"], []]
+    assert checks(result) == [["tests/test_b.py::test_b"], []]
     assert result.run["verification_status"] == "verified" and result.left == []
     assert "broken_tests" not in result.run["verification_evidence"]
 
 
 def test_a_test_file_that_cannot_be_imported_any_more_counts(drive) -> None:  # noqa: F811
     result = drive([submit(edit("return 1\nhelper = 1", "return 2")), SELECTED, GOOD, FINISH, FINISH], FILES)
-    assert checks(result) == [["tests.test_b"]]
+    assert checks(result) == [["tests/test_b.py"]]
     assert result.run["verification_status"] == "unverified"
 
 
@@ -69,70 +70,76 @@ def test_a_failure_of_the_check_itself_does_not_cost_the_run(drive, monkeypatch)
 def test_a_project_with_an_unimportable_test_file_is_compared_too(drive) -> None:  # noqa: F811
     files = {**FILES, "tests/test_env.py": "import a_package_that_is_not_installed\n"}
     result = drive([BREAK, SELECTED, GOOD, FINISH, FINISH], files)
-    assert checks(result) == [["tests.test_b::test_b"]]
+    assert checks(result) == [["tests/test_b.py::test_b"]]
 
 
-def test_the_list_of_failed_tests_is_not_sent_to_the_model(drive) -> None:  # noqa: F811
-    result = drive([BREAK, py("print(lf.test.run(targets=['tests/test_b.py']))"), GOOD, FINISH, FINISH, FINISH], FILES)
-    assert not any("failed_nodeids" in request for request in result.requests)
+def test_a_run_that_is_stopped_names_the_finished_tests(tmp_path) -> None:
+    """The slow test also refuses to stop, so the results must not depend on a clean end of pytest."""
+    work, run_dir = tmp_path / "w", tmp_path / "run"
+    (work / "pkg").mkdir(parents=True)
+    run_dir.mkdir()
+    (work / "pkg" / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")  # so pytest names the tests relative to pkg
+    (work / "pkg" / "test_slow.py").write_text(
+        "import signal, time\ndef test_a():\n    pass\ndef test_b():\n    assert 0\ndef test_c():\n"
+        "    signal.signal(signal.SIGINT, signal.SIG_IGN)\n    time.sleep(90)\n", encoding="utf-8")
+    tools = TestTools(work, run_dir, BlobStore(tmp_path / "blobs.db"))
+    environment = dict(os.environ)
+    container = SimpleNamespace(artifacts=run_dir, request=lambda op, code, **_: exec(code, {"lf": SimpleNamespace(test=tools)}))
+    for limit in (5, 40):  # a busy machine may need much longer to start pytest
+        results = regression.Results()
+        regression._run(container, "r", ["pkg/test_slow.py"], limit, results)
+        if results.failed:
+            break
+    assert results.passed == {"pkg/test_slow.py::test_a"}
+    assert results.failed == {"pkg/test_slow.py::test_b": "pkg/test_slow.py"}
+    assert dict(os.environ) == environment
 
 
-def test_the_file_of_a_test_in_a_folder_with_the_same_name() -> None:
-    known = {"tests/test_x/test_x.py", "tests/test_y.py"}
-    assert regression._file_of("tests.test_x.test_x.TestCase::test_a", known) == "tests/test_x/test_x.py"
-    assert regression._file_of("tests.test_y", known) == "tests/test_y.py"
-    assert regression._file_of("tests.test_new::test_a", known) == ""
-
-
-@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
-def test_a_run_that_is_out_of_time_names_the_finished_tests_but_proves_nothing(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(test_tools, "STOP_GRACE", 30)
-    previous = signal.signal(signal.SIGINT, signal.default_int_handler)  # a test run started with "&" ignores it
-    (tmp_path / "w").mkdir()
-    (tmp_path / "w" / "test_slow.py").write_text(
-        "import time\ndef test_a():\n    pass\ndef test_b():\n    assert 0\ndef test_c():\n    time.sleep(90)\n", encoding="utf-8")
-    tools = TestTools(tmp_path / "w", tmp_path / "run", BlobStore(tmp_path / "blobs.db"))
-    try:
-        for limit in (4, 40):  # a busy machine may need much longer to start pytest
-            result = tools.run(timeout=limit)
-            if result.failed_nodeids:
-                break
-    finally:
-        signal.signal(signal.SIGINT, previous)
-    assert (result.passed, result.failed, result.errors) == (0, 0, 1)
-    assert result.passed_nodeids == ["test_slow::test_a"] and result.failed_nodeids == ["test_slow::test_b"]
-    assert "time limit" in result.filtered_log
+def test_results_written_by_the_sandbox_are_read_with_care(tmp_path) -> None:
+    results = regression.Results()
+    results.add('["passed", "a.py", "::x"]\n[1, 2]\n{}\n["failed", 3, "::y"]\n["failed", "b.py", ""]\n["passed", "c')
+    assert results.passed == {"a.py::x"} and results.failed == {"b.py": "b.py"}
+    assert regression._read(tmp_path / "missing") == "" and regression._read(tmp_path) == ""
+    if os.name == "posix":
+        (tmp_path / "secret").write_text("x", encoding="utf-8")
+        (tmp_path / "link").symlink_to(tmp_path / "secret")
+        os.mkfifo(tmp_path / "pipe")
+        assert regression._read(tmp_path / "link") == "" and regression._read(tmp_path / "pipe") == ""
 
 
 class Sandbox:
-    """Answers with prepared digests: the sandbox of the run first, then the one with the original project."""
+    """Writes prepared results: the sandbox of the run first, then the one with the original project."""
 
     answers: list = []
 
     def __init__(self, workspace="w", skills="s", session=None, image="i", overlays=None):
         self.workspace, self.skills, self.session, self.image = workspace, skills, session, image
+        self.artifacts = session / "artifacts"
 
-    def request(self, op, **options):
+    def request(self, op, code="", **options):
         answer = self.answers.pop(0)
-        return {"test_digests": [answer] if answer is not None else []}
+        if answer is not None:
+            folder = self.artifacts / re.search(r"regression-[0-9a-f]+", code)[0]
+            folder.mkdir(parents=True)
+            (folder / "results.jsonl").write_text("\n".join(answer), encoding="utf-8")
 
     start = close = release_sockets = lambda self: None
 
 
-def digest(passed=(), failed=(), errors=0):
-    return {"passed": len(passed), "errors": errors, "passed_nodeids": list(passed), "failed_nodeids": list(failed)}
+def digest(passed=(), failed=()):
+    return [json.dumps([kind, *re.fullmatch(r"([^:]+)(.*)", test).groups()])
+            for kind, tests in (("passed", passed), ("failed", failed)) for test in tests]
 
 
 @pytest.mark.parametrize("answers, expected", [
-    ([digest(["tests.test_a::x"])], []),
-    ([digest(failed=["tests.test_a::x"]), digest(["tests.test_a::x"]), digest(["tests.test_a::x"])], []),  # flaky
-    ([digest(failed=["tests.test_a::x"]), digest(["tests.test_a::x"]), digest(failed=["tests.test_a::x"])], ["tests.test_a::x"]),
-    ([digest(errors=1)], None),                                      # the suite did not run
+    ([digest(["tests/test_a.py::x"])], []),
+    ([digest(failed=["tests/test_a.py::x"]), digest(["tests/test_a.py::x"]), digest(["tests/test_a.py::x"])], []),  # flaky
+    ([digest(failed=["tests/test_a.py::x"]), digest(["tests/test_a.py::x"]), digest(failed=["tests/test_a.py::x"])], ["tests/test_a.py::x"]),
+    ([digest()], None),  # the suite did not run
     ([None], None),
-    ([digest(failed=["tests.test_a::x"]), digest(failed=["tests.test_a::x"])], None),  # no test works here at all
-    ([digest(["tests.test_a::y"], ["tests.test_a::x"]), digest(["tests.test_a::y"], ["tests.test_a::x"])], []),
-    ([{"passed": 1, "errors": 0, "passed_nodeids": []}], None),      # an older image does not name failing tests
-    ([digest(failed=["tests.test_a::x"]), None], None),
+    ([digest(failed=["tests/test_a.py::x"]), digest(failed=["tests/test_a.py::x"])], None),  # no test works here at all
+    ([digest(["tests/test_a.py::y"], ["tests/test_a.py::x"]), digest(["tests/test_a.py::y"], ["tests/test_a.py::x"])], []),
+    ([digest(failed=["tests/test_a.py::x"]), None], None),
 ])
 def test_only_repeatable_differences_count(tmp_path, monkeypatch, answers, expected) -> None:
     monkeypatch.setattr(Sandbox, "answers", list(answers))
@@ -142,6 +149,43 @@ def test_only_repeatable_differences_count(tmp_path, monkeypatch, answers, expec
     assert regression.broken_tests(session, workspace, "r") == expected
     session.run_window = (time.monotonic(), 30)
     assert regression.broken_tests(session, workspace, "r") is None  # too little time is left
+
+
+def test_related_tests_run_first_and_all_tests_only_if_time_is_left(tmp_path, monkeypatch) -> None:
+    ran, clock = [], [0.0]
+    monkeypatch.setattr(regression, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    class Recorder(Sandbox):
+        def request(self, op, **options):
+            ran.append(re.search(r"targets=(.*?), maxfail", options["code"])[1])
+            clock[0] += 5
+            return super().request(op, **options)
+
+    names = {"app.py": "", "user.py": "import app\n", "tests/test_a_far.py": "import user\n",
+             "tests/test_near.py": "import app\n", "tests/test_other.py": ""}
+    for name, text in names.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    workspace = SimpleNamespace(work=tmp_path, root=tmp_path, before=dict.fromkeys(names, "h"), changes=lambda: ["app.py"])
+    session = SimpleNamespace(run_window=None, container=Recorder(session=tmp_path))
+    monkeypatch.setattr(Sandbox, "answers", [digest(["tests/test_near.py::x"]), digest(["tests/test_other.py::x"])])
+    assert regression.broken_tests(session, workspace, "r") == []
+    assert ran == ["['tests/test_near.py', 'tests/test_a_far.py']", "None"]
+    ran.clear()
+    monkeypatch.setattr(regression, "TIME_LIMIT", 14)  # nine seconds are left after the related tests
+    monkeypatch.setattr(Sandbox, "answers", [digest(["tests/test_near.py::x"])])
+    assert regression.broken_tests(session, workspace, "r") == [] and len(ran) == 1
+
+
+def test_tests_of_a_monorepo_project_are_found(tmp_path) -> None:
+    names = {"libs/core/pkg/__init__.py": "", "libs/core/pkg/sub/__init__.py": "", "libs/core/pkg/sub/mod.py": "",
+             "libs/core/tests/__init__.py": "", "libs/core/tests/test_mod.py": "from pkg.sub.mod import x\n",
+             "libs/other/tests/test_mod2.py": "import json\n"}
+    for name, text in names.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    workspace = SimpleNamespace(work=tmp_path, before=names, changes=lambda: ["libs/core/pkg/sub/mod.py"])
+    assert regression._related_tests(workspace) == ["libs/core/tests/test_mod.py"]
 
 
 def test_changed_files_are_shown_with_their_original_contents(tmp_path) -> None:

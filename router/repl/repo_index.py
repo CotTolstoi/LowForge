@@ -1187,6 +1187,17 @@ class ImportGraph:
             if seq[-1] == "__init__" and len(seq) > 1:
                 self._mod_to_path.setdefault(".".join(seq[:-1]), rel)
 
+    def _register_nested_package(self, rel: str) -> None:
+        """Name libs/core/pkg/mod.py "pkg.mod" too when libs/core is not a package, as in a monorepo."""
+        parts = Path(rel).with_suffix("").parts
+        start = len(parts) - 1
+        while start > 0 and "/".join([*parts[:start], "__init__.py"]) in self._all_files:
+            start -= 1
+        if start == 0 or start == len(parts) - 1 or self.is_test_path(rel):
+            return
+        name = parts[start:-1] if parts[-1] == "__init__" else parts[start:]
+        self._mod_to_path.setdefault(".".join(name), rel)
+
     def _build(self) -> None:
         candidates: list[tuple[str, Path]] = []
         for rel, path in _walk_py_files(
@@ -1203,6 +1214,8 @@ class ImportGraph:
             candidates.append((rel, path))
             self._all_files.add(rel)
             self._register_module_aliases(rel)
+        for rel, _ in candidates:
+            self._register_nested_package(rel)
 
         for rel, path in candidates:
             try:
@@ -1242,8 +1255,8 @@ class ImportGraph:
                             break
                         cur = cur.rsplit(".", 1)[0]
 
-    def dependent_tests(self, modified_paths: list[str]) -> list[str]:
-        """Return sorted test files transitively depending on modified_paths."""
+    def dependent_tests(self, modified_paths: list[str], *, nearest_first: bool = False) -> list[str]:
+        """Return test files transitively depending on modified_paths: sorted, or the most direct importers first."""
         queue: list[str] = []
         visited: set[str] = set()
         for raw in modified_paths:
@@ -1252,15 +1265,15 @@ class ImportGraph:
                 visited.add(norm)
                 queue.append(norm)
 
-        tests: set[str] = set()
+        tests: dict[str, None] = {}
         idx = 0
         while idx < len(queue):
             cur = queue[idx]
             idx += 1
             if self.is_test_path(cur) and cur in self._all_files:
-                tests.add(cur)
+                tests[cur] = None
             for dep in sorted(self._reverse_deps.get(cur, ())):
                 if dep not in visited:
                     visited.add(dep)
                     queue.append(dep)
-        return sorted(tests)
+        return list(tests) if nearest_first else sorted(tests)
