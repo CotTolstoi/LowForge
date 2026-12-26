@@ -1,12 +1,16 @@
 """Before a run is reported as verified, LowForge compares the project's tests with the original project."""
 from __future__ import annotations
 
+import os
+import signal
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from router.repl import regression
+from router.repl import regression, test_tools
+from router.repl.blob_store import BlobStore
+from router.repl.test_tools import TestTools
 from test_v174_run_lifecycle import FINISH, GOOD, PATCH, SUITE, drive, edit, py, submit  # noqa: F401
 
 HELPER = "def value():\n    return 1\nhelper = 1\n"
@@ -60,6 +64,44 @@ def test_a_failure_of_the_check_itself_does_not_cost_the_run(drive, monkeypatch)
     result = drive([BREAK, SELECTED, GOOD, FINISH], FILES)
     assert checks(result) == [None]
     assert result.run["status"] == "done" and result.run["verification_status"] == "verified"
+
+
+def test_a_project_with_an_unimportable_test_file_is_compared_too(drive) -> None:  # noqa: F811
+    files = {**FILES, "tests/test_env.py": "import a_package_that_is_not_installed\n"}
+    result = drive([BREAK, SELECTED, GOOD, FINISH, FINISH], files)
+    assert checks(result) == [["tests.test_b::test_b"]]
+
+
+def test_the_list_of_failed_tests_is_not_sent_to_the_model(drive) -> None:  # noqa: F811
+    result = drive([BREAK, py("print(lf.test.run(targets=['tests/test_b.py']))"), GOOD, FINISH, FINISH, FINISH], FILES)
+    assert not any("failed_nodeids" in request for request in result.requests)
+
+
+def test_the_file_of_a_test_in_a_folder_with_the_same_name() -> None:
+    known = {"tests/test_x/test_x.py", "tests/test_y.py"}
+    assert regression._file_of("tests.test_x.test_x.TestCase::test_a", known) == "tests/test_x/test_x.py"
+    assert regression._file_of("tests.test_y", known) == "tests/test_y.py"
+    assert regression._file_of("tests.test_new::test_a", known) == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_a_run_that_is_out_of_time_names_the_finished_tests_but_proves_nothing(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(test_tools, "STOP_GRACE", 30)
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)  # a test run started with "&" ignores it
+    (tmp_path / "w").mkdir()
+    (tmp_path / "w" / "test_slow.py").write_text(
+        "import time\ndef test_a():\n    pass\ndef test_b():\n    assert 0\ndef test_c():\n    time.sleep(90)\n", encoding="utf-8")
+    tools = TestTools(tmp_path / "w", tmp_path / "run", BlobStore(tmp_path / "blobs.db"))
+    try:
+        for limit in (4, 40):  # a busy machine may need much longer to start pytest
+            result = tools.run(timeout=limit)
+            if result.failed_nodeids:
+                break
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert (result.passed, result.failed, result.errors) == (0, 0, 1)
+    assert result.passed_nodeids == ["test_slow::test_a"] and result.failed_nodeids == ["test_slow::test_b"]
+    assert "time limit" in result.filtered_log
 
 
 class Sandbox:

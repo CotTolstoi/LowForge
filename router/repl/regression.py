@@ -7,8 +7,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .verification_state import _test_file_from_nodeid
-
 TIME_LIMIT = 60  # seconds for one full run of the project's tests
 MAX_FILES = 20
 
@@ -19,7 +17,15 @@ def enabled() -> bool:
 
 def _run(container: Any, revision: str, files: list[str] | None, limit: int) -> dict[str, Any] | None:
     """Run tests in a sandbox without telling the model or the verification state."""
-    response = container.request("exec", code=f"lf.test.run(targets={files!r}, maxfail=50, timeout={limit})\nNone",
+    code = f"""_lf_env = __import__("os").environ
+_lf_old = _lf_env.get("PYTEST_ADDOPTS")
+_lf_env["PYTEST_ADDOPTS"] = ((_lf_old or "") + " --continue-on-collection-errors").strip()
+try:
+    lf.test.run(targets={files!r}, maxfail=50, timeout={limit})
+finally:
+    _lf_env.pop("PYTEST_ADDOPTS") if _lf_old is None else _lf_env.update(PYTEST_ADDOPTS=_lf_old)
+"""
+    response = container.request("exec", code=code,
                                  workspace_rev=revision, timeout_sec=limit + 30)
     digests = response.get("test_digests") or []
     # An older sandbox image does not name the failing tests.
@@ -27,8 +33,10 @@ def _run(container: Any, revision: str, files: list[str] | None, limit: int) -> 
 
 
 def _file_of(nodeid: str, known: Any) -> str:
-    name = _test_file_from_nodeid(nodeid)
-    return name if name in known else ""
+    """Project file of a JUnit id such as tests.pkg.test_x.TestCase::test_name."""
+    parts = nodeid.split("::", 1)[0].split(".")
+    names = ("/".join(parts[:size]) + ".py" for size in range(len(parts), 0, -1))
+    return next((name for name in names if name in known), "")
 
 
 def _overlays(workspace: Any, folder: Path) -> dict[str, Path] | None:

@@ -1038,7 +1038,7 @@ class Engine:
                 """Tell the model, at most twice, about existing tests that its change broke."""
                 from .repl import regression
 
-                if (not regression.enabled() or not workspace.changes() or not repl_session.verification.collected
+                if (not regression.enabled() or not workspace.changes()
                         or getattr(repl_session.profile, 'mode', '') == 'lite'):
                     return None
                 if revision not in broken_by_revision:

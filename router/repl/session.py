@@ -963,8 +963,8 @@ class Session:
             for row in digests:
                 item = dict(row)
                 nodeids = item.pop("passed_nodeids", None)
-                item.pop("targets", None)
-                item.pop("k_expr", None)
+                for internal in ("failed_nodeids", "targets", "k_expr"):
+                    item.pop(internal, None)
                 if isinstance(nodeids, list):
                     item["passed_nodeids_count"] = len(nodeids)
                 elif "passed_nodeids_count" not in item:
