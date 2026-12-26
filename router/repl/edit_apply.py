@@ -464,6 +464,26 @@ def apply_batch(
 
         for act in file_actions:
             kind = act.get("type")
+            if (old_text and working is old_text and not is_spec_smoke and registry is not None and registry.lookup(path) is None
+                    and (kind == "write" or (kind == "write_chunk" and act.get("offset_bytes") == 0))):
+                file_failed = _fail_outcome(
+                    path=path,
+                    code="E_EXISTS",
+                    retryable=True,
+                    suggestion=(
+                        f"{path} already exists and you have not read it; this write would replace all of it. It is unchanged. "
+                        "Choose a new name, use edit to add to it, or send the write again if replacing it is intended."
+                    ),
+                    current_text=old_text,
+                    center_line=1,
+                    failure_counts=counts,
+                    was_edit_op=False,
+                    registry=registry,
+                    workspace_rev=workspace_rev,
+                    turn=turn,
+                    epoch=epoch,
+                )
+                break
             if kind == "write":
                 content = act.get("content")
                 if not isinstance(content, str):

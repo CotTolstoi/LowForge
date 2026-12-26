@@ -99,7 +99,7 @@ def test_edited_existing_tests_are_named(tmp_path) -> None:
 def test_targeted_pass_after_a_failed_full_run(drive, app, status, cause) -> None:  # noqa: F811
     files = {"app.py": "def value():\n    return 1\nhelper = 1\n", **{f"m{i}.py": "x = 1\n" for i in range(80)},
              "tests/test_b.py": "from app import helper\ndef test_b():\n    assert helper == 1\n"}
-    result = drive([submit(write("app.py", app)), SUITE, py("print(lf.test.run(targets=['tests/test_a.py']))"), GOOD, FINISH, FINISH],
+    result = drive([submit(edit("def value():\n    return 1\nhelper = 1\n", app)), SUITE, py("print(lf.test.run(targets=['tests/test_a.py']))"), GOOD, FINISH, FINISH],
                    files)
     assert result.run["status"] == "done", result.run.get("error")
     assert result.run["verification_evidence"]["full_run_failed"]["cause"] == cause

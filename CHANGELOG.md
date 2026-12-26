@@ -8,6 +8,7 @@ All notable changes to LowForge are documented in this file.
 - **`lowforge doctor`** lists the working copies kept from runs that ended without publishing, so you can review and delete them.
 
 ### Fixed
+- **Existing files:** the agent could replace a file it had never read, for example when it picked a name that was already taken. The first such write is now refused and shows the file.
 - **Own checks:** `try: call() / except SpecificError / else: raise` now counts as a check. The agent was asked to repeat it before finishing.
 
 ## [1.7.5] - 2026-12-26

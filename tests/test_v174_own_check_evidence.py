@@ -130,7 +130,7 @@ class LocalSession(session_mod.Session):
 
 
 PATCH = ("submit_actions", {"summary": "patch", "verify": False, "finish": False, "actions": [
-    {"type": "write", "path": "app.py", "content": "def value():\n    return 2\n"}]})
+    {"type": "edit", "path": "app.py", "old": "return 1", "new": "return 2"}]})
 TESTS = ("py_repl", {"code": "print(lf.test.run(targets=['tests/test_app.py']))"})
 FAILED = ("py_repl", {"code": CHECK.format(1)})
 PASSED = ("py_repl", {"code": CHECK.format(2)})
