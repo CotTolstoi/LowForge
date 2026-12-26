@@ -58,6 +58,8 @@ def test_a_new_url_is_found_under_the_served_folder(tmp_path: Path) -> None:
 def test_a_new_broken_link_and_a_deleted_file_are_still_reported(tmp_path: Path) -> None:
     ok, report = static(tmp_path / "a", {"index.html": "<p></p>"}, {"index.html": '<link rel="stylesheet" href="gone.css">'})
     assert not ok and "gone.css" in report
+    ok, report = static(tmp_path / "c", {"index.html": '<script src="/app.js"></script>', "app.js": ""}, {"app.js": None})
+    assert not ok and "/app.js" in report
     files = {"index.html": '<link rel="stylesheet" href="a.css">', "a.css": "p{}"}
     ok, report = static(tmp_path / "b", files, {"a.css": None})
     assert not ok and "a.css" in report

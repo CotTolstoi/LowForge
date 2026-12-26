@@ -555,9 +555,10 @@ class Verification:
                     relative=posixpath.normpath((Path(name).parent/ unquote(url.path)).as_posix()) if not value.startswith('/') else unquote(url.path).lstrip('/')
                     try:exists=safe(root,relative).is_file()
                     except ValueError:exists=False
-                    # A server or template maps its URLs in its own way: what did not resolve before the run is not the agent's error.
-                    if not exists and value in original.paths and relative not in self.workspace.before:continue
-                    if not exists and value.startswith('/') and any(n.endswith('/'+relative) for n in _workspace_snapshot(self.workspace)):continue
+                    # The server decides which folder "/static/a.js" means. Accept a file it could mean, and a URL that never matched one.
+                    if not exists and value.startswith('/') and (
+                            value in original.paths and relative not in self.workspace.before
+                            or any(n.endswith('/'+relative) for n in _workspace_snapshot(self.workspace))):continue
                     if not exists:problems.append(name+': відсутній ресурс '+value)
         if final:
             available=set(full_names if full_names is not None else names)
