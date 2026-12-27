@@ -25,6 +25,7 @@ from .redaction import redact
 from .context import compact_json, initial_observations, step_context, compact_evidence, fit_context, fits_hard_context_budget, observation_excerpt, merge_observation_ranges
 
 MAX_FINAL_VERIFICATION_REPAIRS = 2
+CUT_NOTES_CHARS = 32000
 
 
 def allow_final_verification_repair(run, limit=MAX_FINAL_VERIFICATION_REPAIRS, counter='verification_repair_attempts'):
@@ -1499,6 +1500,7 @@ class Engine:
                 save()
             step_limit=1 if project.get('fast_path') else project['max_steps']
             deferred_steps=0
+            cut_notes=''  # reasoning of replies that ran out of output tokens
             late_feedback=False  # the tool result was committed before this turn's finish was judged
             first_step=max(1, int(run.get('next_step', 1)))
             for iteration in range(first_step, step_limit + project['max_calls'] + 1):
@@ -1528,6 +1530,7 @@ class Engine:
                     answer, model_id = router.complete('code', executor_prompt, context,
                         attempt=response_failures+1,one_shot=project.get('fast_path',False),**repl_options)
                     response_failures=0
+                    cut_notes=''
                 except ProviderError as error:
                     # Retry malformed/truncated output in the bounded outer loop. No hidden retry loops.
                     response_failures+=1
@@ -1540,7 +1543,10 @@ class Engine:
                                 '. Your response hit the output token limit before completing a tool call. '
                                 'Keep reasoning brief and emit a smaller batch (2-4 file edits) or one targeted tool call.'
                             )
-                            repl_session.history.retry(feedback)
+                            cut_notes = (cut_notes + '\n' + error.partial_reasoning).strip()[-CUT_NOTES_CHARS:]
+                            repl_session.history.retry(feedback + ('' if not cut_notes else
+                                ' Your unfinished notes are below. Do not repeat this analysis: decide now, call a tool with the '
+                                'first part of the change, and continue in later turns.\n[YOUR NOTES]\n' + cut_notes))
                         elif repl_session and error.kind in ('json_format','response_format','provider'):
                             from .repl.tool_registry import retry_guidance
                             feedback += '. ' + retry_guidance(router.last_repl_native)

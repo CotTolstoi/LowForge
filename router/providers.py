@@ -27,8 +27,9 @@ class Cancelled(Exception):
 
 class ProviderError(Exception):
     def __init__(self, message, retryable=True, cooldown=0, kind='provider', status_code=None,
-                 error_type=None, elapsed_seconds=None):
+                 error_type=None, elapsed_seconds=None, partial_reasoning=''):
         super().__init__(message)
+        self.partial_reasoning = partial_reasoning  # what the model had worked out before its reply was cut off
         self.retryable, self.cooldown = retryable, cooldown
         self.kind = kind
         self.status_code=status_code
@@ -1202,10 +1203,13 @@ class Router:
                             raise
                     try:
                         if choice.get('finish_reason') in ('length', 'max_tokens'):
+                            cut = choice.get('message') or {}
+                            thought = cut.get('reasoning_content') or cut.get('reasoning')
                             raise ProviderError(
                                 'Відповідь обрізано: збільште max_output або зменште розмір однієї зміни',
                                 retryable=tool_history is not None,
                                 kind='output_limit',
+                                partial_reasoning=thought if isinstance(thought, str) else '',
                             )
                         text = choice['message'].get('content')
                         from .protocol import decode_answer,decode_fast_path,native_answer
@@ -1297,4 +1301,5 @@ class Router:
         raise ProviderError('\n'.join(errors) or 'Немає доступної моделі для ролі ' + role, retryable,
             getattr(last_error,'retry_after',0),getattr(last_error,'kind','provider'),
             status_code=getattr(last_error,'status_code',None),error_type=getattr(last_error,'error_type',None),
-            elapsed_seconds=getattr(last_error,'elapsed_seconds',None))
+            elapsed_seconds=getattr(last_error,'elapsed_seconds',None),
+            partial_reasoning=getattr(last_error,'partial_reasoning',''))

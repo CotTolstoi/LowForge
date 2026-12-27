@@ -254,9 +254,8 @@ class ToolHistory:
     def request(self, system: str, user: str) -> list[dict[str, Any]]:
         from copy import deepcopy
 
-        if not self._messages:
-            return [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        messages = deepcopy(self._messages)
+        messages = (deepcopy(self._messages) if self._messages else
+                    [{"role": "system", "content": system}, {"role": "user", "content": user}])
         if self._retry:
             messages.append({"role":"user", "content":self._retry})
         return messages
