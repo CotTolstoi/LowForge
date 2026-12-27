@@ -60,8 +60,12 @@ MAX_COPY_BYTES = 200 * 1024 * 1024
 MAX_RUN_SECONDS = 105
 
 
-def _django_target_to_label(workspace: Path, raw: str) -> str:
-    """Convert a Django test file/node target or dotted module label into a runtests.py label."""
+def _pytest_installed() -> bool:
+    return importlib.util.find_spec("pytest") is not None
+
+
+def _django_target_to_label(workspace: Path, raw: str, *, django: bool = True) -> str:
+    """Convert a test file/node target or dotted module label into a runtests.py label, or a unittest one."""
     target = str(raw or "").strip()
     if not target or target.startswith("-") or "\x00" in target:
         raise ValueError("Invalid Django test target")
@@ -74,7 +78,7 @@ def _django_target_to_label(workspace: Path, raw: str) -> str:
             raise ValueError("Django test target escapes workspace")
         rel = resolved.relative_to(workspace).as_posix()
         parts = list(Path(rel).with_suffix("").parts)
-        if parts and parts[0] == "tests":
+        if django and parts and parts[0] == "tests":  # runtests.py starts in that folder
             parts = parts[1:]
         if not parts:
             raise ValueError("Invalid Django test target path")
@@ -326,10 +330,11 @@ def _extract_negated_k_tokens(k: str) -> list[str] | None:
     return tokens
 
 
-def _resolve_unittest_target_file(workspace: Path, raw: str) -> tuple[Path | None, str, str | None, str | None]:
+def _resolve_unittest_target_file(workspace: Path, raw: str, *,
+                                  django: bool = True) -> tuple[Path | None, str, str | None, str | None]:
     """Return (file_path_or_None, module_label, class_filter, method_filter) for a Django target."""
     target = str(raw or "").strip()
-    label = _django_target_to_label(workspace, target)
+    label = _django_target_to_label(workspace, target, django=django)
     if target.endswith(".py") or "::" in target or "/" in target or "\\" in target:
         filename, _, node_tail = target.replace("\\", "/").partition("::")
         resolved = (workspace / filename).resolve()
@@ -361,6 +366,8 @@ def _resolve_unittest_k(
     targets: list[str],
     labels: list[str],
     k: str,
+    *,
+    django: bool = True,
 ) -> tuple[list[str], str | None]:
     """Translate k filter for unittest/runtests.py or return a structured diagnostic."""
     expr = k.strip()
@@ -377,7 +384,7 @@ def _resolve_unittest_k(
     if neg_tokens is not None:
         neg_low = [tok.lower() for tok in neg_tokens]
         for raw in targets:
-            fpath, mod_label, cls_filter, meth_filter = _resolve_unittest_target_file(workspace, raw)
+            fpath, mod_label, cls_filter, meth_filter = _resolve_unittest_target_file(workspace, raw, django=django)
             if fpath is None:
                 resolved_labels = []
                 break
@@ -424,7 +431,7 @@ def _resolve_unittest_k(
 
     if not available_samples:
         for raw in targets:
-            fpath, mod_label, cls_filter, _ = _resolve_unittest_target_file(workspace, raw)
+            fpath, mod_label, cls_filter, _ = _resolve_unittest_target_file(workspace, raw, django=django)
             if fpath is None:
                 continue
             try:
@@ -534,12 +541,15 @@ class TestTools:
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
                "PYTHONPYCACHEPREFIX": str(self.run_dir / "pycache"),
                "TMPDIR": str(temp), "TEMP": str(temp), "TMP": str(temp)}
+        src = Path(folder) / "src"
+        # src/logging.py and the like would replace the standard library and stop Python itself.
+        layout = [str(src)] if src.is_dir() and not {p.stem for p in src.iterdir()} & sys.stdlib_module_names else []
         if not pytest:
             # A script such as tests/runtests.py puts only its own folder on sys.path, unlike "python -m pytest".
-            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(folder), env.get("PYTHONPATH", "")]))
-        elif (src := Path(folder) / "src").is_dir() and not {p.stem for p in src.iterdir()} & sys.stdlib_module_names:
-            # src/logging.py and the like would replace the standard library and stop Python itself.
-            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(src), env.get("PYTHONPATH", "")]))
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [
+                str(folder), *(layout if args[:2] == ["-m", "unittest"] else []), env.get("PYTHONPATH", "")]))
+        elif layout:
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [*layout, env.get("PYTHONPATH", "")]))
         # A project that sets "--cov" by default would write .coverage and reports into the read-only workspace and stop there.
         no_cov = ["--no-cov"] if pytest and importlib.util.find_spec("pytest_cov") else []
         command = [sys.executable, *(["-m", "pytest", *no_cov] if pytest else []), *args]
@@ -634,7 +644,7 @@ class TestTools:
                         break
             if py_files > LARGE_REPO_PY_THRESHOLD and test_py_files > LARGE_TEST_FILE_THRESHOLD:
                 break
-        pytest_ok = importlib.util.find_spec("pytest") is not None
+        pytest_ok = _pytest_installed()
         runner = "django_runtests" if django_runtests else ("pytest" if pytest_ok else "unittest")
         return {
             "runner": runner,
@@ -648,6 +658,10 @@ class TestTools:
     def collect(self, targets: list[str] | None = None, *, force_full: bool = False) -> int:
         self.last_collection_warning = ""
         self.last_collection_deferred = False
+        if not _pytest_installed() and not (self.workspace / "tests" / "runtests.py").is_file():
+            self.detected_runner = "unittest"
+            self.last_collection_warning = "pytest is not installed here, so lf.test.run uses unittest"
+            return 0
         if targets:
             paths = []
             for target in targets:
@@ -700,6 +714,13 @@ class TestTools:
         logging.getLogger(__name__).warning(self.last_collection_warning)
         return 0
 
+    def _unittest_folder(self) -> list[str]:
+        """Where "unittest discover" has to look: it does not enter a tests folder that is not a package."""
+        for name in ("tests", "test"):
+            if (self.workspace / name).is_dir():
+                return ["-s", name, "-t", "." if (self.workspace / name / "__init__.py").is_file() else name]
+        return []
+
     def _run(self, targets: list[str] | None, k: str | None, *args: Any, **kwargs: Any) -> TestDigest:
         digest = self._run_tests(targets, k, *args, **kwargs)
         digest.targets, digest.k_expr = [str(t) for t in targets or []], k or ""
@@ -713,8 +734,9 @@ class TestTools:
         if scope not in ("all", "affected", "selected"):
             raise ValueError(f"Unsupported pytest scope: {scope!r}")
 
-        if (self.workspace / "tests" / "runtests.py").is_file() and scope != "affected":
-            if not targets:
+        django = (self.workspace / "tests" / "runtests.py").is_file()
+        if (django or not _pytest_installed()) and scope != "affected":
+            if not targets and django:
                 msg = (
                     "Django repo detected (tests/runtests.py): pass targeted test file(s) or "
                     "label(s) via lf.test.run(targets=['tests/.../test_x.py'])."
@@ -732,10 +754,10 @@ class TestTools:
                     0.0,
                     filtered_log=msg,
                 )
-            labels = [_django_target_to_label(self.workspace, t) for t in targets]
+            labels = [_django_target_to_label(self.workspace, t, django=django) for t in targets or []]
             run_args = labels
             if k:
-                run_args, k_error = _resolve_unittest_k(self.workspace, targets, labels, k)
+                run_args, k_error = _resolve_unittest_k(self.workspace, targets or [], labels, k, django=django)
                 if k_error:
                     return TestDigest(
                         revision,
@@ -747,19 +769,27 @@ class TestTools:
                         0.0,
                         filtered_log=k_error,
                     )
+            if django:
+                command = ["tests/runtests.py", "--parallel=1", "--verbosity=2", *run_args]
+            elif targets:
+                command = ["-m", "unittest", "-v", *run_args]
+            else:
+                command = ["-m", "unittest", "discover", "-v", *run_args, *self._unittest_folder()]
             status, log, elapsed = self._command(
-                ["tests/runtests.py", "--parallel=1", "--verbosity=2", *run_args],
+                command,
                 timeout,
                 pytest=False,
                 cancelled=cancelled,
             )
-            blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status, "runner": "django_runtests"})
-            digest = _parse_unittest_output(log, status, revision, "selected", elapsed, blob, self.workspace)
+            blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status, "runner": "django_runtests" if django else "unittest"})
+            digest = _parse_unittest_output(log, status, revision, "selected" if targets or k else "all", elapsed, blob, self.workspace)
             digest.filtered_log = filter_pytest_log(
                 log,
                 obs_archive_dir=self.obs_archive_dir,
                 turn_id=turn,
             )
+            if not django:
+                digest.filtered_log = f"[pytest is not installed here, so the tests ran with unittest]\n{digest.filtered_log}"
             if status == 124:
                 digest.filtered_log = f"[test run stopped after its {timeout}s time limit]\n{digest.filtered_log}"
             return digest
