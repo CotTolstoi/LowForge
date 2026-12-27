@@ -99,6 +99,8 @@ class ChatStream:
                     self.slots[wire]=index
                 target=self.tools.setdefault(index,{'id':'','type':'function','function':{'name':'','arguments':''}})
                 if call.get('id'):target['id']=call['id']
+                if isinstance(call.get('extra_content'),dict):  # Gemini 3 rejects the next request without the signature in it
+                    target['extra_content']={**target.get('extra_content',{}),**call['extra_content']}
                 for field in ('name','arguments'):
                     value=(call.get('function') or {}).get(field,'')
                     if value and not (field=='name' and target['function']['name']==value):

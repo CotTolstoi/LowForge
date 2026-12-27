@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from router.repl import regression
+from router.repl.blob_store import BlobStore
 from router.repl.session import _test_run_seconds
+from router.repl.test_tools import TestTools
 
 from tests.test_v174_own_check_evidence import OK, _session
 from tests.test_v179_regression_check import Sandbox, digest
@@ -82,3 +84,12 @@ def test_only_the_nearest_test_files_are_loaded_first(tmp_path, monkeypatch) -> 
         (tmp_path / name).write_text(text, encoding="utf-8")
     workspace = SimpleNamespace(work=tmp_path, before=names, changes=lambda: ["app.py"])
     assert regression._related_tests(workspace) == [f"tests/test_{i:02}.py" for i in range(1, 31)]
+
+
+@pytest.mark.parametrize("asked, used", [(45, 45), (105, 105), (120, 105), (300, 105)])
+def test_a_test_run_ends_before_the_sandbox_call_that_started_it(tmp_path, monkeypatch, asked, used) -> None:
+    limits = []
+    monkeypatch.setattr(TestTools, "_command", lambda self, args, timeout, **_: limits.append(timeout) or (124, "log", 1.0))
+    digest = TestTools(tmp_path, tmp_path, BlobStore(tmp_path / "blobs.db")).run(timeout=asked)
+    assert limits == [used] and f"stopped after its {used}s time limit" in digest.filtered_log
+    assert _test_run_seconds(f"lf.test.run(timeout={asked})") >= used + 15

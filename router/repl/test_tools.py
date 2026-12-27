@@ -57,6 +57,7 @@ sys.exit(failed)
 READ_ONLY = re.compile(r"Read-only file system|\[Errno 30\]")
 MAX_COPY_FILES = 20_000
 MAX_COPY_BYTES = 200 * 1024 * 1024
+MAX_RUN_SECONDS = 105
 
 
 def _django_target_to_label(workspace: Path, raw: str) -> str:
@@ -843,7 +844,8 @@ class TestTools:
     def run(self, targets: list[str] | None = None, k: str | None = None,
             maxfail: int = 5, timeout: int = 45,
             *, scope: str = "all", modified: list[str] | None = None) -> TestDigest:
-        result = self._run(targets, k, maxfail, timeout, self.revision, self.turn_id,
+        # A py_repl call ends after 120 s at the latest; a test run that reaches that point loses its log.
+        result = self._run(targets, k, maxfail, min(timeout, MAX_RUN_SECONDS), self.revision, self.turn_id,
                            scope=scope, modified=modified)
         self.completed.append(result)
         return result

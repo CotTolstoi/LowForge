@@ -414,7 +414,7 @@ api_protocol = "chat_completions"
 stream = false
 reasoning_effort = "low"
 max_input_tokens = 128000
-max_output_tokens = 8192
+max_output_tokens = 32768      # reasoning counts here too
 
 [providers.gemini.compat]
 supports_stream_options = true

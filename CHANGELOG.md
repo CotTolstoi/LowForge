@@ -4,7 +4,7 @@ All notable changes to LowForge are documented in this file.
 
 ## [1.7.11] - 2026-12-27
 
-Release `v1.7.11` stops cutting off long DeepSeek replies and makes the check for broken existing tests faster. A sandbox image built for `1.7.10` keeps working.
+Release `v1.7.11` stops cutting off long DeepSeek replies and makes the check for broken existing tests faster. A sandbox image built for `1.7.10` keeps working, but long test runs need a new one.
 
 ### Changed
 - **Longer DeepSeek replies:** the default `max_output_tokens` for the DeepSeek API is now `32768`. If your `router.toml` or model profile sets a lower value, LowForge keeps it, but `doctor` and the log of a cut-off reply suggest raising it.
@@ -12,7 +12,8 @@ Release `v1.7.11` stops cutting off long DeepSeek replies and makes the check fo
 
 ### Fixed
 - **Stopped background jobs:** polling a job that had reached its time limit looked like a slow poll, so the agent could ask again and again. The answer now says that the job is over and what to do instead.
-- **Long test runs:** `lf.test.run(timeout=...)` with more than 45 seconds could be stopped before its own limit, and its log was lost.
+- **Long test runs:** `lf.test.run(timeout=...)` with more than 45 seconds could be stopped before its own limit, and its log was lost. A value above 105 seconds now counts as 105, because a sandbox call ends after 120; a value above 120 was an error before.
+- **Gemini 3 with `stream = true`:** LowForge lost the signature that Gemini adds to a tool call, and Gemini rejects the next request without it. This was tested with a local server that checks signatures, not with the real API. The `lowforge init` template does not use streaming, so it was not affected; its reply limit for Gemini is now `32768` instead of `8192`.
 
 ### Tested
 - The 32K limit on 11 DeepSWE v1.1 tasks that had been used before, one run each: no cut-off replies (7 with the 16K limit), 10 tasks solved for `$0.68` (8 for `$0.64` before). One extra run per task does not prove an improvement, and the build with the higher limit also had other fixes.
