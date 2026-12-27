@@ -6,6 +6,7 @@ import importlib.util
 import logging
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,6 +33,10 @@ _PROBE_EXCLUDED_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "__pycache__",
     "node_modules", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".eggs",
 }
+
+READ_ONLY = re.compile(r"Read-only file system|\[Errno 30\]")
+MAX_COPY_FILES = 20_000
+MAX_COPY_BYTES = 200 * 1024 * 1024
 
 
 def _django_target_to_label(workspace: Path, raw: str) -> str:
@@ -457,6 +462,51 @@ class TestTools:
 
     def _execute(self, args: list[str], timeout: int, *, pytest: bool,
                  cancelled: Event | None) -> tuple[int, str, float]:
+        """Run tests in the read-only workspace, or in a temporary writable copy when they write into the project."""
+        known = self.run_dir / "tests-write-into-project"
+        status, output, seconds = 1, "", 0.0
+        if not (pytest and known.exists()):
+            status, output, seconds = self._start(args, timeout, self.workspace, pytest=pytest, cancelled=cancelled)
+            if not pytest or status in (0, 124, 130) or timeout - seconds < 5 or not READ_ONLY.search(output):
+                return status, output, seconds
+        copy = self.run_dir / f"project-{uuid4().hex}"
+        try:
+            began = time.monotonic()
+            if self._copy_workspace(copy):
+                left = max(1, int(timeout - seconds - (time.monotonic() - began)))
+                again, text, _ = self._start(args, left, copy, pytest=True, cancelled=cancelled)
+                seconds += time.monotonic() - began
+                if again != 124 or not output:
+                    known.touch()
+                    note = "[These tests write into the project folder, so they ran in a temporary copy of it.]\n"
+                    status, output = again, note + text.replace(str(copy), str(self.workspace))
+            elif not output:
+                status, output, seconds = self._start(args, timeout, self.workspace, pytest=True, cancelled=cancelled)
+        finally:
+            shutil.rmtree(copy, ignore_errors=True)
+        return status, output, seconds
+
+    def _copy_workspace(self, target: Path) -> bool:
+        """Copy the project without version control and environments; False when it is too large or cannot be copied."""
+        files = size = 0
+        for folder, folders, names in os.walk(self.workspace):
+            folders[:] = [name for name in folders if name not in _PROBE_EXCLUDED_DIRS]
+            files += len(names)
+            for name in names:
+                try:
+                    size += os.lstat(os.path.join(folder, name)).st_size
+                except OSError:
+                    return False
+            if files > MAX_COPY_FILES or size > MAX_COPY_BYTES:
+                return False
+        try:
+            shutil.copytree(self.workspace, target, symlinks=True, ignore=shutil.ignore_patterns(*_PROBE_EXCLUDED_DIRS))
+        except OSError:
+            return False
+        return True
+
+    def _start(self, args: list[str], timeout: int, folder: Path, *, pytest: bool,
+               cancelled: Event | None) -> tuple[int, str, float]:
         started = time.monotonic()
         temp = self.run_dir / "tmp"
         temp.mkdir(parents=True, exist_ok=True)
@@ -465,15 +515,15 @@ class TestTools:
                "TMPDIR": str(temp), "TEMP": str(temp), "TMP": str(temp)}
         if not pytest:
             # A script such as tests/runtests.py puts only its own folder on sys.path, unlike "python -m pytest".
-            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.workspace), env.get("PYTHONPATH", "")]))
-        elif (src := Path(self.workspace) / "src").is_dir() and not {p.stem for p in src.iterdir()} & sys.stdlib_module_names:
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(folder), env.get("PYTHONPATH", "")]))
+        elif (src := Path(folder) / "src").is_dir() and not {p.stem for p in src.iterdir()} & sys.stdlib_module_names:
             # src/logging.py and the like would replace the standard library and stop Python itself.
-            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(self.workspace) / "src"), env.get("PYTHONPATH", "")]))
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(src), env.get("PYTHONPATH", "")]))
         # A project that sets "--cov" by default would write .coverage and reports into the read-only workspace and stop there.
         no_cov = ["--no-cov"] if pytest and importlib.util.find_spec("pytest_cov") else []
         command = [sys.executable, *(["-m", "pytest", *no_cov] if pytest else []), *args]
         process = subprocess.Popen(command,
-                                   cwd=self.workspace, env=env, start_new_session=os.name == "posix",
+                                   cwd=folder, env=env, start_new_session=os.name == "posix",
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             while True:

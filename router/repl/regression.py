@@ -81,6 +81,7 @@ class Results:
             if isinstance(name, str) and isinstance(test, str):
                 if kind == "passed":
                     self.passed.add(name + test)
+                    self.failed.pop(name + test, None)  # The tests were repeated in a writable copy of the project.
                 elif kind == "failed":
                     self.failed[name + test] = name
 
