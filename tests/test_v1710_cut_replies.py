@@ -71,13 +71,16 @@ def run(tmp_path, monkeypatch, replies: list[dict]) -> tuple[dict, list[str]]:
     return json.loads(out.read_text(encoding="utf-8")), seen
 
 
-FIX = call("submit_actions", summary="Fix add", verify=True, finish=True,
+FIX = call("submit_actions", summary="Fix add", verify=True, finish=False,
            actions=[{"type": "edit", "path": "calc.py", "old": "return a - b", "new": "return a + b"}])
+# LowForge does not accept a finish before the tests ran on the final code.
+DONE = [FIX, call("py_repl", code="print(lf.test.run())"),
+        call("submit_actions", summary="Done", verify=True, finish=True, actions=[])]
 READ = call("read_files", paths=["calc.py"])
 
 
 def test_the_next_request_carries_the_unfinished_notes(tmp_path, monkeypatch):
-    report, seen = run(tmp_path, monkeypatch, [cut("PLAN-A change the sign"), FIX])
+    report, seen = run(tmp_path, monkeypatch, [cut("PLAN-A change the sign"), *DONE])
     assert MARK not in seen[0]
     assert MARK in seen[1] and "PLAN-A change the sign" in seen[1]
     assert report["status"] == "complete"

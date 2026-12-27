@@ -6,15 +6,15 @@ import pytest
 from router.repl.blob_store import BlobStore
 from router.repl.test_tools import TestTools
 
-from tests.test_v1710_cut_replies import FIX, READ, call, cut, run
+from tests.test_v1710_cut_replies import DONE, READ, call, cut, run
 
 BROKEN = call("submit_actions")
 BROKEN["message"]["tool_calls"][0]["function"]["arguments"] = '{"summary": "Fix add", "actions": [{"type": "edit" "path"'
 
 
 def test_a_typo_after_two_cut_replies_does_not_end_the_run(tmp_path, monkeypatch):
-    report, seen = run(tmp_path, monkeypatch, [READ, cut("A"), cut("B"), BROKEN, FIX])
-    assert report["status"] == "complete" and len(seen) == 5
+    report, seen = run(tmp_path, monkeypatch, [READ, cut("A"), cut("B"), BROKEN, *DONE])
+    assert report["status"] == "complete" and len(seen) == 7
 
 
 @pytest.mark.parametrize("replies, requests", [

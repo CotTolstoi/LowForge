@@ -126,6 +126,7 @@ def test_engine_live_exports_otel_genai_jsonl(tmp_path: Path, fail_second: bool)
     finally:
         engine.close()
 
+    run = store.get("run", run["id"])  # The telemetry path is saved after the final status.
     assert run["status"] == ("failed" if fail_second else "done"), run.get("error")
     assert calls == run["calls"] == (2 if fail_second else 1)
     otel_path = Path(run["otel_telemetry_path"])
