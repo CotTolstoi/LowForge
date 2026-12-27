@@ -163,6 +163,8 @@ On December 27, 2026, both agents also ran on 11 DeepSWE v1.1 Python tasks from 
 
 A difference of one task can easily be chance. Two OpenCode runs were repeated because the benchmark setup had given them less than $0.15; their results did not change.
 
+The reply limits were not equal in this run: LowForge's replies stopped at 16,384 tokens, while the DeepSeek API ignored the limit that OpenCode sent. With a limit of 32,768 tokens, the default for DeepSeek since v1.7.11, LowForge solved 10 of the same 11 tasks for $0.68. It had already been tested on these tasks, so this is not a fair comparison with OpenCode.
+
 Results for earlier versions are in the [changelog](CHANGELOG.md).
 
 ## Known limitations

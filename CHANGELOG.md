@@ -2,6 +2,23 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.7.11] - 2026-12-27
+
+Release `v1.7.11` stops cutting off long DeepSeek replies and makes the check for broken existing tests faster. A sandbox image built for `1.7.10` keeps working.
+
+### Changed
+- **Longer DeepSeek replies:** the default `max_output_tokens` for the DeepSeek API is now `32768`. If your `router.toml` or model profile sets a lower value, LowForge keeps it, but `doctor` and the log of a cut-off reply suggest raising it.
+- **Faster check for broken existing tests:** each test run in this check now stops after 20 seconds instead of 60, or 30 seconds when failures are repeated, and starts with the 30 test files closest to the change instead of 100. The check is skipped in projects that use Django's `tests/runtests.py`, where it could never read the results.
+
+### Fixed
+- **Stopped background jobs:** polling a job that had reached its time limit looked like a slow poll, so the agent could ask again and again. The answer now says that the job is over and what to do instead.
+- **Long test runs:** `lf.test.run(timeout=...)` with more than 45 seconds could be stopped before its own limit, and its log was lost.
+
+### Tested
+- The 32K limit on 11 DeepSWE v1.1 tasks that had been used before, one run each: no cut-off replies (7 with the 16K limit), 10 tasks solved for `$0.68` (8 for `$0.64` before). One extra run per task does not prove an improvement, and the build with the higher limit also had other fixes.
+- The faster check on 26 saved DeepSWE changes: it found the same broken tests in the same 3 changes, in about half the time.
+- v1.7.10 on 16 SWE-bench Verified tasks used before, two runs each: LowForge solved 12 and 12 for `$0.162` and `$0.143`; OpenCode v2.6.4 solved 13 and 12 for `$0.139` and `$0.188`. 7 of LowForge's 31 `verified` changes were wrong.
+
 ## [1.7.10] - 2026-12-27
 
 Release `v1.7.10` fixes cases where a correct change was lost or stayed `unverified`. Rebuild the sandbox image to get all of the fixes; an image built for `1.7.9` keeps working.
