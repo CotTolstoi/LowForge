@@ -129,6 +129,8 @@ To debug a run, set `LOWFORGE_JSON_DIAGNOSTICS=/path/to/trace.jsonl`. The trace 
 
 ## Benchmarks
 
+### SWE-bench Verified
+
 Two comparisons with OpenCode v2.6.4, on December 25 and 26, 2026. Both agents used the same model (`deepseek-flash`, low reasoning) on SWE-bench Verified tasks chosen before either agent ran, with one run per task and a 300-second limit. The two sets have no task in common.
 
 | | LowForge | OpenCode |
@@ -149,12 +151,24 @@ Two comparisons with OpenCode v2.6.4, on December 25 and 26, 2026. Both agents u
 - The tasks come from five projects (Django, SymPy, xarray, pytest, and Sphinx), mostly the first three.
 - Run times are not compared because the benchmark setup slowed OpenCode down.
 
+### DeepSWE
+
+On December 27, 2026, both agents also ran on 11 DeepSWE v1.1 Python tasks from 11 projects, again with the same model and one run per task. These tasks are larger, so the limits were 20 minutes, 100 model calls, and $0.15 per task. LowForge was a pre-release build of v1.7.10.
+
+| | LowForge | OpenCode |
+| :--- | :---: | :---: |
+| Solved | 8/11 | 7/11 |
+| Solved without changing existing test files | 8/11 | 6/11 |
+| Total cost | $0.64 | $0.85 |
+
+A difference of one task can easily be chance. Two OpenCode runs were repeated because the benchmark setup had given them less than $0.15; their results did not change.
+
 Results for earlier versions are in the [changelog](CHANGELOG.md).
 
 ## Known limitations
 
-- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3, in 4 of the 16 runs with v1.7.4, and in 5 of 15 later runs on DeepSWE tasks.
-- **LowForge uses more reasoning tokens than OpenCode** on the same model, which makes it more expensive.
+- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3, in 4 of the 16 runs with v1.7.4, in 5 of 15 later runs on DeepSWE tasks, and in 4 of 21 DeepSWE runs with pre-release builds of v1.7.10.
+- **LowForge can use more reasoning tokens than OpenCode** on the same model. It did on the SWE-bench Verified tasks, but not on the DeepSWE tasks.
 - **Some interface and error messages are in Ukrainian.**
 
 ## More information

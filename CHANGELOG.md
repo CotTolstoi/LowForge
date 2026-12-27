@@ -2,6 +2,25 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [1.7.10] - 2026-12-27
+
+Release `v1.7.10` fixes cases where a correct change was lost or stayed `unverified`. Rebuild the sandbox image to get all of the fixes; an image built for `1.7.9` keeps working.
+
+### Added
+- **Notes after a cut-off reply:** when a reply runs out of output tokens, the model gets its unfinished reasoning back in the next request, so it does not have to start over. Tests with a live model have not shown yet whether this helps.
+
+### Fixed
+- **Tests that write into the project folder:** the folder is read-only in the sandbox, so such tests always failed, and a correct change could be lost. LowForge now repeats them in a temporary copy (up to 20,000 files and 200 MB).
+- **Files named in the task:** LowForge could refuse to finish until the agent created a data file that the program itself writes, such as `cache.json`. It also did not recognize an existing file named by a short path.
+- **Tests that need a missing pytest plugin:** a test that cannot start because a fixture does not exist no longer counts as a failure of the change.
+- **Import check:** a changed module that imports a package which the project declares, but which is not installed in the sandbox, no longer fails the check.
+- **Runs that ended too early:** three failed model replies in a row ended the run, even when the reasons were different. Each kind of failure is now counted separately, with at most six in a row.
+
+### Tested
+- 11 new DeepSWE v1.1 Python tasks with `deepseek-flash` at low reasoning, one run each: LowForge solved 8 for `$0.64`, and OpenCode v2.6.4 solved 7 for `$0.85`. The difference is too small to show that one is better. This run had only the read-only folder and named files fixes.
+- With all the fixes, 7 of 10 tasks from an earlier set were solved, the same as before.
+- 4 of the 16 changes marked `verified` in these two runs were wrong. One of them, `igel`, was `unverified` in earlier versions, because its tests could not write into the project folder.
+
 ## [1.7.9] - 2026-12-27
 
 Release `v1.7.9` looks for existing tests that a change breaks before the run finishes. A sandbox image built for `1.7.8` keeps working.
