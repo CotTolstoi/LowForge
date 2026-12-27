@@ -15,9 +15,10 @@ from uuid import uuid4
 
 from .repo_index import ImportGraph
 
-TIME_LIMIT = 60  # seconds for one test run
+TIME_LIMIT = 20  # seconds for the tests of the change; 60 found nothing more on 26 saved solutions
+REPEAT_EXTRA = 10  # the failed files are repeated with more time, so that a slower second run still reaches the same tests
 MAX_FILES = 20
-MAX_RELATED = 100
+MAX_RELATED = 30  # with 100 files, large projects spent all of the time on loading them
 MAX_SOURCES = 6000  # reading the imports of a larger project takes too long
 MAX_RECORD = 64 * 1024 * 1024
 
@@ -157,8 +158,8 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
     if window := getattr(session, "run_window", None):
         started, total = window
         limit = min(limit, int((started + total - time.monotonic()) / 6))
-    if limit < 10:
-        return None
+    if limit < 10 or (Path(workspace.work) / "tests" / "runtests.py").is_file():
+        return None  # Django's own test runner does not load the pytest plugin that writes the results.
     now = Results()
     related = _related_tests(workspace)
     project = _project(workspace, related)
@@ -180,7 +181,7 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
                                            session.container.image, overlays=overlays)
         try:
             baseline.start()
-            _run(baseline, revision, files, limit, before)
+            _run(baseline, revision, files, limit + REPEAT_EXTRA, before)
         finally:
             try:
                 baseline.close()
@@ -197,7 +198,7 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
         return [] if before.passed or now.passed else None
     # Run them once more in the same way as on the original project: a flaky or order-dependent test proves nothing.
     again = Results()
-    _run(session.container, revision, list(dict.fromkeys(suspects.values())), limit, again)
+    _run(session.container, revision, list(dict.fromkeys(suspects.values())), limit + REPEAT_EXTRA, again)
     if not (again.passed or again.failed):
         return None
     return sorted(suspects.keys() & again.failed.keys())

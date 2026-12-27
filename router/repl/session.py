@@ -74,6 +74,12 @@ def _is_empty_zero_test_overwrite(current: TestDigest | None, candidate: TestDig
     )
 
 
+def _test_run_seconds(code: str) -> int:
+    """Seconds that the lf.test.run() calls in this code may take, plus time for the log; the sandbox allows 120."""
+    limits = [int(value) for value in re.findall(r"\btimeout\s*=\s*(\d{1,3})\b", code)]
+    return min(120, max(60, max(limits, default=0) + 15))
+
+
 def _extract_test_run_selector(code: str) -> tuple[list[str], str]:
     """Extract literal targets and k expression from lf.test.run(...) / lf.test.start(...) calls."""
     targets: list[str] = []
@@ -790,9 +796,15 @@ class Session:
         else:
             op = "cancel" if args.pop("cancel") else "poll"
         if op == "exec" and re.search(r"\blf\.test\.run\b", code):
-            # lf.test.run() stops itself after 45 s with a log; the shorter default here would discard that log.
-            args["timeout_sec"] = max(int(args.get("timeout_sec") or 30), 60)
+            # lf.test.run() stops itself after 45 s, or its own timeout=, with a log; a shorter limit here would discard that log.
+            args["timeout_sec"] = max(int(args.get("timeout_sec") or 30), _test_run_seconds(code))
         result = self.container.request(op, workspace_rev=revision, **args)
+        if answer["_repl_tool"] == "py_poll" and (result.get("error") or {}).get("type") == "ExecutionTimeout":
+            # Read as "the poll timed out", the original message makes models poll a dead job again and again.
+            result["error"] = {**result["error"], "message": (
+                f"The background job itself was stopped at its time limit ({round(result.get('duration_ms', 0) / 1000)}s) and is over. "
+                "Polling or cancelling it again returns this same answer. Run fewer test files or a k= filter per call, "
+                "or start the job with timeout_sec up to 120.")}
         reset_note = self._repl_reset_note(op, revision, result)
         if answer["_repl_tool"] == "py_repl" and _behavioral_contract_check(code):
             if result.get("status") == "ok":
