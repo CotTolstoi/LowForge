@@ -1067,6 +1067,9 @@ class Engine:
                 from .repl.verification_state import VERIFY_WITH_REPL
 
                 blocker = repl_session.finish_blocker(revision,workspace.changes())
+                state = repl_session.verification
+                if blocker and getattr(state, 'unresolved_failures', lambda _: None)(revision) is not None:
+                    blocker = None  # The finish is accepted, but reported as unverified.
                 if blocker is None:
                     reminder = (repl_session.failed_check_reminder(revision)
                                 if hasattr(repl_session, 'failed_check_reminder') else None)
@@ -1147,6 +1150,8 @@ class Engine:
                             log('Diff audit skipped: no model with role=audit configured.')
                     repl_completion_event('guard_pass',revision,plain=plain)
                     return None
+                if getattr(state, 'failed_selected_rev', None) == revision:
+                    state.failure_refusals += 1
                 loop = repl_session.sync_completion(revision)
                 decision = loop.observe('guard',blocker,missing_verification=blocker==VERIFY_WITH_REPL)
                 finish_rejected = getattr(getattr(repl_session, 'progress', None), 'finish_rejected', None)
@@ -1520,6 +1525,9 @@ class Engine:
                     maybe_compact_repl(revision)
                     phase=min(run.get('implementation_stage',0),max(0,len(project['benchmark_stages'])-1))
                     repl_session.enter_phase(phase,revision,router.limit-router.calls)
+                    if (progress := getattr(repl_session, 'progress', None)) is not None:
+                        progress.calls_left = lambda: router.limit - router.calls
+                        progress.run_window = self.run_window
                 run['step'] = step
                 save()
                 step_started = time.monotonic()
@@ -2352,6 +2360,7 @@ class Engine:
                         raise ValueError('Чотири кроки без змін або нових прочитаних даних. Зупинено повторення без прогресу.\n'+run.get('report','')[-5000:])
                     continue
                 progress_metrics.setdefault('first_check_call', router.calls)
+                out_of_calls=''
                 if repl_session:
                     from .repl.session import repl_revision as _repl_rev
                     cur_rev=_repl_rev(workspace.work, workspace=workspace)
@@ -2367,7 +2376,11 @@ class Engine:
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', cur_rev, reason='host_pytest_failed')
                     blocker=repl_guard(cur_rev,plain=answer.get('_repl_plain',False)) or regression_guard(cur_rev)
-                    if blocker:
+                    if (blocker and self.final_verifier is None and router.limit-router.calls<2 and workspace.changes()):
+                        # No calls are left to fix this and finish again: deliver the change as unverified, do not lose it.
+                        out_of_calls=blocker
+                        repl_completion_event('finish_accepted_out_of_calls', cur_rev, message=blocker[:200])
+                    elif blocker:
                         if getattr(repl_session, 'profile', None) and repl_session.profile.mode == 'lite':
                             repl_session.escalate('verification_guard_rejected', cur_rev, router.limit - router.calls)
                             project.update(command_sandbox='docker', sandbox_image=repl_image,
@@ -2392,8 +2405,17 @@ class Engine:
                         'repl_test_digest': final_digest,
                         'repl_guard_passed': True,
                     }
+                unresolved = (repl_session.verification.unresolved_failures(final_rev)
+                              if hasattr(getattr(repl_session, 'verification', None), 'unresolved_failures') else None)
                 ok, report = verification.run_all(final=True, **final_kwargs)
                 run['report'] = report
+                unmet = {}
+                if unresolved is not None:
+                    unmet['unresolved_tests'] = unresolved[:20]
+                if out_of_calls:
+                    unmet['finish_refusal'] = out_of_calls[:500]
+                if unmet:
+                    run['verification_evidence'] = dict(unmet)
                 run['verification']=verification.evidence()
                 run['history_digest']=compress_history(run.get('history_digest',''),{
                     'step':step,'summary':summary,'actions':[(a['type'],a.get('path',a.get('query',''))) for a in actions],
@@ -2415,7 +2437,8 @@ class Engine:
                     host_failed = (self.final_verifier is not None and host_check.get('status') == 'failed'
                                    and host_check.get('signature') == fingerprint(workspace.snapshot()))
                     repair_counter = 'host_verification_repair_attempts' if host_failed else 'verification_repair_attempts'
-                    if not allow_final_verification_repair(run, counter=repair_counter):
+                    if (not allow_final_verification_repair(run, counter=repair_counter)
+                            or out_of_calls or (self.final_verifier is None and router.calls>=router.limit)):
                         if self.final_verifier is not None:
                             raise ValueError('Required host final verification failed; unverified publication is disabled.\n' + report[-5000:])
                         publish_unverified_candidate(run,workspace,summary,log)
@@ -2482,6 +2505,10 @@ class Engine:
                     evidence_notes['full_run_failed'] = full_run
                     if final_digest is None:
                         has_test_evidence=False  # The latest full suite run on this revision failed.
+                if unmet:
+                    evidence_notes.update(unmet)
+                    if self.final_verifier is None:
+                        has_test_evidence=False
                 broken = broken_by_revision.get(final_rev) if repl_session else None
                 if broken:
                     evidence_notes['broken_tests'] = broken[:20]

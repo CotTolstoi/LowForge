@@ -16,6 +16,10 @@ Release `v1.7.11` stops cutting off long DeepSeek replies and makes the check fo
 - **Projects without pytest:** if pytest is not installed in the sandbox image, `lf.test.run` now uses `unittest`. Before, every call failed and the agent was asked to fix a failure that it could not fix.
 - **Gemini 3 with `stream = true`:** LowForge lost the signature that Gemini adds to a tool call, and Gemini rejects the next request without it. This was tested with a local server that checks signatures, not with the real API. The `lowforge init` template does not use streaming, so it was not affected; its reply limit for Gemini is now `32768` instead of `8192`.
 
+- **Endless requests to rerun tests:** after a failed test run, LowForge accepted only a single run that covered every failed file. Passing the files in several runs did not count, and a folder with a test that cannot run in the sandbox could never pass. One run lost 30 of its 100 model calls this way and never finished. Passes now add up, and after two refusals the change is accepted as `unverified`, with the files in `unresolved_tests`.
+- **Finished changes lost at the call limit:** the agent is now told when only the last few model calls or the last 15% of the time are left. If it asks to finish and no calls are left to fix what LowForge objects to, the change is delivered as `unverified`, with the reason in `finish_refusal`.
+- **Check for broken existing tests:** it found nothing in projects that turn warnings into errors if a newer library stopped all test files from loading. It now repeats the tests without that setting.
+
 ### Tested
 - The 32K limit on 11 DeepSWE v1.1 tasks that had been used before, one run each: no cut-off replies (7 with the 16K limit), 10 tasks solved for `$0.68` (8 for `$0.64` before). One extra run per task does not prove an improvement, and the build with the higher limit also had other fixes.
 - The faster check on 26 saved DeepSWE changes: it found the same broken tests in the same 3 changes, in about half the time.

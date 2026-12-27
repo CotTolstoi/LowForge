@@ -80,6 +80,8 @@ class Progress:
     patch_gate_reasoning: int = 0
     pre_edit_reasoning: int = 0
     clock: Callable[[], float] = time.monotonic
+    calls_left: Callable[[], int] | None = None
+    run_window: tuple[float, float] | None = None  # (start on the clock above, allowed seconds)
     patch_gate_reason: str | None = None
     patch_gate_reads_left: int = PATCH_GATE_READS
     patch_gate_repl_left: int = 0
@@ -332,12 +334,27 @@ class Progress:
         if (self.turns_used >= math.ceil(0.75 * self.max_turns)
                 and self.patches_applied > 0 and self.tests_run_since_patch == 0):
             notices.append(">75% turn budget spent with unverified edits. Run lf.test.run() immediately.")
+        if self.patches_applied > 0 and (left := self._nearly_over()):
+            notices.append(f"Only {left} left in this run, and a change that is not finished is not delivered. "
+                           "Finish now with submit_actions(finish=true); a change without full verification is delivered too.")
         if len(self._failures) == 3:
             first, second, last = self._failures
             if (first[2] and first[2] == second[2] == last[2]) or first[1] <= second[1] <= last[1]:
                 notices.append("Failures have persisted across three patch cycles. Stop micro-patching "
                                "and inspect the call graph via lf.ast before the next patch.")
         return ["[HARNESS HOOK] " + notice for notice in notices]
+
+    def _nearly_over(self) -> str:
+        """What is about to run out: the last few model calls or the last 15% of the time."""
+        calls = self.calls_left() if self.calls_left else None
+        if calls is not None and 0 < calls <= min(5, self.max_turns // 5):
+            return f"{calls} model call{'s' if calls > 1 else ''}"
+        if self.run_window:
+            started, allowed = self.run_window
+            seconds = started + allowed - self.clock()
+            if 0 < seconds <= 0.15 * allowed:
+                return f"{int(seconds)} seconds"
+        return ""
 
     def append_to(self, tool_result: str) -> str:
         return "\n".join([tool_result, *self.notices()])

@@ -398,6 +398,8 @@ class VerificationState:
     narrowed_passing_rev: str | None = None
     narrowed_passing_digest: TestDigest | None = None
     _unrelated_selected_rejected_rev: str | None = None
+    passed_after_failure: bool = False
+    failure_refusals: int = 0  # finishes refused on this revision because of the failed targets
     only_skipped_rev: str | None = None
     nothing_left_rev: str | None = None
     failed_only_missing_fixtures: bool = False
@@ -412,6 +414,23 @@ class VerificationState:
         self.narrowed_passing_rev = None
         self.narrowed_passing_digest = None
         self._unrelated_selected_rejected_rev = None
+        self.passed_after_failure = False
+        self.failure_refusals = 0
+
+    def unresolved_failures(self, workspace_rev: str) -> list[str] | None:
+        """The failed targets, once they no longer hold back the finish: it was refused twice, although later tests passed.
+
+        Such targets often cannot pass here at all, e.g. a folder with a test file that needs a missing package.
+        """
+        if self.failed_selected_rev == workspace_rev and self.passed_after_failure and self.failure_refusals >= 2:
+            return sorted(self.failed_selected_targets)
+        return None
+
+    def _drop_passed_targets(self, targets: list[str] | None) -> None:
+        """Failed targets may pass again in several runs, not only in one that covers all of them."""
+        ran = {_normalize_test_target(t) for t in (targets or []) if "::" not in str(t)} - {""}
+        self.failed_selected_targets = {failed for failed in self.failed_selected_targets
+                                        if not any(failed == name or failed.startswith(name + "/") for name in ran)}
 
     def _targets_cover_failures(self, targets: list[str] | None) -> bool:
         norm_new = {_normalize_test_target(t) for t in (targets or []) if _normalize_test_target(t)}
@@ -469,6 +488,7 @@ class VerificationState:
                     self.failed_selected_rev = rev
                     self.failed_selected_digest = digest
                     self.nothing_left_rev = None
+                    self.passed_after_failure = False
                     self.narrowed_passing_rev = None
                     self.narrowed_passing_digest = None
                     self._unrelated_selected_rejected_rev = None
@@ -494,6 +514,13 @@ class VerificationState:
                 if self.failed_selected_rev == rev and self.failed_only_missing_fixtures:
                     self.clear_revision_failures()
                 if self.failed_selected_rev == rev:
+                    self.passed_after_failure = True
+                    if self.failed_selected_targets and not k_expr.strip():
+                        self._drop_passed_targets(targets)
+                        if not self.failed_selected_targets:
+                            self.clear_revision_failures()
+                            self.selected_digest = digest
+                            return True
                     targets_ok = self._targets_cover_failures(targets)
                     nodeids_ok = self._nodeids_cover_failures(digest)
                     node_targets = any("::" in str(t) for t in (targets or []))
@@ -655,7 +682,7 @@ class VerificationState:
 
     def _failed_selected_blocker(self) -> str:
         targets = sorted(self.failed_selected_targets)
-        together = f" Cover these in one run: targets={targets[:8]}." if 0 < len(targets) <= 8 else ""
+        together = f" Still to pass, in one run or several: targets={targets[:8]}." if 0 < len(targets) <= 8 else ""
         return self._failed_selected_advice() + together
 
     def _failed_selected_advice(self) -> str:

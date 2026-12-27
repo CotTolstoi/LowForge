@@ -192,7 +192,7 @@ def test_a_file_whose_tests_all_fail_in_the_sandbox_does_not_discard_a_checked_c
 def test_excluding_every_test_is_not_enough_on_its_own(drive, calls) -> None:
     run = "print(lf.test.run(targets=['tests/test_b.py'], {}))"
     steps = [py(run.format(call)) if isinstance(call, str) else call for call in ["", *calls]]
-    result = drive([PATCH, *steps, FINISH], {"tests/test_b.py": WRITES}, max_calls=len(steps) + 2)
+    result = drive([PATCH, *steps, FINISH], {"tests/test_b.py": WRITES}, max_calls=len(steps) + 4)  # not on the last calls
     assert result.run["status"] != "done"
     assert result.app == APP
 
@@ -204,7 +204,7 @@ def test_excluding_every_test_is_not_enough_on_its_own(drive, calls) -> None:
 def test_an_unrelated_pass_does_not_clear_a_failure(drive, second) -> None:
     files = {"tests/test_a.py": TEST_A.replace("== 2", "== 3") + "def test_ok():\n    assert True\n",
              "tests/test_b.py": "def test_b():\n    assert True\n"}
-    result = drive([PATCH, py("print(lf.test.run(targets=['tests/test_a.py']))"), py(second), FINISH], files, max_calls=4)
+    result = drive([PATCH, py("print(lf.test.run(targets=['tests/test_a.py']))"), py(second), FINISH], files, max_calls=6)  # not on the last calls
     assert result.run["status"] != "done"
     assert result.app == APP
 
