@@ -167,11 +167,21 @@ A difference of one task can easily be chance. Two OpenCode runs were repeated b
 
 The reply limits were not equal in this run: LowForge's replies stopped at 16,384 tokens, while the DeepSeek API ignored the limit that OpenCode sent. With a limit of 32,768 tokens, the default for DeepSeek since v1.7.11, LowForge solved 10 of the same 11 tasks for $0.68. It had already been tested on these tasks, so this is not a fair comparison with OpenCode.
 
+Later that day, both agents ran on six more DeepSWE Python tasks that neither had seen, two runs each, with the same time, call, and cost limits. LowForge was a pre-release build of v1.7.11 with a reply limit of 32,768 tokens; OpenCode again had only the 65,536-token limit of the API.
+
+| | LowForge | OpenCode |
+| :--- | :---: | :---: |
+| Solved, first and second run | 2/6, 2/6 | 2/6, 3/6 |
+| Solved without changing existing test files | 2/6, 2/6 | 2/6, 3/6 |
+| Total cost | $0.59 | $0.53 |
+
+LowForge solved one run fewer and cost 12% more. Together with the 11 tasks above, this does not show that either agent is better.
+
 Results for earlier versions are in the [changelog](CHANGELOG.md).
 
 ## Known limitations
 
-- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3, in 4 of the 16 runs with v1.7.4, in 5 of 15 later runs on DeepSWE tasks, and in 4 of 21 DeepSWE runs with pre-release builds of v1.7.10.
+- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3, in 4 of the 16 runs with v1.7.4, in 5 of 15 later runs on DeepSWE tasks, in 4 of 21 DeepSWE runs with pre-release builds of v1.7.10, and in 6 of 12 DeepSWE runs with a pre-release build of v1.7.11.
 - **LowForge can use more reasoning tokens than OpenCode** on the same model. It did on the SWE-bench Verified tasks, but not on the DeepSWE tasks.
 - **Some interface and error messages are in Ukrainian.**
 
