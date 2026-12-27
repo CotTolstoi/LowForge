@@ -20,7 +20,7 @@ from xml.etree.ElementTree import ParseError
 
 from .blob_store import BlobStore
 from .pytest_addopts import addopts_without_missing_plugins
-from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log, parse_junit
+from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log, only_missing_fixtures, parse_junit
 from .repo_index import ImportGraph
 
 SPEC_SMOKE_NORECURSEDIRS = (
@@ -808,6 +808,9 @@ class TestTools:
             obs_archive_dir=self.obs_archive_dir,
             turn_id=turn,
         )
+        if only_missing_fixtures(digest):
+            digest.filtered_log = ("[These tests need a fixture that does not exist here, usually from a pytest plugin that is not "
+                                   "installed. They say nothing about your change: run other tests.]\n" + digest.filtered_log)
         if status == 124:
             digest.filtered_log = f"[test run stopped after its {timeout}s time limit]\n{digest.filtered_log}"
         elif stopped := re.search(r"^!+ stopping after (\d+) failures !+$", log, re.M):

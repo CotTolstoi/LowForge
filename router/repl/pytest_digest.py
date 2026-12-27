@@ -8,6 +8,9 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 
+MISSING_FIXTURE = "MissingFixture"  # usually its pytest plugin is not installed
+
+
 @dataclass
 class FailureGroup:
     exception_type: str
@@ -66,6 +69,12 @@ class TestDigest:
         return prefix + fl_repr + ")"
 
 
+def only_missing_fixtures(digest: TestDigest) -> bool:
+    """No test failed; some could not start because a fixture does not exist here. This says nothing about the code."""
+    return digest.errors > 0 and not digest.failed and digest.errors == sum(
+        group.count for group in digest.failure_groups if group.exception_type == MISSING_FIXTURE)
+
+
 def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
                 full_log_blob_id: str, workspace: Path = Path("/workspace")) -> TestDigest:
     root = ElementTree.parse(path).getroot()
@@ -110,6 +119,9 @@ def parse_junit(path: Path, workspace_rev: str, scope: str, duration_sec: float,
                     exception = match[1]
                     break
         exception = exception or node.tag
+        if error is not None and (missing := re.search(r"^E\s+(fixture '[^']+' not found)", traceback, re.M)):
+            # The list of all available fixtures that follows is long and would push out the reason.
+            exception, lines = MISSING_FIXTURE, [missing[1]]
         key = (exception, location)
         if key in groups:
             groups[key].count += 1

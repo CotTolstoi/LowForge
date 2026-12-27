@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .pytest_digest import TestDigest
+from .pytest_digest import TestDigest, only_missing_fixtures
 from .repo_index import unmatched_prompt_symbols
 
 VERIFY_WITH_REPL = "Call py_repl with print(lf.test.run()) to record verification."
@@ -400,8 +400,10 @@ class VerificationState:
     _unrelated_selected_rejected_rev: str | None = None
     only_skipped_rev: str | None = None
     nothing_left_rev: str | None = None
+    failed_only_missing_fixtures: bool = False
 
     def clear_revision_failures(self) -> None:
+        self.failed_only_missing_fixtures = False
         self.nothing_left_rev = None
         self.failed_selected_rev = None
         self.failed_selected_targets.clear()
@@ -458,7 +460,12 @@ class VerificationState:
             if _is_empty_zero_test_overwrite(self.selected_digest, digest):
                 return False
             if digest.failed or digest.errors:
+                cannot_start = only_missing_fixtures(digest)
+                if cannot_start and self.has_passing_digest(rev, behavioral_smoke_rev=behavioral_smoke_rev):
+                    return False
                 if not synthetic_error:
+                    self.failed_only_missing_fixtures = cannot_start and (
+                        self.failed_selected_rev != rev or self.failed_only_missing_fixtures)
                     self.failed_selected_rev = rev
                     self.failed_selected_digest = digest
                     self.nothing_left_rev = None
@@ -484,6 +491,8 @@ class VerificationState:
                 return True
 
             if digest.passed > 0 and not digest.failed and not digest.errors:
+                if self.failed_selected_rev == rev and self.failed_only_missing_fixtures:
+                    self.clear_revision_failures()
                 if self.failed_selected_rev == rev:
                     targets_ok = self._targets_cover_failures(targets)
                     nodeids_ok = self._nodeids_cover_failures(digest)
