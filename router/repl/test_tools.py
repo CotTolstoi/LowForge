@@ -34,6 +34,26 @@ _PROBE_EXCLUDED_DIRS = {
     "node_modules", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".eggs",
 }
 
+# Imports every module. A package that the project itself declares but that is not installed here is not the change's fault.
+SMOKE_DRIVER = """import importlib, pathlib, re, sys, traceback
+here = pathlib.Path.cwd()
+sys.path.append(str(here / 'src'))
+declared = ''.join(path.read_text(encoding='utf-8', errors='replace') for pattern in
+                   ('pyproject.toml', 'setup.py', 'setup.cfg', 'requirements*.txt', 'requirements/*.txt') for path in here.glob(pattern))
+failed = 0
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module(name)
+    except BaseException as error:
+        package = (error.name or '').partition('.')[0] if isinstance(error, ModuleNotFoundError) else ''
+        words = '[-_.]?'.join(map(re.escape, re.split('[-_.]', package)))
+        own = any((folder / package).exists() or (folder / (package + '.py')).exists() for folder in (here, here / 'src'))
+        if package and not own and re.search(r'(?i)(?<![\\w-])' + words + r'(?![\\w-])', declared):
+            continue
+        traceback.print_exc()
+        failed = 1
+sys.exit(failed)
+"""
 READ_ONLY = re.compile(r"Read-only file system|\[Errno 30\]")
 MAX_COPY_FILES = 20_000
 MAX_COPY_BYTES = 200 * 1024 * 1024
@@ -571,13 +591,12 @@ class TestTools:
                     modules.append(module)
         if not modules:
             return []
-        driver = ("import importlib, pathlib, sys; "
-                  "sys.path.append(str(pathlib.Path.cwd() / 'src')); "
-                  "[importlib.import_module(name) for name in sys.argv[1:]]")
+        driver = SMOKE_DRIVER
         status, output, _ = self._command(["-c", driver, *modules], 25, pytest=False)
         if status:
             blob = self.blobs.put(output, kind="smoke", turn_id=self.turn_id)
-            raise RuntimeError(f"Smoke imports failed (exit {status}, log {blob})")
+            reason = next((line for line in reversed(output.splitlines()) if line.strip()), "")[:300]
+            raise RuntimeError(f"Smoke imports failed (exit {status}, log {blob}): {reason}")
         return modules
 
     def probe_runner(self) -> dict[str, Any]:

@@ -73,7 +73,7 @@ def retry_delay(retry_number,retry_after=0,overloaded=False):
 
 def wait_before_retry(stop,error,retry_number,log):
     delay=retry_delay(retry_number,getattr(error,'retry_after',0),getattr(error,'status_code',None) in (429,503))
-    log(f'Повтор запиту через {delay:.2f} с · спроба {retry_number+1}/3 · Retry-After '
+    log(f'Повтор запиту через {delay:.2f} с · спроба {retry_number+1} · Retry-After '
         f'{float(getattr(error,"retry_after",0) or 0):.2f} с')
     if stop.wait(delay):raise Cancelled()
     return delay
@@ -1500,6 +1500,7 @@ class Engine:
                 save()
             step_limit=1 if project.get('fast_path') else project['max_steps']
             deferred_steps=0
+            failure_kinds=[]  # of the failed replies since the last good one
             cut_notes=''  # reasoning of replies that ran out of output tokens
             late_feedback=False  # the tool result was committed before this turn's finish was judged
             first_step=max(1, int(run.get('next_step', 1)))
@@ -1530,11 +1531,15 @@ class Engine:
                     answer, model_id = router.complete('code', executor_prompt, context,
                         attempt=response_failures+1,one_shot=project.get('fast_path',False),**repl_options)
                     response_failures=0
+                    failure_kinds.clear()
                     cut_notes=''
                 except ProviderError as error:
                     # Retry malformed/truncated output in the bounded outer loop. No hidden retry loops.
                     response_failures+=1
-                    if (not project.get('fast_path') and error.retryable and response_failures<3
+                    failure_kinds.append(error.kind)
+                    # A different kind of failure is often progress, for example a reply with a typo after one that was cut off.
+                    if (not project.get('fast_path') and error.retryable
+                            and failure_kinds.count(error.kind)<3 and response_failures<6
                             and router.calls < router.limit):
                         retry_metrics['protocol']+=1
                         feedback = 'The last API response failed: ' + str(error)
