@@ -12,7 +12,7 @@ import pytest
 from router.repl import regression
 from router.repl.blob_store import BlobStore
 from router.repl.test_tools import TestTools
-from test_v174_run_lifecycle import FINISH, GOOD, PATCH, SUITE, drive, edit, py, submit  # noqa: F401
+from test_v174_run_lifecycle import FINISH, GOOD, PATCH, SUITE, TEST_A, drive, edit, py, submit  # noqa: F401
 
 HELPER = "def value():\n    return 1\nhelper = 1\n"
 FILES = {"app.py": HELPER, **{f"m{i}.py": "x = 1\n" for i in range(80)},
@@ -69,6 +69,16 @@ def test_a_failure_of_the_check_itself_does_not_cost_the_run(drive, monkeypatch)
 
 def test_a_project_with_an_unimportable_test_file_is_compared_too(drive) -> None:  # noqa: F811
     files = {**FILES, "tests/test_env.py": "import a_package_that_is_not_installed\n"}
+    result = drive([BREAK, SELECTED, GOOD, FINISH, FINISH], files)
+    assert checks(result) == [["tests/test_b.py::test_b"]]
+
+
+def test_warnings_that_stop_every_test_file_do_not_hide_a_broken_one(drive) -> None:  # noqa: F811
+    """The project turns warnings into errors, and a library installed here warns on import."""
+    files = {**FILES, "pytest.ini": "[pytest]\nfilterwarnings = error\n",
+             "library.py": "import warnings\nwarnings.warn('old', DeprecationWarning)\n",
+             "tests/test_b.py": "import library\nfrom app import helper\ndef test_b():\n    assert helper == 1\ndef test_c():\n    pass\n",
+             "tests/test_a.py": "import library\n" + TEST_A}
     result = drive([BREAK, SELECTED, GOOD, FINISH, FINISH], files)
     assert checks(result) == [["tests/test_b.py::test_b"]]
 

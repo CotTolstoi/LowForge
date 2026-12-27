@@ -53,7 +53,7 @@ with open(_lf_os.path.join(_lf_dir, "lf_result_writer.py"), "w", encoding="utf-8
     _lf_file.write({plugin!r})
 _lf_os.environ["LF_RESULTS"] = _lf_os.path.join(_lf_dir, "results.jsonl")
 _lf_os.environ["PYTHONPATH"] = _lf_os.pathsep.join(filter(None, [_lf_old.get("PYTHONPATH"), _lf_dir]))
-_lf_os.environ["PYTEST_ADDOPTS"] = (_lf_old.get("PYTEST_ADDOPTS", "") + " -p lf_result_writer --continue-on-collection-errors").strip()
+_lf_os.environ["PYTEST_ADDOPTS"] = (_lf_old.get("PYTEST_ADDOPTS", "") + " -p lf_result_writer --continue-on-collection-errors" + {options!r}).strip()
 try:
     lf.test.run(targets={files!r}, maxfail=50, timeout={limit})
 finally:
@@ -64,6 +64,10 @@ finally:
 '''
 
 
+# For projects that turn warnings into errors: a newer library then stops every test file here, with or without the change.
+KEEP_WARNINGS = " -W default -o filterwarnings=default"
+
+
 def enabled() -> bool:
     return os.environ.get("LOWFORGE_REGRESSION_CHECK", "1").strip().lower() not in ("0", "false", "off", "no")
 
@@ -72,6 +76,7 @@ def enabled() -> bool:
 class Results:
     passed: set[str] = field(default_factory=set)
     failed: dict[str, str] = field(default_factory=dict)  # test id -> its file
+    options: str = ""  # more pytest options for these runs
 
     def add(self, lines: str) -> None:
         for line in lines.splitlines():
@@ -103,7 +108,8 @@ def _read(path: Path) -> str:
 def _run(container: Any, revision: str, files: list[str] | None, limit: int, results: Results) -> float:
     """Run tests in a sandbox without telling the model or the verification state. Returns the seconds it took."""
     began, name = time.monotonic(), "regression-" + uuid4().hex
-    container.request("exec", code=RUN.format(name=name, plugin=PLUGIN, files=files, limit=limit),
+    container.request("exec", code=RUN.format(name=name, plugin=PLUGIN, files=files, limit=limit,
+                                               options=results.options),
                       workspace_rev=revision, timeout_sec=limit + 30)
     if not (container.artifacts / name).is_symlink():
         results.add(_read(container.artifacts / name / "results.jsonl"))
@@ -164,13 +170,17 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
     related = _related_tests(workspace)
     project = _project(workspace, related)
     related = [name for name in related if name.startswith(project)]
-    left = limit - _run(session.container, revision, related, limit, now) if related else limit
-    if left >= 10:
-        _run(session.container, revision, [project] if project else None, int(left), now)
+    everything = [project] if project else None
+    left = limit - _run(session.container, revision, related or everything, limit, now)
+    if now.failed and not now.passed and not any("::" in test for test in now.failed) and left >= 5:  # no file could be loaded
+        now = Results(options=KEEP_WARNINGS)
+        left -= _run(session.container, revision, related or everything, int(left), now)
+    if related and left >= 10:
+        _run(session.container, revision, everything, int(left), now)
     files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before))[:MAX_FILES]
     if not files:
         return [] if now.passed else None
-    before = Results()
+    before = Results(options=now.options)
     with tempfile.TemporaryDirectory(dir=session.container.session, prefix="baseline-") as name:
         folder = Path(name)
         folder.chmod(0o755)
@@ -197,7 +207,7 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
     if not suspects:
         return [] if before.passed or now.passed else None
     # Run them once more in the same way as on the original project: a flaky or order-dependent test proves nothing.
-    again = Results()
+    again = Results(options=now.options)
     _run(session.container, revision, list(dict.fromkeys(suspects.values())), limit + REPEAT_EXTRA, again)
     if not (again.passed or again.failed):
         return None
