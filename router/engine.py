@@ -17,7 +17,7 @@ from typing import Any
 
 from .checks import parse_commands, run_checks, excerpt, register_secret_env, failure_feedback
 from .guardrails import RunGuardrails, validate_guardrails
-from .providers import Cancelled, ProviderError, Router
+from .providers import Cancelled, ProviderError, Router, short_output_limit
 from .store import ident
 from .workspace import Workspace, EditMatchError, file_paths, files, linked, safe
 from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, identifiers_from_goal, task_editable_tests, is_test_runner, changed_tests_evidence
@@ -1563,6 +1563,9 @@ class Engine:
                         else:
                             feedback += '. This is an API/transport failure; do not invent or repair code based on it.'
                         log(feedback)
+                        if error.kind == 'output_limit' and code_models and short_output_limit(code_models[0]):
+                            log(f"Ліміт відповіді {code_models[0]['max_output']} токенів замалий для DeepSeek; "
+                                'задайте max_output_tokens = 32768')
                         save()
                         wait_before_retry(stop,error,response_failures,log)
                         deferred_steps+=1

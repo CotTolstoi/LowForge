@@ -13,6 +13,7 @@ from typing import Any
 
 from . import VERSION
 from .config import discover_config_path, load_config
+from .providers import DEEPSEEK_API_MAX_OUTPUT, short_output_limit
 from .providers import request as http_request
 from .repl.session import ext4_runs_root, is_wsl, is_wsl_mnt_path
 from .schemas import tool_surface_digest
@@ -107,6 +108,17 @@ def run_doctor(
             "status": "warn" if missing_remote else "ok",
             "detail": key_statuses,
         })
+        short = [pname for pname, profile in loaded_cfg["providers"].items() if short_output_limit(profile)]
+        if short:
+            checks.append({
+                "name": "output_limit",
+                "status": "warn",
+                "detail": {
+                    "providers": short,
+                    "hint": f"Set max_output_tokens = {DEEPSEEK_API_MAX_OUTPUT}: reasoning counts towards the limit, and a "
+                            "reply that is cut off is paid for and thrown away.",
+                },
+            })
     else:
         checks.append({
             "name": "provider_keys",

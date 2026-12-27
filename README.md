@@ -112,7 +112,7 @@ key_env = "DEEPSEEK_API_KEY"
 roles = ["plan", "code"]
 reasoning_effort = "low"
 max_input_tokens = 128000
-max_output_tokens = 16384
+max_output_tokens = 32768        # reasoning counts too; a lower limit cuts long replies off
 
 [providers.deepseek.pricing]
 input_per_1m_usd = 0.15          # off-peak; about 2x at peak hours

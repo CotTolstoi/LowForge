@@ -274,6 +274,16 @@ def upstream_error(error):
     return True,OVERLOAD_COOLDOWN_SECONDS if limited else 0
 
 
+# The DeepSeek API allows 64K by default when the model reasons. Replies of 20K tokens are normal there; cutting one off wastes all of it.
+DEEPSEEK_API_MAX_OUTPUT = 32768
+
+
+def short_output_limit(model):
+    """True when this profile cuts DeepSeek replies off earlier than LowForge has to."""
+    return ('deepseek.com' in str(model.get('base') or '').lower()
+            and int(model.get('max_output') or 0) < DEEPSEEK_API_MAX_OUTPUT)
+
+
 def _is_deepseek(model):
     base = str(model.get('base') or '').lower()
     name = str(model.get('model') or '').lower()
@@ -364,7 +374,8 @@ def validate_model(data):
     if result['key_env'] and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', result['key_env']):
         raise ValueError('Вкажіть назву змінної середовища для API key')
     for key, default, low, high in (('priority', 10, 0, 1000), ('timeout', 300, 5, 3600),
-                                    ('max_output', 4096, 256, 32768), ('context_chars', 48000, 4000, 500000),
+                                    ('max_output', DEEPSEEK_API_MAX_OUTPUT if short_output_limit(result) else 4096, 256, 32768),
+                                    ('context_chars', 48000, 4000, 500000),
                                     ('max_input_tokens', 16000, 256, 500000)):
         value = data.get(key, default)
         if type(value) is not int or not low <= value <= high:
