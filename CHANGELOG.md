@@ -2,6 +2,11 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Finished changes lost in a loop:** if the agent asked to finish five times in a row while tests that it had chosen still failed, for example because they need a network, the run stopped and the change was not delivered. It is now delivered as `unverified`, with the reason in `finish_refusal`. The project's own check commands still have to pass.
+
 ## [1.7.11] - 2026-12-28
 
 Release `v1.7.11` stops cutting off long DeepSeek replies and makes the check for broken existing tests faster. A sandbox image built for `1.7.10` keeps working, but the fixes for long test runs and for projects without pytest need a new one.

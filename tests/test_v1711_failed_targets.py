@@ -88,3 +88,10 @@ def test_a_refused_finish_on_the_last_calls_still_delivers_the_change(drive, lim
     if status == "done":
         assert result.run["verification_status"] == "unverified" and "return 2" in result.app
         assert "test_missing.py" in result.run["verification_evidence"]["finish_refusal"]
+
+
+def test_a_finish_repeated_against_failing_tests_delivers_the_change(drive) -> None:  # noqa: F811
+    result = drive([PATCH, run("test_missing.py"), py("print(1)"), *[FINISH] * 5], FILES)
+    assert result.run["status"] == "done" and result.left == []  # five refusals of the same finish, not 30 calls
+    assert result.run["verification_status"] == "unverified" and "return 2" in result.app
+    assert "test_missing.py" in result.run["verification_evidence"]["finish_refusal"]

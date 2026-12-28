@@ -2375,11 +2375,21 @@ class Engine:
                             run['execution_profile'] = {'mode': 'standard', 'reason': 'host_pytest_failed',
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', cur_rev, reason='host_pytest_failed')
-                    blocker=repl_guard(cur_rev,plain=answer.get('_repl_plain',False)) or regression_guard(cur_rev)
-                    if (blocker and self.final_verifier is None and router.limit-router.calls<2 and workspace.changes()):
+                    stuck=False
+                    try:
+                        blocker=repl_guard(cur_rev,plain=answer.get('_repl_plain',False)) or regression_guard(cur_rev)
+                    except ProviderError as error:
+                        # The model keeps finishing although tests that it ran still fail, for example because they need
+                        # a network: more requests change nothing, so the change is delivered as unverified.
+                        if (error.kind!='loop_detected' or self.final_verifier is not None or not workspace.changes()
+                                or getattr(repl_session.verification,'failed_selected_rev',None)!=cur_rev):
+                            raise
+                        stuck,blocker=True,str(error)
+                    if (blocker and self.final_verifier is None and workspace.changes()
+                            and (stuck or router.limit-router.calls<2)):
                         # No calls are left to fix this and finish again: deliver the change as unverified, do not lose it.
                         out_of_calls=blocker
-                        repl_completion_event('finish_accepted_out_of_calls', cur_rev, message=blocker[:200])
+                        repl_completion_event('finish_accepted_after_loop' if stuck else 'finish_accepted_out_of_calls', cur_rev, message=blocker[:200])
                     elif blocker:
                         if getattr(repl_session, 'profile', None) and repl_session.profile.mode == 'lite':
                             repl_session.escalate('verification_guard_rejected', cur_rev, router.limit - router.calls)
