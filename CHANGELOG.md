@@ -2,10 +2,15 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.12] - 2026-12-28
+
+Release `v1.7.12` fixes one more case where a finished change was lost. The sandbox code did not change, so an image built for `1.7.11` keeps working.
 
 ### Fixed
 - **Finished changes lost in a loop:** if the agent asked to finish five times in a row while tests that it had chosen still failed, for example because they need a network, the run stopped and the change was not delivered. It is now delivered as `unverified`, with the reason in `finish_refusal`. The project's own check commands still have to pass.
+
+### Tested
+- 12 SWE-rebench tasks from 12 projects that were not used before, one run each: LowForge solved 8 for `$0.18`, and OpenCode v2.6.4 solved 9 for `$0.20`. Without solutions that change existing test files, the counts are 8 and 3. 2 of the 10 changes that LowForge marked `verified` were wrong. The fix above was not needed in any of these runs; it was tested with a scripted model.
 
 ## [1.7.11] - 2026-12-28
 

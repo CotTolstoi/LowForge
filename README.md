@@ -177,11 +177,25 @@ Later that day, both agents ran on six more DeepSWE Python tasks that neither ha
 
 LowForge solved one run fewer and cost 12% more. Together with the 11 tasks above, this does not show that either agent is better.
 
+### SWE-rebench
+
+On December 28, 2026, both agents ran on 12 tasks from the March 2026 part of the SWE-rebench leaderboard, one run per task. The tasks come from 12 projects and were chosen before either agent ran. The model, time limit, and call limit were the same as in the DeepSWE runs; the cost limit was $0.08 per task. LowForge ran the code of v1.7.12 with a reply limit of 32,768 tokens; OpenCode again had only the 65,536-token limit of the API.
+
+| | LowForge | OpenCode |
+| :--- | :---: | :---: |
+| Solved | 8/12 | 9/12 |
+| Solved without changing existing test files | 8/12 | 3/12 |
+| Total cost | $0.18 | $0.20 |
+
+- A difference of one task can easily be chance.
+- As above, the row about test files does not mean that OpenCode cheated. The original test files were restored before grading, so its changes to them could not affect the result.
+- Two of the three tasks that neither agent solved have hidden tests that need internal names found neither in the task text nor in the project.
+
 Results for earlier versions are in the [changelog](CHANGELOG.md).
 
 ## Known limitations
 
-- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3, in 4 of the 16 runs with v1.7.4, in 5 of 15 later runs on DeepSWE tasks, in 4 of 21 DeepSWE runs with pre-release builds of v1.7.10, and in 6 of 12 DeepSWE runs with a pre-release build of v1.7.11.
+- **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3, in 4 of the 16 runs with v1.7.4, in 5 of 15 later runs on DeepSWE tasks, in 4 of 21 DeepSWE runs with pre-release builds of v1.7.10, in 6 of 12 DeepSWE runs with a pre-release build of v1.7.11, and in 2 of 12 SWE-rebench runs with the code of v1.7.12.
 - **LowForge can use more reasoning tokens than OpenCode** on the same model. It did on the SWE-bench Verified tasks, but not on the DeepSWE tasks.
 - **Some interface and error messages are in Ukrainian.**
 
