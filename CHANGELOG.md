@@ -2,7 +2,7 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [1.7.11] - 2026-12-27
+## [1.7.11] - 2026-12-28
 
 Release `v1.7.11` stops cutting off long DeepSeek replies and makes the check for broken existing tests faster. A sandbox image built for `1.7.10` keeps working, but the fixes for long test runs and for projects without pytest need a new one.
 
