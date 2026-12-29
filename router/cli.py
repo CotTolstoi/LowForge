@@ -110,6 +110,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"Config error: {error}", file=sys.stderr)
         return 2
 
+    for warning in cfg["warnings"]:
+        print(f"Warning: {warning}", file=sys.stderr)
     defaults = dict(cfg["defaults"])
     guardrails = dict(cfg["guardrails"])
     if args.max_cost_usd is not None:
@@ -126,7 +128,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if len(cfg["providers"]) == 1:
             provider_name = next(iter(cfg["providers"]))
         else:
-            print("No provider selected; pass --provider or set defaults.provider in config.toml", file=sys.stderr)
+            print("No provider selected; pass --provider or set defaults.provider in config.toml (`lowforge init` creates it)", file=sys.stderr)
             return 2
 
     try:

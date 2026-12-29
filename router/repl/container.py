@@ -133,12 +133,14 @@ class ReplContainer:
     def request(self, op: str, **kwargs: Any) -> dict[str, Any]:
         try:
             return self.client.request(op, **kwargs)
-        except OSError as error:
+        except (OSError, ValueError) as error:  # ValueError: a cut-off or oversized reply
             inspect = _docker("inspect", "--format={{.State.Running}}", self.name, timeout=10, check=True)
             if inspect.stdout.strip() != "false":
                 # The sandbox is alive but busy: tell the model instead of losing the whole run.
                 return {"status": "timeout", "job_id": None, "stdout": "", "stderr": "",
                         "error": {"type": "ReplBusy", "tb": "", "message":
+                                  "The sandbox's answer was cut off or too large. Print less, or run fewer tests at once."
+                                  if isinstance(error, ValueError) else
                                   f"The sandbox did not answer in time ({type(error).__name__}). Another job is "
                                   "probably still running; poll or cancel it, then retry."},
                         "blobs_created": [], "duration_ms": 0, "repl_restarted": False}

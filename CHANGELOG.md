@@ -4,9 +4,21 @@ All notable changes to LowForge are documented in this file.
 
 ## [Unreleased]
 
-These fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
+Some of these fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
+
+### Security
+- **A project could read your keys:** a `.lowforge.toml` in the target repository could set any server address and name any environment variable as the key, so running LowForge in an untrusted clone could send that key to a stranger. `[providers]` in that file is now ignored with a warning; `[defaults]` and `[guardrails]` still work and are added to your own config. If you keep your providers in `.lowforge.toml`, move them to `~/.config/lowforge/config.toml` or pass the file with `--config`.
 
 ### Fixed
+- **Finished changes that were lost:**
+  - when the project contained a file name that Windows does not allow, such as `aux.py`, even if the change did not touch it
+  - when the agent repeated its finish although the tests passed; the change is now delivered as `unverified`
+  - when the finishing reply itself went over the cost limit
+  - when the agent wrote through a symbolic link; that write is now refused at once, and the agent can use the real file
+- **A new source or JSON file over 512 KiB** that the agent's code created was left out without a word, and the run could still say `verified`. It is now delivered.
+- **JSON with comments:** an untouched file such as `tsconfig.json` no longer fails the final check in small projects. The same goes for untouched JavaScript files when the sandbox has no `node`.
+- **Short outages:** after a dropped connection or an HTTP 5xx or 429 error, LowForge retries for about 100 seconds instead of about 2 to 30.
+- **Runs that ended at once** after a stopped stream (too long or repeating) or an oversized answer from the sandbox now continue.
 - **Cancelling a background job right after its start:** the sandbox could stop answering, or cancel a different job. It now cancels only the job that was named and keeps the variables of the session.
 - **Annotations in the agent's code:** code in the sandbox ran as if it started with `from __future__ import annotations`. Classes that read their annotations when they are created, for example with `dataclasses` or `pydantic`, saw text instead of types. The same code now behaves as in a normal Python session.
 

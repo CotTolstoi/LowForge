@@ -68,11 +68,12 @@ def run_doctor(
                 },
             })
         else:
-            loaded_cfg = load_config(discovered, cwd=work_dir, home=home)
+            loaded_cfg = load_config(config_path, cwd=work_dir, home=home)
             checks.append({
                 "name": "config",
-                "status": "ok",
+                "status": "warn" if loaded_cfg["warnings"] else "ok",
                 "detail": {
+                    **({"message": " ".join(loaded_cfg["warnings"])} if loaded_cfg["warnings"] else {}),
                     "path": loaded_cfg["path"],
                     "default_provider": loaded_cfg["defaults"].get("provider") or "",
                     "providers_count": len(loaded_cfg["providers"]),

@@ -581,7 +581,10 @@ class Verification:
         skip_untouched_js=(self.project.get('command_sandbox','none')=='none' and shutil.which('node') is None)
         scripts=[]
         for name in names:
-            path=safe(root,name)
+            try:path=safe(root,name)
+            except ValueError:
+                if name in changed_set:raise
+                continue  # the project already had this unusual name, for example aux.py
             if not path.is_file():continue
             suffix=path.suffix.lower()
             if suffix in ('.py','.pyw','.json'):
@@ -591,7 +594,9 @@ class Verification:
                     else:ast.parse(text,filename=name)
                 except UnicodeError as error:
                     if name in changed_set:problems.append(name+': '+str(error))  # else it was like that before the run
-                except (ValueError,SyntaxError) as error:problems.append(name+': '+str(error))
+                except (ValueError,SyntaxError) as error:
+                    # An untouched .json may hold comments on purpose, for example tsconfig.json.
+                    if name in changed_set or suffix!='.json':problems.append(name+': '+str(error))
             if suffix in ('.js','.mjs','.cjs') and not (skip_untouched_js and name not in changed_set):scripts.append(['node','--check',name])
             if suffix=='.html':
                 parser=Assets();parser.feed(self.workspace.text(name))
@@ -659,6 +664,9 @@ class Verification:
         if problems:return False,'Структурні помилки:\n'+'\n'.join(problems)
         if scripts:
             ok,report=self.check(root,scripts)
+            if (not ok and re.search(r'node\\*": executable file not found|node: (?:command )?not found',report)
+                    and not any(command[-1] in changed_set for command in scripts)):
+                ok,report=True,'JavaScript не перевірено: у пісочниці немає node, а ці файли не змінено.'
             return ok,report+('\n'+warning_report if warning_report else '')
         return True,'Синтаксис і локальні ресурси: OK'+('\n'+warning_report if warning_report else '')
 

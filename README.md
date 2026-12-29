@@ -92,7 +92,7 @@ A listed test is not always a bug: a correct change can make an old test outdate
 
 ## Configuration
 
-LowForge looks for `--config`, then `.lowforge.toml` in the target repository, then `~/.config/lowforge/config.toml`. `lowforge init` writes a template with DeepSeek, Gemini, and two local servers (Strata and Ollama).
+LowForge reads the file given with `--config`, or else `~/.config/lowforge/config.toml`. A `.lowforge.toml` in the target repository can add `[defaults]` and `[guardrails]`, but its `[providers]` are ignored, because a repository could otherwise send your keys to any server. Use `--config` for such a file only if you trust it. `lowforge init` writes a template with DeepSeek, Gemini, and two local servers (Strata and Ollama).
 
 ```toml
 schema_version = 1

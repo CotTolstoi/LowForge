@@ -133,6 +133,14 @@ def safe(root, name):
     return result
 
 
+def linked_part(root, name):
+    """The first part of a project path that is a link; links are not copied, so a write through one cannot be delivered."""
+    if root is None:
+        return None
+    parts = name.split('/')
+    return next((p for p in ('/'.join(parts[:i + 1]) for i in range(len(parts))) if linked(Path(root) / p)), None)
+
+
 def safe_spec_smoke(root):
     """Narrow allow-list for .lowforge/spec_smoke_test.py; rejects symlinks and all other .lowforge paths."""
     root = Path(root).resolve()
@@ -446,6 +454,7 @@ class Workspace:
             raise ValueError('Папка даних роутера має бути поза проєктом')
         self.oversized_skipped = []
         entries, oversized_assets = _scan_entries(self.root, skipped=self.oversized_skipped)
+        self._source_oversized = frozenset(self.oversized_skipped)
         self._index_cache_key=None
         self._index_cache_value=''
         self._index_stat_signatures={}
@@ -1189,15 +1198,20 @@ class Workspace:
             self._baseline_hashes = dict(self.before) if isinstance(self.before, dict) else {}
             if not isinstance(self.before, dict) or files(self.root, skipped=self.oversized_skipped) != self.before:
                 raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
+        self._source_oversized = frozenset(self.oversized_skipped)
         self.checkpoint()
         return self
 
     def changes(self):
         if not getattr(self, '_lazy_mode', False):
-            after = files(self.work)
-            return sorted(n for n in self.before.keys() | after.keys() if self.before.get(n) != after.get(n))
-        work_entries, _ = _scan_entries(self.work)
-        changed = []
+            large = []
+            after = files(self.work, skipped=large)
+            return sorted({n for n in self.before.keys() | after.keys() if self.before.get(n) != after.get(n)}
+                          | set(large) - self._source_oversized)
+        large = []
+        work_entries, _ = _scan_entries(self.work, skipped=large)
+        # A new file over the size limit is not indexed, but the change may need it.
+        changed = [n for n in large if n not in self._source_oversized and n not in self._work_stats]
         for rel in self._work_stats.keys() - work_entries.keys():
             changed.append(rel)
         for rel, (path_str, sz, mt, ct, ino) in work_entries.items():

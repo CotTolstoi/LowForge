@@ -748,7 +748,7 @@ class Router:
         def send():
             try:
                 result['value']=profile_request(model,key,payload,telemetry=metric,stop=self.stop,
-                    response_limit_bytes=1024*1024 if role=='code' and not payload.get('stream') else 8*1024*1024,
+                    response_limit_bytes=1024*1024 if role=='code' and not payload.get('stream') else 32*1024*1024,
                     transport=self.transport,http_pool=self._http_pool)
             except Exception as error:result['error']=error
             finally:done.set()

@@ -71,8 +71,13 @@ def retry_delay(retry_number,retry_after=0,overloaded=False):
     return round(max(jitter,min(86400.0,max(0.0,float(retry_after or 0)))),3)
 
 
+OUTAGE_KINDS=('http','connection','connection_reset','dns')
+
+
 def wait_before_retry(stop,error,retry_number,log):
-    delay=retry_delay(retry_number,getattr(error,'retry_after',0),getattr(error,'status_code',None) in (429,503))
+    # One quick retry is enough for a dropped connection; a server that restarts needs longer.
+    slow=getattr(error,'status_code',None) in (429,503) or retry_number>1 and getattr(error,'kind',None) in OUTAGE_KINDS
+    delay=retry_delay(retry_number,getattr(error,'retry_after',0),slow)
     log(f'Повтор запиту через {delay:.2f} с · спроба {retry_number+1} · Retry-After '
         f'{float(getattr(error,"retry_after",0) or 0):.2f} с')
     if stop.wait(delay):raise Cancelled()
@@ -1547,7 +1552,7 @@ class Engine:
                     failure_kinds.append(error.kind)
                     # A different kind of failure is often progress, for example a reply with a typo after one that was cut off.
                     if (not project.get('fast_path') and error.retryable
-                            and failure_kinds.count(error.kind)<3 and response_failures<6
+                            and failure_kinds.count(error.kind)<(5 if error.kind in OUTAGE_KINDS else 3) and response_failures<6
                             and router.calls < router.limit):
                         retry_metrics['protocol']+=1
                         feedback = 'The last API response failed: ' + str(error)
@@ -1579,7 +1584,8 @@ class Engine:
                         deferred_steps+=1
                         continue
                     raise
-                guardrails.check_cost(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)) + getattr(router, 'unreported_cost_usd', 0.0))
+                if not answer.get('finish'):  # a finishing reply is already paid for; the next request is checked above
+                    guardrails.check_cost(getattr(router, 'cost_usd', router.usage.get('cost_usd', 0.0)) + getattr(router, 'unreported_cost_usd', 0.0))
                 step_tokens = (int(router.usage.get('input_tokens', 0)) + int(router.usage.get('output_tokens', 0))) - tokens_before
                 guardrails.check_step_tokens(step_tokens)
                 guardrails.check_step_timeout(time.monotonic() - step_started)
@@ -2382,7 +2388,8 @@ class Engine:
                         # The model keeps finishing although tests that it ran still fail, for example because they need
                         # a network: more requests change nothing, so the change is delivered as unverified.
                         if (error.kind!='loop_detected' or self.final_verifier is not None or not workspace.changes()
-                                or getattr(repl_session.verification,'failed_selected_rev',None)!=cur_rev):
+                                or getattr(repl_session.verification,'failed_selected_rev',None)!=cur_rev
+                                and not repl_session.verification.passing_digest(cur_rev)):
                             raise
                         stuck,blocker=True,str(error)
                     if (blocker and self.final_verifier is None and workspace.changes()

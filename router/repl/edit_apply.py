@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, atomic, encode_like, safe, safe_spec_smoke
+from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, atomic, encode_like, linked_part, safe, safe_spec_smoke
 from .host_checks import ruff_check, syntax_check
 from .source_reader import _line_hash
 from .source_text import read_source, split_lines
@@ -409,6 +409,9 @@ def apply_batch(
         is_spec_smoke = allow_spec_smoke and _normalize_rel_path(path) == SPEC_SMOKE_PATH
         try:
             target = safe_spec_smoke(workspace.work) if is_spec_smoke else safe(workspace.work, path)
+            if not is_spec_smoke and (link := linked_part(getattr(workspace, "root", None), path)):
+                raise ValueError(f"{link} is a symbolic link in the project, so this path cannot be written. "
+                                 "Change the file it points to instead.")
             if guard is not None and not is_spec_smoke:
                 guard(file_actions)
         except ValueError as err:

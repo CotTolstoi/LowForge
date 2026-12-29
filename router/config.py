@@ -287,14 +287,35 @@ def _normalize_provider(
     return validated
 
 
+def _user_config(home: Path | None) -> Path | None:
+    candidate = default_config_path(home)
+    return candidate.resolve() if candidate.is_file() else None
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except tomllib.TOMLDecodeError as error:
+        raise ValueError(f"Invalid TOML in {path}: {error}") from error
+    _reject_plaintext_secrets(data, "root")
+    return data
+
+
 def load_config(
     path: Path | str | None = None,
     *,
     cwd: Path | None = None,
     home: Path | None = None,
 ) -> dict[str, Any]:
-    """Load and validate TOML config using stdlib tomllib."""
+    """Load and validate TOML config using stdlib tomllib.
+
+    A `.lowforge.toml` found in the project adds only its [defaults] and [guardrails] to the user's own config. Its
+    [providers] are ignored: a cloned project could otherwise send any environment variable to any server as the key.
+    """
     resolved = discover_config_path(path, cwd=cwd, home=home)
+    from_project = path is None or not str(path).strip()
+    from_project = from_project and resolved is not None and resolved != _user_config(home)
+    warnings: list[str] = []
     if resolved is None:
         return {
             "path": None,
@@ -302,15 +323,20 @@ def load_config(
             "defaults": dict(DEFAULT_DEFAULTS),
             "guardrails": dict(DEFAULT_GUARDRAILS),
             "providers": {},
+            "warnings": warnings,
         }
-    raw_text = resolved.read_text(encoding="utf-8-sig")
-    try:
-        data = tomllib.loads(raw_text)
-    except tomllib.TOMLDecodeError as error:
-        raise ValueError(f"Invalid TOML in {resolved}: {error}") from error
-    if not isinstance(data, dict):
-        raise ValueError(f"Config {resolved} must be a TOML table")
-    _reject_plaintext_secrets(data, "root")
+    data = _read_toml(resolved)
+    if from_project:
+        user_path = _user_config(home)
+        user = _read_toml(user_path) if user_path is not None else {}
+        if data.get("providers"):
+            warnings.append(f"[providers] in {resolved} is ignored, because a project could send your keys to any server. "
+                            "Put providers in your user config, or pass this file with --config if you trust it.")
+        for section in ("defaults", "guardrails"):
+            own, project = user.get(section), data.get(section)
+            if isinstance(own, dict) and (project is None or isinstance(project, dict)):
+                data[section] = {**own, **(project or {})}
+        data["providers"] = user.get("providers")
 
     schema_version = data.get("schema_version", DEFAULT_SCHEMA_VERSION)
     if type(schema_version) is not int or schema_version != DEFAULT_SCHEMA_VERSION:
@@ -332,9 +358,9 @@ def load_config(
         providers[pname] = _normalize_provider(pname, praw, defaults)
 
     if defaults["provider"] and defaults["provider"] not in providers:
-        raise ValueError(f"defaults.provider {defaults['provider']!r} is not defined in [providers]")
+        raise ValueError(" ".join([f"defaults.provider {defaults['provider']!r} is not defined in [providers].", *warnings]))
     if defaults["audit_provider"] and defaults["audit_provider"] not in providers:
-        raise ValueError(f"defaults.audit_provider {defaults['audit_provider']!r} is not defined in [providers]")
+        raise ValueError(" ".join([f"defaults.audit_provider {defaults['audit_provider']!r} is not defined in [providers].", *warnings]))
 
     return {
         "path": str(resolved),
@@ -342,6 +368,7 @@ def load_config(
         "defaults": defaults,
         "guardrails": guardrails,
         "providers": providers,
+        "warnings": warnings,
     }
 
 

@@ -32,11 +32,11 @@ class ChatStream:
             self.metric['decoded_text_bytes']=self.metric.get('decoded_text_bytes',0)+len(text.encode('utf-8'))
         # Independent memory ceiling when upstream ignores its token budget.
         if self.generated_bytes>self.max_tokens*4:
-            self.fail('Streaming output exceeded the local byte budget','output_limit')
+            self.fail('Streaming output exceeded the local byte budget','output_limit',True)
         tail=(self.tails.get(field,'')+text)[-8192:];self.tails[field]=tail
         for width in range(128,min(1024,len(tail)//8)+1):
             if tail.endswith(tail[-width:]*8):
-                self.fail('Repeated output stopped before applying any actions','repetition')
+                self.fail('Repeated output stopped before applying any actions','repetition',True)
         if text and self.metric.get('time_to_first_token_seconds') is None:
             self.metric['time_to_first_token_seconds']=round(time.monotonic()-self.started,6)
 
