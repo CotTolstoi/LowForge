@@ -256,12 +256,12 @@ def _run_repl_child(
                 expression = tree.body[-1] if tree.body else None
                 if isinstance(expression, ast.Expr):
                     tree.body.pop()
-                    exec(compile(tree, "<py_repl>", "exec"), namespace)
-                    value = eval(compile(ast.Expression(expression.value), "<py_repl>", "eval"), namespace)
+                    exec(compile(tree, "<py_repl>", "exec", dont_inherit=True), namespace)
+                    value = eval(compile(ast.Expression(expression.value), "<py_repl>", "eval", dont_inherit=True), namespace)
                     if value is not None and not any(value is item for item in tests.completed):
                         print(repr(value))
                 else:
-                    exec(compile(tree, "<py_repl>", "exec"), namespace)
+                    exec(compile(tree, "<py_repl>", "exec", dont_inherit=True), namespace)
         except BaseException as error:
             resp["status"] = "error"
             trace = admit(traceback.format_exc(), blobs, kind="traceback", turn_id=turn)
@@ -362,6 +362,7 @@ class ForkServer:
 
         self.repl_slot: _ChildSlot | None = None
         self.pytest_slot: _ChildSlot | None = None
+        self.cancelled_job = ""  # a cancel can arrive before the job that it names
         self.sigchld_r, self.sigchld_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         self._prev_wakeup_fd = signal.set_wakeup_fd(self.sigchld_w, warn_on_full_buffer=False)
         self._prev_sigchld = signal.signal(signal.SIGCHLD, lambda _s, _f: None)
@@ -541,6 +542,14 @@ class ForkServer:
             pass
         return _ChildSlot(pid=pid, pgid=pid, sock=parent_end, rev=revision, busy=False)
 
+    @staticmethod
+    def _cancelled_response(job_id: str | None) -> dict[str, Any]:
+        return {
+            "status": "error", "job_id": job_id, "stdout": "", "stderr": "",
+            "error": {"type": "ExecutionCancelled", "message": "Execution cancelled", "tb": ""},
+            "blobs_created": [], "duration_ms": 0, "repl_restarted": False,
+        }
+
     def _await_slot_response(
         self,
         slot_attr: str,
@@ -594,21 +603,11 @@ class ForkServer:
                         cmsg = recv_frame(self.cancel_sock)
                         if cmsg is not None and cmsg.get("op") == "cancel":
                             send_frame(self.cancel_sock, {"status": "ok"})
+                            self.cancelled_job = str(cmsg.get("job_id") or "")
+                            if slot_attr == "repl_slot" and self.cancelled_job and job_id and self.cancelled_job != job_id:
+                                continue  # meant for another job, which is over or has not started yet
                             self._reap_slot(slot_attr)
-                            return {
-                                "status": "error",
-                                "job_id": job_id,
-                                "stdout": "",
-                                "stderr": "",
-                                "error": {
-                                    "type": "ExecutionCancelled",
-                                    "message": "Execution cancelled",
-                                    "tb": "",
-                                },
-                                "blobs_created": [],
-                                "duration_ms": 0,
-                                "repl_restarted": False,
-                            }
+                            return self._cancelled_response(job_id)
                     elif key.data == "slot":
                         try:
                             resp = recv_frame(slot.sock)
@@ -671,6 +670,8 @@ class ForkServer:
         timeout_sec = float(req.get("timeout_sec", 30))
 
         if op == "exec":
+            if self.cancelled_job and req.get("job_id") == self.cancelled_job:
+                return self._cancelled_response(self.cancelled_job)
             if self.repl_slot is not None and self.repl_slot.rev != revision:
                 self._reap_slot("repl_slot")
             if self.repl_slot is None:
@@ -721,8 +722,10 @@ class ForkServer:
                     assert self.cancel_sock is not None
                     msg = recv_frame(self.cancel_sock)
                     if msg is not None and msg.get("op") == "cancel":
-                        self._reap_slot("repl_slot")
-                        self._reap_slot("pytest_slot")
+                        self.cancelled_job = str(msg.get("job_id") or "")
+                        if not self.cancelled_job:  # a named job is over or has not started: keep the variables
+                            self._reap_slot("repl_slot")
+                            self._reap_slot("pytest_slot")
                         send_frame(self.cancel_sock, {"status": "ok"})
                 elif key.data == "ctrl":
                     req = recv_frame(self.ctrl_sock)
@@ -732,6 +735,7 @@ class ForkServer:
                         return
                     resp = self.handle_request(req)
                     send_frame(self.ctrl_sock, resp)
+                    break  # it may have read the other events of this list; reading one twice would block forever
 
     def close(self) -> None:
         self._reap_slot("repl_slot")

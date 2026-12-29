@@ -2,6 +2,14 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+These fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
+
+### Fixed
+- **Cancelling a background job right after its start:** the sandbox could stop answering, or cancel a different job. It now cancels only the job that was named and keeps the variables of the session.
+- **Annotations in the agent's code:** code in the sandbox ran as if it started with `from __future__ import annotations`. Classes that read their annotations when they are created, for example with `dataclasses` or `pydantic`, saw text instead of types. The same code now behaves as in a normal Python session.
+
 ## [1.7.12] - 2026-12-28
 
 Release `v1.7.12` fixes one more case where a finished change was lost. The sandbox code did not change, so an image built for `1.7.11` keeps working.

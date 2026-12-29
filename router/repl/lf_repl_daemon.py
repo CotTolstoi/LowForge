@@ -253,12 +253,12 @@ class Daemon:
                     expression = tree.body[-1] if tree.body else None
                     if isinstance(expression, ast.Expr):
                         tree.body.pop()
-                        exec(compile(tree, "<py_repl>", "exec"), self.namespace)
-                        value = eval(compile(ast.Expression(expression.value), "<py_repl>", "eval"), self.namespace)
+                        exec(compile(tree, "<py_repl>", "exec", dont_inherit=True), self.namespace)
+                        value = eval(compile(ast.Expression(expression.value), "<py_repl>", "eval", dont_inherit=True), self.namespace)
                         if value is not None and not any(value is item for item in self.tests.completed):
                             print(repr(value))
                     else:
-                        exec(compile(tree, "<py_repl>", "exec"), self.namespace)
+                        exec(compile(tree, "<py_repl>", "exec", dont_inherit=True), self.namespace)
         except BaseException as error:
             signal.setitimer(signal.ITIMER_REAL, 0)
             result["status"] = "timeout" if isinstance(error, ExecutionTimeout) else "error"
