@@ -5,6 +5,7 @@ import pytest
 
 from router.repl.hooks import Progress
 from router.repl.pytest_digest import TestDigest
+from router.repl.session import Session
 from router.repl.verification_state import VerificationState
 from test_v174_run_lifecycle import FINISH, GOOD, PATCH, drive, edit, py, submit  # noqa: F401
 
@@ -53,7 +54,8 @@ def test_the_finish_is_let_through_only_after_two_refusals_and_a_pass() -> None:
     assert checks.unresolved_failures("r") is None
 
 
-def test_a_folder_that_can_never_pass_does_not_use_up_the_run(drive) -> None:  # noqa: F811
+def test_a_folder_that_can_never_pass_does_not_use_up_the_run(drive, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(Session, "_older_failures", lambda *_: ("", False))  # else the first run would already do
     result = drive([PATCH, run(""), run("test_a.py", "test_b.py"), GOOD, FINISH, run("test_a.py"), FINISH, run("test_b.py"), *[FINISH] * 3], FILES)
     assert result.run["status"] == "done" and result.left == []
     assert result.run["verification_status"] == "unverified"

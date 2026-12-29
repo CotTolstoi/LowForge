@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import difflib
 import hashlib
 import re
@@ -32,7 +32,7 @@ from .hooks import PATCH_GATE_TIME_FRACTION, CompletionLoop, Progress
 from .host_checks import pyrefly_check, ruff_check
 from .host_rpc import HostRpcServer
 from .ingress import admit
-from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log
+from .pytest_digest import MISSING_FIXTURE, FailureGroup, TestDigest, filter_pytest_log
 from .repo_index import RepoGraph, build_repo_ast_index
 from .skills import SAFE_STEM, Skills
 from .source_text import read_source, split_lines
@@ -441,6 +441,8 @@ def repl_revision(workspace_work: Path, *, workspace: Any = None) -> str:
     return fingerprint(snapshot)
 
 
+NOT_INSTALLED = {MISSING_FIXTURE, "FileNotFoundError", "PermissionError", "ConnectionError", "ConnectionRefusedError", "socket.gaierror"}
+ABOUT_TESTS = re.compile(r"(?i)\b(?:fail|broken|red)\w*\s+(?:\w+\s+){0,2}tests?\b|\btests?\s+(?:\w+\s+){0,2}(?:fail|broken|pass|red\b|green)|\b(?:fix|repair)\w*\s+(?:\w+\s+){0,3}tests?\b")
 _ENV_SUITE_ERROR_RE = re.compile(
     r"ConnectionError|NameResolutionError|Temporary failure in name resolution|"
     r"Network is unreachable|httpbin|pytest timed out|Read-only file system|"
@@ -523,6 +525,8 @@ class Session:
         self.history = ToolHistory()
         self.history.capability_profile = self.capability_profile.name
         self.run_window = run_window
+        self.goal = str(goal or "")
+        self.older_failures: tuple[str, list[str]] = ("", [])  # failed tests that did not count, and their revision
         self.project_changes: Any = None  # the Workspace that knows the original project, set by the engine
         self._results_before: dict[str, Any] = {}  # test file -> its results on the original project
         self.patch_gate = bool(patch_gate)
@@ -851,9 +855,14 @@ class Session:
                     )
                 except Exception:
                     pass
+        older_note, only_older = self._older_failures(digests, revision)
+        for row in digests:
             data = dict(row)
             groups = [FailureGroup(**group) for group in data.pop("failure_groups")]
             digest = TestDigest(**data, failure_groups=groups)
+            if only_older and digest.passed and (digest.failed or digest.errors):
+                # The rest passed, and these say nothing about the change. The model still sees them.
+                digest = replace(digest, failed=0, errors=0, failure_groups=[])
             if digest.workspace_rev == revision:
                 synthetic_no_targets = (
                     digest.passed == 0
@@ -892,7 +901,7 @@ class Session:
                         )
                     elif not _is_empty_zero_test_overwrite(self.verification.selected_digest, digest):
                         self.verification.selected_digest = digest
-        redirect = reset_note + self._older_failures_note(digests, revision)
+        redirect = reset_note + older_note
         if answer["_repl_tool"] in ("py_repl", "py_poll"):
             ids = result.get("blobs_created", [])
             streams = {row["kind"]: row["char_len"] for row in self.blobs.list()
@@ -979,6 +988,7 @@ class Session:
                 nodeids = item.pop("passed_nodeids", None)
                 item.pop("targets", None)
                 item.pop("k_expr", None)
+                item.pop("unfinished", None)  # named in the log
                 if isinstance(nodeids, list):
                     item["passed_nodeids_count"] = len(nodeids)
                 elif "passed_nodeids_count" not in item:
@@ -987,28 +997,53 @@ class Session:
             text += "\n" + render_result({"test_digests": compact_digests})
         return text + redirect
 
-    def _older_failures_note(self, digests: list[dict[str, Any]], revision: str) -> str:
-        """Name the failed tests that also fail without the change, so that no code is changed for their sake."""
+    def _older_failures(self, digests: list[dict[str, Any]], revision: str) -> tuple[str, bool]:
+        """Name the failed tests that also fail without the change, so that no code is changed for their sake.
+
+        Also whether these are all of the failures, so that they do not have to pass before the task is finished.
+        """
         from ..providers import Cancelled
         from . import regression
 
         failing = [row for row in digests if row.get("workspace_rev") == revision and (row.get("failed") or row.get("errors"))]
         log = "\n".join(str(row.get("filtered_log") or "") for row in failing)
         if not log or getattr(self, "project_changes", None) is None or self.profile.mode == "lite" or not regression.enabled():
-            return ""
+            return "", False
         try:
             old, all_of_them = regression.failed_before(self, self.project_changes, revision, log, self._results_before)
         except Cancelled:
             raise
         except Exception:  # an extra check must never cost a run
-            return ""
+            return "", False
         if not old:
-            return ""
+            return "", False
         # A long log is shortened, and then some failures are not in it.
         all_of_them = all_of_them and len(old) >= sum((row.get("failed") or 0) + (row.get("errors") or 0) for row in failing)
+        # After the fifth failure the other tests do not run at all, so nothing is known about them.
+        free = all_of_them and "[INCOMPLETE" not in log and self._cannot_start_here(failing) and not self._task_names_tests(old)
+        if free:
+            self.older_failures = (revision, old)
         return ("\n[HARNESS HOOK] " + ("All of these failures are older than your change: they" if all_of_them else "These tests")
                 + " also fail on the original project: " + ", ".join(old[:10]) + (f" (+{len(old) - 10} more)" if len(old) > 10 else "")
-                + ". Do not change code only to make them pass, unless the task asks for it.")
+                + ". Do not change code only to make them pass, unless the task asks for it."
+                + (" They do not keep you from finishing." if free else ""), free)
+
+    def _cannot_start_here(self, failing: list[dict[str, Any]]) -> bool:
+        """Whether the sandbox kept these tests from starting. One that ran and failed may be the very test that the task is about."""
+        def reason(group: dict[str, Any]) -> bool:
+            if group["exception_type"] == "ModuleNotFoundError":
+                missing = re.search(r"No module named '([^'.]+)", group["traceback"])
+                return bool(missing) and not any((folder / name).exists() for folder in (self.workspace, self.workspace / "src")
+                                                 for name in (missing[1], missing[1] + ".py"))
+            return group["exception_type"] in NOT_INSTALLED
+        return all(not row.get("failed") and sum(group["count"] for group in row["failure_groups"]) == row["errors"]
+                   and all(map(reason, row["failure_groups"])) for row in failing)
+
+    def _task_names_tests(self, tests: list[str]) -> bool:
+        """Whether the task may be about these failed tests."""
+        goal = getattr(self, "goal", "")
+        return bool(ABOUT_TESTS.search(goal)) or any(
+            word in goal for test in tests for word in (Path(test.partition("::")[0]).stem, test.rpartition("::")[2].partition("[")[0]) if word)
 
     def _repl_reset_note(self, op: str, revision: str, result: dict[str, Any]) -> str:
         """Every new workspace revision, timeout or crash starts a fresh interpreter; say so when it matters."""

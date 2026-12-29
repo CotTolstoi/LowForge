@@ -82,7 +82,7 @@ def test_coverage_is_switched_off_only_when_its_plugin_exists(tmp_path: Path, mo
     tools.run_dir, tools.workspace = tmp_path, tmp_path
     tools._command(["-q", "--", "test_a.py"], 20)
     tools._command(["tests/runtests.py"], 20, pytest=False)
-    assert seen[0][1:] == ["-m", "pytest", *(["--no-cov"] if installed else []), "-q", "--", "test_a.py"]
+    assert seen[0][1:] == ["-m", "pytest", "-p", "lf_progress_writer", *(["--no-cov"] if installed else []), "-q", "--", "test_a.py"]
     assert seen[1][1:] == ["tests/runtests.py"]
 
 

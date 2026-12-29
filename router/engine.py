@@ -2554,6 +2554,10 @@ class Engine:
                         'own_check':own_check}
                     if final_digest and final_digest.skipped:
                         run['verification_evidence']['tests_skipped']=final_digest.skipped
+                    if final_digest and final_digest.unfinished:
+                        run['verification_evidence']['test_files_not_finished']=final_digest.unfinished[:20]
+                    if final_digest and getattr(repl_session,'older_failures',('',[]))[0]==final_digest.workspace_rev:
+                        run['verification_evidence']['tests_failing_before_change']=repl_session.older_failures[1][:20]
                 if evidence_notes:
                     run['verification_evidence']={**(run.get('verification_evidence') or {}),**evidence_notes}
                 run['completion_basis']=('behavioral_check' if has_test_evidence else

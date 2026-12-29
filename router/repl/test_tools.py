@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import logging
 import os
 import re
@@ -34,6 +35,21 @@ _PROBE_EXCLUDED_DIRS = {
     "node_modules", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".eggs",
 }
 
+PROGRESS_LINE = "lf-progress: "
+HANGING = 20  # seconds without a result after which a stopped test is reported as failed and not only as slow
+# Results of a run that is stopped by its time limit would be lost with pytest's own report.
+PROGRESS_PLUGIN = """import json, os, time
+_out = open(os.environ["LF_PROGRESS"], "a", encoding="utf-8", buffering=1)
+def _write(*row):
+    _out.write(json.dumps([time.time(), *row]) + "\\n")
+def pytest_collection_finish(session):
+    _write("files", list(dict.fromkeys(item.nodeid.partition("::")[0] for item in session.items)))
+def pytest_runtest_logstart(nodeid, location):
+    _write("start", nodeid)
+def pytest_runtest_logreport(report):
+    if report.failed or report.skipped or report.when == "call":
+        _write(report.outcome, report.nodeid)
+"""
 # Imports every module. A package that the project itself declares but that is not installed here is not the change's fault.
 SMOKE_DRIVER = """import importlib, pathlib, re, sys, traceback
 here = pathlib.Path.cwd()
@@ -460,6 +476,52 @@ def _resolve_unittest_k(
     return [], hint
 
 
+def _progress(path: Path) -> dict[str, Any]:
+    """What a stopped pytest run had done: counts, failed tests, the test it was in, and the files it did not finish."""
+    counts = {"passed": 0, "failed": 0, "skipped": 0}
+    files, failed, current, since, entered = [], [], "", 0.0, 0.0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            when, kind, value = json.loads(line)
+        except ValueError:  # the last line may be cut
+            continue
+        if kind == "files":
+            files = value
+        elif kind == "start":
+            if value.partition("::")[0] != current.partition("::")[0]:
+                entered = when
+            current, since = value, when
+        else:
+            counts[kind] += 1
+            if kind == "failed" and value not in failed:
+                failed.append(value)
+    name, now = current.partition("::")[0], time.time()
+    return {**counts, "failed_tests": failed[:20], "current": current, "silent": round(now - since) if current else 0,
+            "file_seconds": round(now - entered) if current else 0, "unfinished": files[files.index(name):] if name in files else files}
+
+
+def _use_progress(digest: TestDigest, reached: dict[str, Any]) -> str:
+    """Put the results of a stopped run into its digest, and say how to go on."""
+    digest.unfinished = reached["unfinished"]
+    current, silent = reached["current"], reached["silent"]
+    if not current:
+        return "\n[It was still loading the test files. Choose fewer of them.]" if not digest.unfinished else ""
+    digest.passed, digest.failed, digest.skipped = reached["passed"], reached["failed"], reached["skipped"]
+    hanging = silent >= HANGING
+    # Slow tests say nothing against the change. A run of the whole suite stays unusable, because its first files may have nothing to do with it.
+    digest.errors = int(hanging or not (digest.passed or digest.failed) or digest.scope == "all")
+    digest.failure_groups = [FailureGroup("StoppedRun", test.partition("::")[0], "failed before the time limit; run it alone for its traceback", test)
+                             for test in reached["failed_tests"]]
+    if hanging:
+        digest.failure_groups.append(FailureGroup("NoResult", current.partition("::")[0], f"no result after {silent}s", current))
+    rest = digest.unfinished[1:]
+    return (f"\n[Until then {digest.passed} passed and {digest.failed} failed. "
+            + (f"{current} gave no result for {silent}s, so it may hang. " if hanging else
+               f"It was in {current.partition('::')[0]}, which had taken {reached['file_seconds']}s. ")
+            + (f"Not run: {', '.join(rest[:12])}{f' (+{len(rest) - 12} more)' if len(rest) > 12 else ''}. " if rest else "")
+            + "The same call would stop again: run what is missing separately, and only the part of the slow file that matters.]")
+
+
 class TestTools:
     __test__ = False
 
@@ -551,8 +613,15 @@ class TestTools:
         elif layout:
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [*layout, env.get("PYTHONPATH", "")]))
         # A project that sets "--cov" by default would write .coverage and reports into the read-only workspace and stop there.
+        progress = self.run_dir / f"progress-{uuid4().hex}.jsonl"
+        if pytest:
+            plugins = self.run_dir / "plugins"
+            plugins.mkdir(exist_ok=True)
+            (plugins / "lf_progress_writer.py").write_text(PROGRESS_PLUGIN, encoding="utf-8")
+            env["LF_PROGRESS"] = str(progress)
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, [env.get("PYTHONPATH", ""), str(plugins)]))
         no_cov = ["--no-cov"] if pytest and importlib.util.find_spec("pytest_cov") else []
-        command = [sys.executable, *(["-m", "pytest", *no_cov] if pytest else []), *args]
+        command = [sys.executable, *(["-m", "pytest", "-p", "lf_progress_writer", *no_cov] if pytest else []), *args]
         process = subprocess.Popen(command,
                                    cwd=folder, env=env, start_new_session=os.name == "posix",
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -583,6 +652,12 @@ class TestTools:
                 raise
             status = 130 if isinstance(error, InterruptedError) else 124
             output += b"\npytest cancelled\n" if status == 130 else b"\npytest timed out\n"
+        try:
+            if status == 124 and progress.is_file():
+                output += b"\n" + PROGRESS_LINE.encode() + json.dumps(_progress(progress)).encode() + b"\n"
+        except (OSError, ValueError):
+            pass
+        progress.unlink(missing_ok=True)
         return status, output.decode("utf-8", errors="replace"), time.monotonic() - started
 
     def smoke_imports(self, paths: list[str]) -> list[str]:
@@ -724,6 +799,9 @@ class TestTools:
     def _run(self, targets: list[str] | None, k: str | None, *args: Any, **kwargs: Any) -> TestDigest:
         digest = self._run_tests(targets, k, *args, **kwargs)
         digest.targets, digest.k_expr = [str(t) for t in targets or []], k or ""
+        if digest.unfinished and not (digest.failed or digest.errors):  # the others still have to run
+            digest.targets = [t for t in digest.targets if not any(
+                name == t.partition("::")[0] or name.startswith(t.rstrip("/") + "/") for name in digest.unfinished)]
         return digest
 
     def _run_tests(self, targets: list[str] | None, k: str | None, maxfail: int, timeout: int,
@@ -827,6 +905,8 @@ class TestTools:
             if k:
                 args.extend(("-k", k))
             run_targets = list(paths)
+            if paths:  # one test file that needs a missing package must not keep the others from running
+                args.append("--continue-on-collection-errors")
             has_spec_smoke = (self.workspace / ".lowforge" / "spec_smoke_test.py").is_file()
             if not paths and has_spec_smoke:
                 args.extend(["-o", f"norecursedirs={SPEC_SMOKE_NORECURSEDIRS}"])
@@ -836,7 +916,8 @@ class TestTools:
             effective_scope = "selected" if paths or k else "all"
 
         status, log, elapsed = self._command([*args, "--", *run_targets], timeout, cancelled=cancelled)
-        if status in (3, 4) or (status == 2 and (not xml.exists() or "Warning" in log)):
+        if status in (3, 4) or (status == 2 and (not xml.exists() or "Warning" in log)) or (
+                status == 1 and re.search(r"(?m)^ERROR [^\s:]+\.py\b", log) and re.search(r"(?m)^E\s+\S*Warning\b", log)):
             xml.unlink(missing_ok=True)
             status, log, retry_elapsed = self._command(
                 ["-W", "default", "-o", "filterwarnings=default", *args, "--", *run_targets],
@@ -844,6 +925,7 @@ class TestTools:
                 cancelled=cancelled,
             )
             elapsed += retry_elapsed
+        log, _, reached = log.partition("\n" + PROGRESS_LINE)
         blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status})
         try:
             digest = parse_junit(xml, revision, effective_scope, elapsed, blob, self.workspace)
@@ -862,7 +944,8 @@ class TestTools:
             digest.filtered_log = ("[These tests need a fixture that does not exist here, usually from a pytest plugin that is not "
                                    "installed. They say nothing about your change: run other tests.]\n" + digest.filtered_log)
         if status == 124:
-            digest.filtered_log = f"[test run stopped after its {timeout}s time limit]\n{digest.filtered_log}"
+            note = _use_progress(digest, json.loads(reached)) if reached.strip() else ""
+            digest.filtered_log = f"[test run stopped after its {timeout}s time limit]{note}\n{digest.filtered_log}"
         elif stopped := re.search(r"^!+ stopping after (\d+) failures !+$", log, re.M):
             digest.filtered_log = (
                 f"[INCOMPLETE: pytest stopped after {stopped[1]} failures; the remaining tests did NOT run and may fail too. "

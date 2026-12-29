@@ -41,6 +41,7 @@ class TestDigest:
     filtered_log: str = ""
     targets: list[str] | None = None  # selector of this run; None when the runtime image predates it
     k_expr: str = ""
+    unfinished: list[str] = field(default_factory=list)  # test files that a time limit kept from running, or from running to the end
 
     def __repr__(self) -> str:
         groups = self.failure_groups
