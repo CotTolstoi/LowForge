@@ -404,6 +404,8 @@ def run_checks(root, commands, timeout, stop, log, sandbox=None):
                 return False, '\n\n'.join(reports)[-30000:]
             continue
         no_tests = bool(re.search(r'Ran 0 tests|no tests ran|No test is available|Total tests:\s*0|\b0 passing', text, re.I))
+        # In a monorepo one project may have no tests, next to others whose tests passed.
+        no_tests = no_tests and not re.search(r'\b[1-9]\d* (?:passing|passed)\b|\bRan [1-9]\d* tests?\b|\b(?:Passed|Total tests):\s*[1-9]', text)
         # `go test ./...` prints this line for every package without tests, next to the ones that passed.
         no_tests |= 'no test files' in text and not re.search(r'(?m)^ok\s', text)
         # dotnet test may exit 0 without even discovering a test project.

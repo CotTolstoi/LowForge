@@ -992,8 +992,8 @@ class Session:
         from ..providers import Cancelled
         from . import regression
 
-        log = "\n".join(str(row.get("filtered_log") or "") for row in digests
-                        if row.get("workspace_rev") == revision and (row.get("failed") or row.get("errors")))
+        failing = [row for row in digests if row.get("workspace_rev") == revision and (row.get("failed") or row.get("errors"))]
+        log = "\n".join(str(row.get("filtered_log") or "") for row in failing)
         if not log or getattr(self, "project_changes", None) is None or self.profile.mode == "lite" or not regression.enabled():
             return ""
         try:
@@ -1004,6 +1004,8 @@ class Session:
             return ""
         if not old:
             return ""
+        # A long log is shortened, and then some failures are not in it.
+        all_of_them = all_of_them and len(old) >= sum((row.get("failed") or 0) + (row.get("errors") or 0) for row in failing)
         return ("\n[HARNESS HOOK] " + ("All of these failures are older than your change: they" if all_of_them else "These tests")
                 + " also fail on the original project: " + ", ".join(old[:10]) + (f" (+{len(old) - 10} more)" if len(old) > 10 else "")
                 + ". Do not change code only to make them pass, unless the task asks for it.")

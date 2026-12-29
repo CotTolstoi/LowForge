@@ -222,9 +222,16 @@ def test_changed_files_are_shown_with_their_original_contents(tmp_path) -> None:
         (tmp_path / folder / "a.py").write_text(text, encoding="utf-8")
     (tmp_path / "work" / "added.py").write_text("new", encoding="utf-8")
     (tmp_path / "copies").mkdir()
-    names = ["a.py", "added.py"]
-    workspace = SimpleNamespace(work=tmp_path / "work", root=tmp_path / "root", before={"a.py": "h"}, changes=lambda: names)
+    (tmp_path / "work" / "new" / "sub").mkdir(parents=True)
+    (tmp_path / "work" / "new" / "sub" / "mod.py").write_text("new", encoding="utf-8")
+    (tmp_path / "root" / "deleted.py").write_text("gone", encoding="utf-8")
+    names = ["a.py"]
+    workspace = SimpleNamespace(work=tmp_path / "work", root=tmp_path / "root", before={"a.py": "h", "deleted.py": "h"},
+                                changes=lambda: names)
     overlays = regression._overlays(workspace, tmp_path / "copies")
-    assert {name: path.read_text(encoding="utf-8") for name, path in overlays.items()} == {"a.py": "old", "added.py": ""}
-    names.append("deleted.py")
+    assert {name: path.read_text(encoding="utf-8") for name, path in overlays.items()} == {"a.py": "old"}
+    names += ["added.py", "deleted.py", "new/sub/mod.py"]
     assert regression._overlays(workspace, tmp_path / "copies") is None
+    copy = regression._original_copy(workspace, tmp_path / "copies")
+    assert {path.name: path.read_text(encoding="utf-8") for path in copy.iterdir()} == {"a.py": "old", "deleted.py": "gone"}
+    assert (tmp_path / "work" / "a.py").read_text(encoding="utf-8") == "new"

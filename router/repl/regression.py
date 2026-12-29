@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import tempfile
 import time
@@ -18,6 +19,7 @@ from .repo_index import ImportGraph
 
 TIME_LIMIT = 20  # seconds for the tests of the change; 60 found nothing more on 26 saved solutions
 REPEAT_EXTRA = 10  # the failed files are repeated with more time, so that a slower second run still reaches the same tests
+HANGING = 5  # seconds without a result after which a stopped test counts as failed
 MAX_FILES = 20
 MAX_OLDER_RUNS = 3  # how often one run may ask whether failed tests also failed before the change
 MAX_RELATED = 30  # with 100 files, large projects spent all of the time on loading them
@@ -37,6 +39,10 @@ def _write(kind, nodeid):
     except ValueError:
         pass
     _out.write(json.dumps([kind, name, sep + test]) + "\\n")
+def pytest_runtest_logstart(nodeid, location):
+    _write("started", nodeid)
+def pytest_runtest_logfinish(nodeid, location):
+    _write("finished", nodeid)
 def pytest_runtest_logreport(report):
     if report.failed:
         _write("failed", report.nodeid)
@@ -81,6 +87,7 @@ def enabled() -> bool:
 class Results:
     passed: set[str] = field(default_factory=set)
     failed: dict[str, str] = field(default_factory=dict)  # test id -> its file
+    running: dict[str, str] = field(default_factory=dict)  # started, but not finished
     options: str = ""  # more pytest options for these runs
 
     def add(self, lines: str) -> None:
@@ -95,10 +102,15 @@ class Results:
                     self.failed.pop(name + test, None)  # The tests were repeated in a writable copy of the project.
                 elif kind == "failed":
                     self.failed[name + test] = name
+                elif kind == "started":
+                    self.running[name + test] = name
+                elif kind == "finished":
+                    self.running.pop(name + test, None)
 
 
 _UNITTEST_NAME = re.compile(r"^\s*(?:(?:FAIL|ERROR): )?(\S+) \(([\w.]+)\)")
-_UNITTEST_RESULT = re.compile(r"\.\.\. (ok|FAIL|ERROR)$")
+# The result is on a line of its own when the test wrote something, for example a log message.
+_UNITTEST_RESULT = re.compile(r"(?:^|\.\.\. )(ok|FAIL|ERROR|skipped .*)$")
 
 
 def _unittest_results(log: str, workspace: Path) -> str:
@@ -117,13 +129,19 @@ def _unittest_results(log: str, workspace: Path) -> str:
     for line in log.splitlines():
         if match := _UNITTEST_NAME.match(line):
             name, place = match.groups()
+            previous = current
             if place.startswith("unittest.loader._FailedTest"):  # a test file that cannot be imported
                 current = (locate(name)[0], "")
+            elif name in ("setUpClass", "tearDownClass", "setUpModule", "tearDownModule"):  # stands for all tests in that place
+                current = locate(place)
             else:  # Python 3.11 and later repeat the name of the test after its class
                 current = locate(place if place.endswith("." + name) else f"{place}.{name}")
+            if not current[0] and " ... " not in line and not line.startswith(("FAIL: ", "ERROR: ")):
+                current = previous  # output of the test that only looks like a name
         result = _UNITTEST_RESULT.search(line)
-        failed = line.startswith(("FAIL: ", "ERROR: ")) or bool(result and result[1] != "ok")
-        if current[0] and (failed or result):
+        skipped = bool(result) and result[1].startswith("skipped")
+        failed = line.startswith(("FAIL: ", "ERROR: ")) or bool(result) and result[1] in ("FAIL", "ERROR")
+        if current[0] and not skipped and (failed or result):
             lines.append(json.dumps(["failed" if failed else "passed", *current]))
         if result:
             current = ("", "")
@@ -150,7 +168,12 @@ def _run(container: Any, revision: str, files: list[str] | None, limit: int, res
                                                options=results.options),
                       workspace_rev=revision, timeout_sec=limit + 30)
     if not (container.artifacts / name).is_symlink():
-        results.add(_read(container.artifacts / name / "results.jsonl"))
+        record = container.artifacts / name / "results.jsonl"
+        results.running.clear()
+        results.add(_read(record))
+        # The run was stopped inside a test. It hangs if it had enough time; the original project decides whether it always did.
+        if results.running and time.time() - record.lstat().st_mtime >= HANGING:
+            results.failed.update(results.running)
         if log := _read(container.artifacts / name / "unittest.log"):
             results.add(_unittest_results(log, Path(container.workspace)))
     return time.monotonic() - began
@@ -186,16 +209,36 @@ def _project(workspace: Any, related: list[str]) -> str:
 
 
 def _overlays(workspace: Any, folder: Path) -> dict[str, Path] | None:
-    """Original contents of the changed files, and empty files in place of the added ones."""
+    """Original contents of the changed files; None when files were added or deleted, which cannot be shown this way."""
     result = {}
     for index, name in enumerate(workspace.changes()):
-        if not (Path(workspace.work) / name).is_file():
-            return None  # A deleted file cannot be put back into the read-only project folder.
+        if name not in workspace.before or not (Path(workspace.work) / name).is_file():
+            return None
         copy = folder / str(index)
-        copy.write_bytes((Path(workspace.root) / name).read_bytes() if name in workspace.before else b"")
+        copy.write_bytes((Path(workspace.root) / name).read_bytes())
         copy.chmod(0o644)
         result[name] = copy
     return result
+
+
+def _original_copy(workspace: Any, folder: Path) -> Path:
+    """A copy of the work folder with the original project files: without the added ones and with the deleted ones."""
+    copy = folder / "project"
+    shutil.copytree(workspace.work, copy, symlinks=True)
+    for name in workspace.changes():
+        target, source = copy / name, Path(workspace.root) / name
+        if name in workspace.before:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            target.write_bytes(source.read_bytes())
+            target.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
+            continue
+        target.unlink(missing_ok=True)
+        for parent in PurePosixPath(name).parents:  # a test may go through the folders too
+            if (Path(workspace.root) / parent).is_dir() or any((copy / parent).iterdir()):
+                break
+            (copy / parent).rmdir()
+    return copy
 
 
 def _time_limit(session: Any) -> int:
@@ -205,16 +248,18 @@ def _time_limit(session: Any) -> int:
     return TIME_LIMIT
 
 
-def _run_before(session: Any, workspace: Any, revision: str, files: list[str], limit: int, results: Results) -> bool:
-    """Run test files on the original project, in a sandbox of its own. False when it cannot be shown there."""
+def _run_before(session: Any, workspace: Any, revision: str, files: list[str], limit: int, results: Results) -> None:
+    """Run test files on the original project, in a sandbox of its own."""
     with tempfile.TemporaryDirectory(dir=session.container.session, prefix="baseline-") as name:
         folder = Path(name)
         folder.chmod(0o755)
         overlays = _overlays(workspace, folder)
-        if overlays is None:
-            return False
-        baseline = type(session.container)(session.container.workspace, session.container.skills, folder / "run",
+        project = session.container.workspace if overlays is not None else _original_copy(workspace, folder)
+        baseline = type(session.container)(project, session.container.skills, folder / "run",
                                            session.container.image, overlays=overlays)
+        client = getattr(session.container, "client", None)
+        if client is not None and getattr(baseline, "client", None) is not None:
+            baseline.client.check_stop = client.check_stop  # so that cancelling the run also stops this check
         try:
             baseline.start()
             _run(baseline, revision, files, limit, results)
@@ -223,7 +268,6 @@ def _run_before(session: Any, workspace: Any, revision: str, files: list[str], l
                 baseline.close()
             finally:
                 baseline.release_sockets()
-    return True
 
 
 FAILED_LINE = re.compile(r"(?m)^(?:FAILED|ERROR) ([^\s:]+\.py)(::\S+)?")
@@ -275,13 +319,12 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
     if not files:
         return [] if now.passed else None
     before = Results(options=now.options)
-    if not _run_before(session, workspace, revision, files, limit + REPEAT_EXTRA, before):
-        return None
+    _run_before(session, workspace, revision, files, limit + REPEAT_EXTRA, before)
 
     def used_to_pass(test: str) -> bool:
-        # A test file that can no longer be imported is reported by its name alone.
+        # A test file that can no longer be imported, or a class that cannot be set up, is reported by its name alone.
         return test not in before.failed and (
-            test in before.passed or "::" not in test and any(item.startswith(test + "::") for item in before.passed))
+            test in before.passed or any(item.startswith(test + "::") for item in before.passed))
 
     suspects = {test: name for test, name in now.failed.items() if name in files and used_to_pass(test)}
     if not suspects:

@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from . import VERSION
+from .protocol import MAX_ACTIONS
 from .redaction import redact
 from .telemetry import image_markers, request_fields, response_fields
 
@@ -638,7 +639,7 @@ def json_object(text,allow_action_array=False):
         value=json.loads(candidate,object_pairs_hook=unique,strict=False)
     if isinstance(value,list):
         if len(value)==1 and isinstance(value[0],dict):value=value[0]
-        elif allow_action_array and value and len(value)<=12 and all(isinstance(a,dict) and ('type' in a or 'action' in a) for a in value):
+        elif allow_action_array and value and len(value)<=MAX_ACTIONS and all(isinstance(a,dict) and ('type' in a or 'action' in a) for a in value):
             value={'actions':value}
         else:raise ValueError('Expected one JSON object; array must contain one object or an unambiguous array of coding actions')
     if not isinstance(value, dict):

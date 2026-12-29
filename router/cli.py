@@ -97,7 +97,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if not goal_path.is_file():
             print(f"Goal file does not exist: {goal_path}", file=sys.stderr)
             return 2
-        goal = goal_path.read_text(encoding="utf-8")
+        raw = goal_path.read_bytes()
+        try:  # Windows PowerShell 5 writes UTF-16 with ">"
+            goal = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+        except UnicodeError:
+            print(f"Goal file is not UTF-8 text: {goal_path}", file=sys.stderr)
+            return 2
     else:
         goal = str(args.goal or "")
     if not goal.strip():

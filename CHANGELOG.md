@@ -10,6 +10,11 @@ All notable changes to LowForge are documented in this file.
 - **Wasted replies:** three clear slips in a tool call are now accepted instead of refused: more than 12 edits in one batch (up to 24), an edit without its `type` when its fields leave no doubt, and a sandbox time over 120 seconds, which is cut to 120.
 - **Test runs that end without a reason:** when `pytest` stops before any test, for example because of an error in `conftest.py`, the model now sees that error instead of an empty summary.
 - **Projects that take their version from git:** projects that use `setuptools-scm` can be imported and tested in the sandbox, which has no `.git` folder.
+- **A finished change lost because of a web page:** an HTML file that is not UTF-8 ended the run in projects of up to 200 files, even when nobody had changed it.
+- **Wrong answers from the comparison with your original project:** it now also sees tests that your change breaks by adding or deleting a file, tests that hang because of the change, and in `unittest` and Django a failing `setUpClass` and tests that write log output. Cancelling a run also stops this comparison.
+- **Files that never were valid Python:** templates such as `{{ cookiecutter.name }}` and Python 2 files can be edited.
+- **Links that did not work before the change:** a page that links to a bundle that is built later no longer keeps a run from `verified`.
+- **Smaller ones:** one empty test project in a monorepo no longer fails the whole check, a bare list of up to 24 edits is accepted, and `--goal-file` reads files written by Windows PowerShell 5.
 
 ### Added
 - When tests fail that also fail on the original project, the model gets a short note that names them and asks it not to change code for their sake. This takes a few seconds, at most three times per run. `LOWFORGE_REGRESSION_CHECK=0` turns it off as well.

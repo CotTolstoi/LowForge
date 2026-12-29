@@ -599,7 +599,7 @@ class Verification:
                     if name in changed_set:problems.append(name+': '+str(error))
             if suffix in ('.js','.mjs','.cjs') and not (skip_untouched_js and name not in changed_set):scripts.append(['node','--check',name])
             if suffix=='.html':
-                parser=Assets();parser.feed(self.workspace.text(name))
+                parser=Assets();parser.feed(path.read_text(encoding='utf-8',errors='replace'))  # in any encoding: only the links matter
                 original=Assets();source=Path(self.workspace.root)/name
                 if name in self.workspace.before and source.is_file():original.feed(source.read_text(encoding='utf-8',errors='replace'))
                 for value in parser.paths:
@@ -608,10 +608,11 @@ class Verification:
                     relative=posixpath.normpath((Path(name).parent/ unquote(url.path)).as_posix()) if not value.startswith('/') else unquote(url.path).lstrip('/')
                     try:exists=safe(root,relative).is_file()
                     except ValueError:exists=False
-                    # The server decides which folder "/static/a.js" means. Accept a file it could mean, and a URL that never matched one.
-                    if not exists and value.startswith('/') and (
+                    # The server decides which folder "/static/a.js" means. Accept a file it could mean, and a link that never matched one,
+                    # for example to a bundle that is built later.
+                    if not exists and (
                             value in original.paths and relative not in self.workspace.before
-                            or any(n.endswith('/'+relative) for n in _workspace_snapshot(self.workspace))):continue
+                            or value.startswith('/') and any(n.endswith('/'+relative) for n in _workspace_snapshot(self.workspace))):continue
                     if not exists:problems.append(name+': відсутній ресурс '+value)
         if final:
             available=set(full_names if full_names is not None else names)

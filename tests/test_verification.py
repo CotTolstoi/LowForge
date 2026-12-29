@@ -205,8 +205,9 @@ class VerificationTests(Base):
         self.assertFalse(v.evidence()['static']['ok'])
 
     def test_static_reports_survive_reads_and_remote_assets_allowed(self):
-        self.write('index.html','<script src="missing.js"></script>')
+        self.write('index.html','<p>page</p>')
         v=self.make(lambda *a:(True,'passed'))
+        self.work.apply([{'type':'write','path':'index.html','content':'<script src="missing.js"></script>'}])
         ok,report=v.run_all(final=True)
         self.assertFalse(ok);self.assertIn('missing.js',v.evidence()['static']['report'])
         self.work.apply([{'type':'write','path':'index.html','content':'<iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe><script src="https://example.org/a.js"></script>'}])

@@ -860,7 +860,8 @@ def apply_batch(
 
         if working is not None:
             syn_err = syntax_check(path, working)
-            if syn_err is not None:
+            # A template or Python 2 file never parsed, so its syntax cannot be a condition for editing it.
+            if syn_err is not None and not (existed and syntax_check(path, old_text)):
                 outcomes.append(
                     _fail_outcome(
                         path=path,
