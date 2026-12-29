@@ -190,16 +190,18 @@ def test_edits_of_parallel_calls_are_shown_and_rolled_back_completely(web) -> No
 
 
 def test_publish_conflict_keeps_the_list_of_changes_when_resuming_is_refused(web) -> None:
+    mine = APP + "# mine\n"
+
     def user_edit():
-        (web.root / "notes.txt").write_text("mine\n", encoding="utf-8")
+        (web.root / "app.py").write_text(mine, encoding="utf-8")
         return FINISH
 
     web.project()
     run = web.run(PATCH, SUITE, GOOD, user_edit)
     assert run["status"] == "failed" and run["unpublished_changes"] == ["app.py"]
     run = web.run(resume=run["id"])
-    assert run["status"] == "failed" and run["unpublished_changes"] == ["app.py"] and web.app() == APP
-    (web.root / "notes.txt").unlink()
+    assert run["status"] == "failed" and run["unpublished_changes"] == ["app.py"] and web.app() == mine
+    (web.root / "app.py").write_text(APP, encoding="utf-8")
     run = web.run(SUITE, GOOD, FINISH, resume=run["id"])
     assert run["status"] == "done" and web.app() == FIXED
 

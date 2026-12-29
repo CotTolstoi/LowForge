@@ -2,9 +2,9 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.13] - 2026-12-29
 
-Some of these fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
+Release `v1.7.13` closes a way for an untrusted project to read your API keys, and fixes more cases where a finished change was lost. Some of these fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
 
 ### Security
 - **A project could read your keys:** a `.lowforge.toml` in the target repository could set any server address and name any environment variable as the key, so running LowForge in an untrusted clone could send that key to a stranger. `[providers]` in that file is now ignored with a warning; `[defaults]` and `[guardrails]` still work and are added to your own config. If you keep your providers in `.lowforge.toml`, move them to `~/.config/lowforge/config.toml` or pass the file with `--config`.
@@ -16,11 +16,17 @@ Some of these fixes are in the sandbox, so they need a new image: run the `docke
   - when the finishing reply itself went over the cost limit
   - when the agent wrote through a symbolic link; that write is now refused at once, and the agent can use the real file
 - **A new source or JSON file over 512 KiB** that the agent's code created was left out without a word, and the run could still say `verified`. It is now delivered.
-- **JSON with comments:** an untouched file such as `tsconfig.json` no longer fails the final check in small projects. The same goes for untouched JavaScript files when the sandbox has no `node`.
+- **Untouched files that do not parse,** such as a `tsconfig.json` with comments or an old Python 2 file, no longer fail the final check in small projects. The same goes for untouched JavaScript files when the sandbox has no `node`.
 - **Short outages:** after a dropped connection or an HTTP 5xx or 429 error, LowForge retries for about 100 seconds instead of about 2 to 30.
 - **Runs that ended at once** after a stopped stream (too long or repeating) or an oversized answer from the sandbox now continue.
 - **Cancelling a background job right after its start:** the sandbox could stop answering, or cancel a different job. It now cancels only the job that was named and keeps the variables of the session.
 - **Annotations in the agent's code:** code in the sandbox ran as if it started with `from __future__ import annotations`. Classes that read their annotations when they are created, for example with `dataclasses` or `pydantic`, saw text instead of types. The same code now behaves as in a normal Python session.
+
+### Changed
+- **Editing the project during a run:** any changed file, even a log, used to block the delivery. Now only a file that the agent also changed does. Otherwise the change is delivered as `unverified`, your edits stay, and `verification_evidence.project_changed_during_run` lists them.
+
+### Tested
+- These fixes were tested with a scripted model. No new comparison with OpenCode was run for this release.
 
 ## [1.7.12] - 2026-12-28
 

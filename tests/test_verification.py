@@ -212,9 +212,11 @@ class VerificationTests(Base):
         self.work.apply([{'type':'write','path':'index.html','content':'<iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe><script src="https://example.org/a.js"></script>'}])
         self.assertTrue(v.static(final=True)[0])
 
-    def test_syntax_failure_in_unchanged_module_blocks_final(self):
+    def test_syntax_failure_blocks_final_only_in_a_changed_module(self):
         self.write('broken.py','def broken(')
         v=self.make(lambda *a:(True,'passed'))
+        self.assertTrue(v.static(final=True)[0])
+        self.work.apply([{'type':'write','path':'broken.py','content':'def still_broken('}])
         self.assertFalse(v.run_all(final=True)[0])
         self.assertIn('broken.py',v.evidence()['static']['report'])
 

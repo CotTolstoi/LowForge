@@ -19,7 +19,7 @@ from router.repl.container import ReplContainer
 from router.streaming import ChatStream
 from router.verification import Verification
 from router.workspace import Workspace
-from tests.test_v174_run_lifecycle import APP, FINISH, GOOD, PATCH, SUITE, drive, edit, py, submit  # noqa: F401
+from tests.test_v174_run_lifecycle import APP, FINISH, GOOD, PATCH, PYTEST, SUITE, drive, edit, py, submit  # noqa: F401
 
 FIXED = "def value():\n    return 2\n"
 USER = ('schema_version = 1\n[defaults]\nprovider = "mine"\nmax_calls = 60\n'
@@ -79,8 +79,9 @@ def test_an_unusual_name_in_the_project_does_not_lose_the_change(drive, name) ->
     assert result.app == FIXED and result.run["verification_status"] == "verified"
 
 
-def test_untouched_json_with_comments_is_not_a_failure(drive) -> None:  # noqa: F811
-    result = drive([PATCH, SUITE, GOOD, FINISH], {"tsconfig.json": '{\n  // strict\n  "a": 1,\n}\n'})
+@pytest.mark.parametrize("name, text", [("tsconfig.json", '{\n  // strict\n  "a": 1,\n}\n'), ("data/old.py", "print 'python 2'\n")])
+def test_untouched_file_that_does_not_parse_is_not_a_failure(drive, name, text) -> None:  # noqa: F811
+    result = drive([PATCH, SUITE, GOOD, FINISH], {name: text}, commands=PYTEST)
     assert result.app == FIXED and result.run["verification_status"] == "verified" and not result.left
 
 
@@ -88,6 +89,28 @@ def test_broken_json_written_by_the_agent_is_still_a_failure(drive) -> None:  # 
     bad = submit(edit("return 1", "return 2"), {"type": "write", "path": "data.json", "content": "{not json"})
     result = drive([bad, SUITE, GOOD] + [FINISH] * 8)
     assert result.run["verification_status"] != "verified"
+
+
+@pytest.mark.parametrize("path, delivered", [("server.log", True), ("app.py", False)])
+def test_project_edits_during_the_run(drive, tmp_path, monkeypatch, path, delivered) -> None:  # noqa: F811
+    import tests.test_v174_run_lifecycle as lifecycle
+
+    real = lifecycle.InProcessContainer.request
+
+    def request(self, op, **kwargs):
+        (tmp_path / "repo" / path).write_text("# user\n")
+        return real(self, op, **kwargs)
+
+    monkeypatch.setattr(lifecycle.InProcessContainer, "request", request)
+    result = drive([PATCH, SUITE, GOOD, FINISH], {"server.log": "start\n"})
+    assert (tmp_path / "repo" / path).read_text() == "# user\n"
+    if delivered:
+        assert result.app == FIXED and result.run["verification_status"] == "unverified"
+        assert result.run["verification_evidence"]["project_changed_during_run"] == ["server.log"]
+        assert result.run["changed"] == ["app.py"] and result.run["published_unverified"]
+    else:
+        assert result.run["status"] == "failed" and "app.py" in result.run["error"]
+        assert result.run["unpublished_changes"] == ["app.py"]
 
 
 def test_a_large_generated_file_is_delivered(drive, tmp_path) -> None:  # noqa: F811

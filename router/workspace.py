@@ -1256,28 +1256,36 @@ class Workspace:
                     errors.append(str(error))
         return '\n'.join(errors)
 
-    def publish(self):
-        changed = self.changes()
+    def _source_drift(self):
+        """Project files that were added, removed or edited since the run started."""
         if not getattr(self, '_lazy_mode', False):
             current = files(self.root)
-            # All source changes invalidate test evidence, including independent user edits.
-            if current != self.before:
-                raise ValueError('Конфлікт: вихідні файли змінилися під час виконання. Робочу копію збережено.')
-        else:
-            root_entries, _ = _scan_entries(self.root)
-            if set(root_entries) != set(self._root_stats):
-                raise ValueError('Конфлікт: вихідні файли змінилися під час виконання. Робочу копію збережено.')
-            for rel, (path_str, sz, mt, ct, ino) in root_entries.items():
-                if (sz, mt, ct, ino) != self._root_stats[rel]:
-                    cached = self._baseline_hashes.get(rel)
-                    if cached is None and rel in self._work_stats:
-                        # The untouched working copy still holds the baseline content.
-                        copy = self.work / rel
-                        st = copy.lstat() if copy.is_file() and not linked(copy) else None
-                        if st and (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino) == self._work_stats[rel]:
-                            cached = _hash_file(copy, st.st_size)
-                    if cached is None or _hash_file(Path(path_str), sz) != cached:
-                        raise ValueError('Конфлікт: вихідні файли змінилися під час виконання. Робочу копію збережено.')
+            return {n for n in self.before.keys() | current.keys() if self.before.get(n) != current.get(n)}
+        root_entries, _ = _scan_entries(self.root)
+        drift = set(root_entries) ^ set(self._root_stats)
+        for rel, (path_str, sz, mt, ct, ino) in root_entries.items():
+            if rel in drift or (sz, mt, ct, ino) == self._root_stats[rel]:
+                continue
+            cached = self._baseline_hashes.get(rel)
+            if cached is None and rel in self._work_stats:
+                # The untouched working copy still holds the baseline content.
+                copy = self.work / rel
+                st = copy.lstat() if copy.is_file() and not linked(copy) else None
+                if st and (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino) == self._work_stats[rel]:
+                    cached = _hash_file(copy, st.st_size)
+            if cached is None or _hash_file(Path(path_str), sz) != cached:
+                drift.add(rel)
+        return drift
+
+    def publish(self):
+        changed = self.changes()
+        drift = self._source_drift()
+        conflicts = sorted(drift.intersection(changed))
+        if conflicts:
+            raise ValueError('Конфлікт: під час виконання змінилися ті самі файли проєкту: ' + ', '.join(conflicts[:10]) +
+                             '. Робочу копію збережено.')
+        # Other files that changed are left alone, but the checks ran without them, so the caller reports the change as unverified.
+        self.source_drift = sorted(drift)
         for name in changed:
             path = safe(self.root, name)
             if path.exists() and name not in self.before:

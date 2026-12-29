@@ -595,8 +595,8 @@ class Verification:
                 except UnicodeError as error:
                     if name in changed_set:problems.append(name+': '+str(error))  # else it was like that before the run
                 except (ValueError,SyntaxError) as error:
-                    # An untouched .json may hold comments on purpose, for example tsconfig.json.
-                    if name in changed_set or suffix!='.json':problems.append(name+': '+str(error))
+                    # An untouched file was like that before the run, for example a tsconfig.json with comments.
+                    if name in changed_set:problems.append(name+': '+str(error))
             if suffix in ('.js','.mjs','.cjs') and not (skip_untouched_js and name not in changed_set):scripts.append(['node','--check',name])
             if suffix=='.html':
                 parser=Assets();parser.feed(self.workspace.text(name))

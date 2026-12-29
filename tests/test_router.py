@@ -115,10 +115,22 @@ class WorkspaceTests(Base):
         self.write('app.py', 'VALUE=1\n')
         work = Workspace(self.root, self.base / 'run')
         work.apply([{'type': 'write', 'path': 'app.py', 'content': 'VALUE=2\n'}])
-        self.write('other.txt', 'user work')
-        with self.assertRaisesRegex(ValueError, 'Конфлікт'):
+        self.write('app.py', 'VALUE=9\n')
+        with self.assertRaisesRegex(ValueError, 'Конфлікт.*app.py'):
             work.publish()
-        self.assertEqual((self.root / 'app.py').read_text(), 'VALUE=1\n')
+        self.assertEqual((self.root / 'app.py').read_text(), 'VALUE=9\n')
+
+    def test_external_edit_elsewhere_is_kept_and_reported(self):
+        self.write('app.py', 'VALUE=1\n')
+        self.write('gone.txt', 'old')
+        work = Workspace(self.root, self.base / 'run')
+        work.apply([{'type': 'write', 'path': 'app.py', 'content': 'VALUE=2\n'}])
+        self.write('other.txt', 'user work')
+        (self.root / 'gone.txt').unlink()
+        self.assertEqual(work.publish(), ['app.py'])
+        self.assertEqual(work.source_drift, ['gone.txt', 'other.txt'])
+        self.assertEqual((self.root / 'other.txt').read_text(), 'user work')
+        self.assertFalse((self.root / 'gone.txt').exists())
 
     def test_failed_publication_rolls_back_all_files(self):
         self.write('a.py', 'a=1\n')

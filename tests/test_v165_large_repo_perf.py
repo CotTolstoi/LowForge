@@ -79,15 +79,20 @@ def test_lazy_workspace_6200_files_perf_tamper_conflict_and_resume(tmp_path: Pat
     assert published == ["pkg_00/mod_00.py"]
     assert (root / "pkg_00" / "mod_00.py").read_text(encoding="utf-8") == "VAL = 77\n"
 
-    # External edit in root must block publication on a subsequent workspace.
+    # An external edit of the same file must block publication; an edit elsewhere is only reported.
     ws2 = Workspace(root, tmp_path / "run_ws2")
     ws2.apply([{"type": "edit", "path": "pkg_00/mod_00.py", "old": "VAL = 77", "new": "VAL = 88"}])
-    (root / "pkg_01" / "mod_00.py").write_text("VAL = 555\n", encoding="utf-8")
+    (root / "pkg_00" / "mod_00.py").write_text("VAL = 555\n", encoding="utf-8")
     try:
         ws2.publish()
         raise AssertionError("Expected publish to fail on modified root")
     except ValueError as err:
         assert "Конфлікт" in str(err)
+    ws3 = Workspace(root, tmp_path / "run_ws3")
+    ws3.apply([{"type": "edit", "path": "pkg_00/mod_00.py", "old": "VAL = 555", "new": "VAL = 88"}])
+    (root / "pkg_01" / "mod_00.py").write_text("VAL = 555\n", encoding="utf-8")
+    assert ws3.publish() == ["pkg_00/mod_00.py"] and ws3.source_drift == ["pkg_01/mod_00.py"]
+    assert (root / "pkg_01" / "mod_00.py").read_text(encoding="utf-8") == "VAL = 555\n"
 
 
 def test_lazy_repograph_and_unmatched_prompt_symbols_on_large_repo(tmp_path: Path) -> None:

@@ -83,12 +83,13 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
 | `unresolved_tests` | Test files that failed on the final version and never passed, although other tests did. LowForge refuses to finish twice because of them, then accepts the change. The run is `unverified` |
 | `finish_refusal` | What LowForge still objected to when the model calls ran out. The run is `unverified` |
 | `full_run_failed` | The whole test suite failed, although selected tests passed. `cause` is `environment` (looks like a sandbox limit), `unknown` (often an older failure), or `change` (a test file that could be imported before the change no longer can be; the run is `unverified`) |
+| `project_changed_during_run` | Other project files that changed while the agent worked (at most 20). They are left alone, but the checks did not see them. The run is `unverified` |
 
 In Docker mode, LowForge finds `broken_tests` by itself before it finishes. It runs the tests that import the changed code, then the rest of the suite if there is time, and repeats the files with failures on the original project. In a monorepo it tests only the changed project. This uses no model tokens unless something broke: then the agent is told, at most twice, so that it can fix the change.
 
 A listed test is not always a bug: a correct change can make an old test outdated, for example one that checks an exact list of exported names. An empty result is not proof either, because each test run stops after 20 to 30 seconds. The check can add up to about a minute and a half. Set `LOWFORGE_REGRESSION_CHECK=0` to turn it off.
 
-**An unfinished run does not touch your project.** If it stops early (a limit, an error, or Ctrl-C) or your files changed in the meantime, the agent's working copy is kept. Its path is in `unpublished_work_dir`, and `unpublished_changes` lists the changed files. Delete the folder when you no longer need it.
+**An unfinished run does not touch your project.** If it stops early (a limit, an error, or Ctrl-C), or if you changed one of the files that the agent changed, the agent's working copy is kept. Its path is in `unpublished_work_dir`, and `unpublished_changes` lists the changed files. Delete the folder when you no longer need it.
 
 ## Configuration
 

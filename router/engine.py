@@ -46,11 +46,21 @@ def mark_unverified_completion(run, summary, changed, finished=None):
                finished=time.time() if finished is None else finished)
 
 
+def note_project_drift(run, workspace, log):
+    """Record project files that somebody else changed during the run: the checks did not see them."""
+    drift=getattr(workspace,'source_drift',None) or []
+    if drift:
+        run['verification_evidence']={**(run.get('verification_evidence') or {}),'project_changed_during_run':drift[:20]}
+        log('Під час виконання у проєкті змінилися інші файли, тому зміна має статус unverified: '+', '.join(drift[:10]))
+    return bool(drift)
+
+
 def publish_unverified_candidate(run, workspace, summary, log):
     """Match the legacy finish behavior while clearly marking missing proof."""
     if run.get('project_config',{}).get('publish_approval'):
         raise ValueError('Unverified publication requires the configured approval flow.')
     changed=workspace.publish()
+    note_project_drift(run,workspace,log)
     run.update(published_unverified=True,verification_status='unverified',
                completion_status='unverified')
     mark_unverified_completion(run,summary,changed)
@@ -2617,6 +2627,10 @@ class Engine:
                 if warnings:
                     log('Увага перед публікацією:\n'+'\n'.join(warnings[:30]))
                 run['changed'] = workspace.publish()
+                if note_project_drift(run,workspace,log) and has_test_evidence:
+                    has_test_evidence=False
+                    run.update(verification_status='unverified',completion_status='unverified',
+                               completion_basis='changed_code_unverified')
                 run.update(status='done', summary=summary, finished=time.time(),
                            published_unverified=not has_test_evidence)
                 if has_test_evidence:
