@@ -13,7 +13,7 @@ from router.repl.pytest_digest import TestDigest
 from router.repl.session import Session
 from router.repl.test_tools import TestTools, _progress, _use_progress
 from router.repl.tool_registry import validate
-from test_v174_run_lifecycle import FINISH, GOOD, drive, edit, py, submit  # noqa: F401
+from test_v174_run_lifecycle import FINISH, GOOD, SUITE, drive, edit, py, submit  # noqa: F401
 from test_v179_regression_check import FILES
 
 
@@ -126,8 +126,16 @@ def test_an_older_failure_that_the_task_may_be_about_still_blocks_it(drive, old)
     files = {**FILES, "tests/test_old.py": old, "app_part.py": "import app_part.missing\n"}
     result = drive([CHANGE, BOTH, GOOD, FINISH, FINISH, FINISH], files)
     assert "older than your change" in result.requests[2] and "do not keep you" not in result.requests[2]
-    assert "run other test files that cover the change" in result.requests[2]
+    assert "run the same files with k='not ...'" in result.requests[2]
     assert "Phase Done Guard: Targeted pytest run has failures" in result.requests[4]
+
+
+def test_a_passing_run_that_left_failures_out_is_explained(drive) -> None:  # noqa: F811
+    files = {**FILES, **{f"m{i}.py": "x = 1\n" for i in range(80)}, "tests/test_old.py": "def test_old():\n    assert 0\n"}
+    left_out = py("print(lf.test.run(targets=['tests/test_a.py', 'tests/test_old.py'], k='not test_old'))")
+    result = drive([CHANGE, SUITE, BOTH, left_out, FINISH, GOOD, FINISH], files)
+    assert "run one concise py_repl behavioral assert" in result.requests[5]
+    assert result.run["status"] == "done" and result.left == []
 
 
 def test_a_new_failure_next_to_an_older_one_still_blocks_it(drive) -> None:  # noqa: F811

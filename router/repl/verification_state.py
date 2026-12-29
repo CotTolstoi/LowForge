@@ -772,6 +772,11 @@ class VerificationState:
             digest.failed or digest.errors or not digest.passed
         ):
             if self._scoped_allowed():
+                if self.failed_selected_rev == self.narrowed_passing_rev == workspace_rev:
+                    return (
+                        "Narrowed test run passed, but a prior targeted test failed on this revision; "
+                        "run one concise py_repl behavioral assert verifying the requirement before finishing."
+                    )
                 return (
                     "Full pytest suite failed/unviable; run targeted tests via "
                     "print(lf.test.run(targets=[...])) on the current revision with passed > 0 and 0 failures."
