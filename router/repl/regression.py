@@ -16,8 +16,10 @@ from typing import Any
 from uuid import uuid4
 
 from .repo_index import ImportGraph
+from .verification_state import _test_file_from_nodeid
 
 TIME_LIMIT = 20  # seconds for the tests of the change; 60 found nothing more on 26 saved solutions
+SEEN_LIMIT = 15  # seconds more for files that already failed in the model's own runs and were not reached
 REPEAT_EXTRA = 10  # the failed files are repeated with more time, so that a slower second run still reaches the same tests
 HANGING = 5  # seconds without a result after which a stopped test counts as failed
 MAX_FILES = 20
@@ -290,6 +292,22 @@ def failed_before(session: Any, workspace: Any, revision: str, log: str, known: 
     return old, len(old) == len(failed)
 
 
+def _not_reached(session: Any, workspace: Any, revision: str, now: Results) -> list[str]:
+    """Existing test files that failed or hung in the model's own runs, but that the time limit kept out of this one."""
+    state, known = getattr(session, "verification", None), getattr(session, "_results_before", {})
+    names = []
+    for digest in (getattr(state, "digest", None), getattr(state, "failed_selected_digest", None)):
+        for group in digest.failure_groups if digest is not None and digest.workspace_rev == revision else ():
+            file, _, test = group.sample_nodeid.partition("::")
+            name = file if file.endswith(".py") else _test_file_from_nodeid(group.sample_nodeid)
+            if name not in known or not any(old.endswith("::" + test) for old in known[name].failed):
+                names.append(name)
+    # A test that had just begun when the time was up says nothing yet.
+    begun = {name for test, name in now.running.items() if test not in now.failed}
+    reached = {test.partition("::")[0] for test in (*now.passed, *now.failed)} - begun
+    return [name for name in dict.fromkeys(names) if name in workspace.before and name not in reached][:3]
+
+
 def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | None:
     """Ids of existing tests broken by the change; None when nothing could be compared."""
     limit = _time_limit(session)
@@ -315,6 +333,8 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
         left = limit - _run(session.container, revision, related or everything, limit, now)
     if related and left >= 10 and not django:
         _run(session.container, revision, everything, int(left), now)
+    if seen := _not_reached(session, workspace, revision, now):
+        _run(session.container, revision, seen, min(SEEN_LIMIT, limit), now)
     files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before))[:MAX_FILES]
     if not files:
         return [] if now.passed else None

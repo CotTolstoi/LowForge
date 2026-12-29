@@ -100,6 +100,22 @@ def test_a_test_that_hangs_only_with_the_change_is_reported(drive, monkeypatch) 
     assert result.run["verification_status"] != "verified"
 
 
+def test_failed_files_that_the_comparison_did_not_reach_are_run_as_well(tmp_path) -> None:
+    def digest(revision, *nodes):
+        return SimpleNamespace(workspace_rev=revision, failure_groups=[SimpleNamespace(sample_nodeid=node) for node in nodes])
+
+    state = SimpleNamespace(digest=digest("r2", "tests/test_late.py::test_x", "tests.test_junit::test_y", "tests/test_new.py::test_n",
+                                          "tests/test_seen.py::test_s", "tests/test_begun.py::test_g", "tests/test_old.py::test_o"),
+                            failed_selected_digest=digest("r1", "tests/test_earlier_revision.py::test_z"))
+    names = ("late", "junit", "seen", "begun", "old", "earlier_revision")
+    workspace = SimpleNamespace(before={f"tests/test_{name}.py": b"" for name in names})
+    session = SimpleNamespace(verification=state, _results_before={"tests/test_old.py": SimpleNamespace(failed={"tests/test_old.py::test_o": ""})})
+    now = regression.Results()
+    now.passed.update({"tests/test_seen.py::test_other", "tests/test_begun.py::test_f"})
+    now.running["tests/test_begun.py::test_g"] = "tests/test_begun.py"
+    assert regression._not_reached(session, workspace, "r2", now) == ["tests/test_late.py", "tests/test_junit.py", "tests/test_begun.py"]
+
+
 def test_a_page_the_run_did_not_touch_does_not_lose_the_change(drive, tmp_path) -> None:  # noqa: F811
     (tmp_path / "repo").mkdir(exist_ok=True)
     (tmp_path / "repo" / "page.html").write_bytes("<p>Привіт</p>".encode("cp1251"))
