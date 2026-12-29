@@ -69,10 +69,10 @@ def test_the_check_of_old_tests_is_short_and_repeats_failures_with_more_time(tmp
     assert limits[0] == 20 and limits[1] <= 20 and limits[2:] == [30, 30]
 
 
-def test_no_time_is_spent_where_results_cannot_be_read(tmp_path, monkeypatch) -> None:
+def test_no_time_is_spent_on_a_django_project_without_related_tests(tmp_path, monkeypatch) -> None:
     session, workspace, limits = _project(tmp_path, monkeypatch, [])
     (tmp_path / "tests" / "runtests.py").write_text("", encoding="utf-8")
-    monkeypatch.setattr(regression, "_related_tests", lambda workspace: pytest.fail("the import graph is slow to build"))
+    monkeypatch.setattr(regression, "_related_tests", lambda workspace: [])
     assert regression.broken_tests(session, workspace, "r") is None and limits == []
 
 

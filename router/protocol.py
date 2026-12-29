@@ -5,6 +5,8 @@ import re
 
 ACTION_TYPES={'read','search','symbols','write','write_chunk','edit','edit_lines','delete','lsp','mcp','verify'}
 
+MAX_ACTIONS=24  # The model is told 12; a somewhat longer batch is still clear, and refusing it costs a whole reply.
+
 
 def aliases(value, mapping, where):
     value=dict(value)
@@ -24,7 +26,7 @@ def normalize_code(value):
     if 'type' in value or 'action' in value:
         value={'actions':[value]}
     if 'actions' not in value:return value
-    if not isinstance(value['actions'],list) or len(value['actions'])>12:
+    if not isinstance(value['actions'],list) or len(value['actions'])>MAX_ACTIONS:
         raise ValueError('response.actions must be an array of at most 12 actions')
     result=[]
     for index,action in enumerate(value['actions']):
@@ -32,6 +34,8 @@ def normalize_code(value):
         action=aliases(action,{'op':'type','action':'type','tool':'type','file':'path','file_path':'path',
                               'old_text':'old','oldText':'old','new_text':'new','newText':'new'},f'actions[{index}]')
         kind=action.get('type')
+        if kind is None and 'path' in action and set(action)-{'type'} in ({'path','old','new'},{'path','content'}):
+            kind='edit' if 'old' in action else 'write'  # Only one action has exactly these fields.
         kind={'read_file':'read','write_file':'write','replace':'edit','delete_file':'delete'}.get(kind,kind)
         if kind not in ACTION_TYPES:raise ValueError(f'actions[{index}].type={kind!r} is not an allowed action; shell commands are not actions')
         action['type']=kind

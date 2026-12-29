@@ -176,7 +176,8 @@ def test_engine_reports_the_evidence_behind_the_status(
     assert saved["status"] == "done", saved.get("error")
     assert saved["verification_status"] == status
     assert saved["published_unverified"] is (status == "unverified")
-    assert saved["verification_evidence"] == {"tests_passed": 5, "test_scope": "selected", "own_check": own_check}
+    assert saved["verification_evidence"] == {"tests_passed": 5, "test_scope": "selected", "own_check": own_check,
+                                              "old_tests_not_compared": True}  # this sandbox runs no tests
     events = saved["repl_completion_events"]
     assert sum(event.get("hook") == "failed_own_check" for event in events) == reminders
     assert (root / "app.py").read_text(encoding="utf-8") == "def value():\n    return 2\n"

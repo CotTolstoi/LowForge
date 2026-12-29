@@ -13,6 +13,7 @@ import stat
 import subprocess
 import time
 
+from .protocol import MAX_ACTIONS
 from .repl.source_text import declared_encoding, decode_source, read_source
 
 class EditMatchError(ValueError):
@@ -794,8 +795,8 @@ class Workspace:
         return result
 
     def apply(self, actions):
-        if not isinstance(actions, list) or not 1 <= len(actions) <= 12:
-            raise ValueError('actions: від 1 до 12 дій')
+        if not isinstance(actions, list) or not 1 <= len(actions) <= MAX_ACTIONS:
+            raise ValueError(f'actions: від 1 до {MAX_ACTIONS} дій')
         action_fields={
             'read':({'type','path','start_line','end_line'},{'type','path'}),
             'search':({'type','query','paths'},{'type','query'}),

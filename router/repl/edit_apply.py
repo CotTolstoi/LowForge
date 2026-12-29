@@ -16,6 +16,7 @@ from .source_reader import _line_hash
 from .source_text import read_source, split_lines
 
 BATCH_SOFT_LIMIT = 4
+REWRITE_LINES = 200  # above this, writing the whole file again costs more than another edit
 
 _UNICODE_TRANS = str.maketrans({
     "\u2018": "'",
@@ -42,6 +43,7 @@ class SeekResult:
     end: int = 0
     level: str = ""
     count: int = 0
+    starts: tuple[int, ...] = ()  # where each match begins, when there are several
 
 
 def _normalize_unicode_line(line: str) -> str:
@@ -56,7 +58,10 @@ def seek_sequence(source: str, pattern: str) -> SeekResult:
     first = source.find(pattern)
     if first != -1:
         if source.find(pattern, first + 1) != -1:
-            return SeekResult(status="ambiguous", level="exact", count=source.count(pattern))
+            starts = [first]
+            while (pos := source.find(pattern, starts[-1] + len(pattern))) != -1:
+                starts.append(pos)
+            return SeekResult(status="ambiguous", level="exact", count=len(starts), starts=tuple(starts))
         return SeekResult(status="matched", start=first, end=first + len(pattern), level="exact", count=1)
 
     pat_lines = split_lines(pattern)
@@ -100,9 +105,56 @@ def seek_sequence(source: str, pattern: str) -> SeekResult:
                 count=1,
             )
         if len(matches) > 1:
-            return SeekResult(status="ambiguous", level=level_name, count=len(matches))
+            return SeekResult(status="ambiguous", level=level_name, count=len(matches), starts=tuple(m[0] for m in matches))
 
     return SeekResult(status="no_match")
+
+
+def _closest_line(text: str, pattern: str) -> tuple[int, str] | None:
+    """The line of text where the snippet most likely belongs and first differs, and how."""
+    source, wanted = [ln.strip() for ln in split_lines(text)], [ln.strip() for ln in split_lines(pattern)]
+    where: dict[str, list[int]] = {}
+    for number, line in enumerate(source):
+        where.setdefault(line, []).append(number)
+    votes: dict[int, float] = {}
+    for offset, line in enumerate(wanted):
+        found = where.get(line, []) if line else []
+        for number in found[:50]:
+            votes[number - offset] = votes.get(number - offset, 0) + len(line) / len(found)
+    if votes:
+        start = max(votes, key=lambda at: (votes[at], -at))
+        for offset, line in enumerate(wanted):
+            if start + offset >= len(source):
+                return len(source), "the file ends before edit.old does"
+            if start + offset >= 0 and source[start + offset] != line:
+                return start + offset + 1, f"it first differs at line {start + offset + 1}, where edit.old has {line[:200]!r}"
+        return max(start, 0) + 1, "edit.old begins before the file does"
+    longest = max(wanted, key=len, default="")
+    near = difflib.get_close_matches(longest, where, n=1, cutoff=0.6) if longest else []
+    return (where[near[0]][0] + 1, f"line {where[near[0]][0] + 1} is the most similar to {longest[:200]!r}") if near else None
+
+
+def _explain_miss(path: str, text: str, working: str, seek: SeekResult, old: str, new: str) -> tuple[str, int]:
+    """Why edit.old did not name one place, and the line of the unchanged file to show."""
+    def line_of(position: int) -> int:
+        return text.count("\n", 0, position) + 1
+
+    in_file = seek if working == text else seek_sequence(text, old)
+    if in_file.status == "matched":
+        return ("An earlier edit in this batch already changed the text of edit.old; combine the two edits into one.",
+                line_of(in_file.start))
+    if seek.status == "ambiguous":
+        at = [line_of(pos) for pos in in_file.starts]
+        lines = f" (lines {', '.join(map(str, at[:8]))}{', ...' if len(at) > 8 else ''})" if at else ""
+        return (f"edit.old matched {seek.count} times at level={seek.level} in {path}{lines}; "
+                "add neighbouring lines so that it names one place.", at[0] if at else 1)
+    detail = f"edit.old matched 0 times in {path}"
+    if len(new.strip()) >= 10 and new.strip() not in old and text.count(new.strip()) == 1:
+        at_line = line_of(text.index(new.strip()))
+        return f"{detail}, but edit.new is already there at line {at_line}, so this change may already be applied.", at_line
+    if (closest := _closest_line(text, old)) is None:
+        return f"{detail}, and nothing similar was found. Read the file and copy the exact text.", 1
+    return f"{detail}. The closest place is shown in fresh_window: {closest[1]}. Copy the exact text from there.", closest[0]
 
 
 def _indent(line: str) -> str:
@@ -325,7 +377,7 @@ def _fail_outcome(
 ) -> FileOutcome:
     count = failure_counts.get(path, 0) + 1
     failure_counts[path] = count
-    if retryable and was_edit_op and count >= 2:
+    if retryable and was_edit_op and count >= 2 and len(split_lines(current_text)) <= REWRITE_LINES:
         suggestion = (
             f"{suggestion} Repeated edit failure ({count}x) on {path}; "
             'switch to type="write" with the complete file content.'
@@ -465,7 +517,7 @@ def apply_batch(
         working: str | None = old_text if existed else None
         file_failed: FileOutcome | None = None
 
-        for act in file_actions:
+        for position, act in enumerate(file_actions, 1):
             kind = act.get("type")
             if (old_text and working is old_text and not is_spec_smoke and registry is not None and registry.lookup(path) is None
                     and (kind == "write" or (kind == "write_chunk" and act.get("offset_bytes") == 0))):
@@ -596,19 +648,16 @@ def apply_batch(
                     break
                 seek = seek_sequence(working, old_snip)
                 if seek.status != "matched":
-                    detail = (
-                        f"edit.old matched {seek.count} times at level={seek.level} in {path}; "
-                        "provide a more specific unique snippet from fresh_window."
-                        if seek.status == "ambiguous"
-                        else f"edit.old matched 0 times in {path}; provide an exact snippet from fresh_window."
-                    )
+                    detail, center = _explain_miss(path, old_text, working, seek, old_snip, new_snip)
+                    if len(file_actions) > 1:
+                        detail = f"Change {position} of {len(file_actions)} to this file failed, so none was applied. {detail}"
                     file_failed = _fail_outcome(
                         path=path,
                         code="E_NO_MATCH",
                         retryable=True,
                         suggestion=detail,
                         current_text=old_text,
-                        center_line=1,
+                        center_line=center,
                         failure_counts=counts,
                         was_edit_op=True,
                         registry=registry,

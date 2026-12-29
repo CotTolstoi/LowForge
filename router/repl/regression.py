@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import tempfile
 import time
@@ -18,6 +19,7 @@ from .repo_index import ImportGraph
 TIME_LIMIT = 20  # seconds for the tests of the change; 60 found nothing more on 26 saved solutions
 REPEAT_EXTRA = 10  # the failed files are repeated with more time, so that a slower second run still reaches the same tests
 MAX_FILES = 20
+MAX_OLDER_RUNS = 3  # how often one run may ask whether failed tests also failed before the change
 MAX_RELATED = 30  # with 100 files, large projects spent all of the time on loading them
 MAX_SOURCES = 6000  # reading the imports of a larger project takes too long
 MAX_RECORD = 64 * 1024 * 1024
@@ -55,7 +57,10 @@ _lf_os.environ["LF_RESULTS"] = _lf_os.path.join(_lf_dir, "results.jsonl")
 _lf_os.environ["PYTHONPATH"] = _lf_os.pathsep.join(filter(None, [_lf_old.get("PYTHONPATH"), _lf_dir]))
 _lf_os.environ["PYTEST_ADDOPTS"] = (_lf_old.get("PYTEST_ADDOPTS", "") + " -p lf_result_writer --continue-on-collection-errors" + {options!r}).strip()
 try:
-    lf.test.run(targets={files!r}, maxfail=50, timeout={limit})
+    _lf_digest = lf.test.run(targets={files!r}, maxfail=50, timeout={limit})
+    if _lf_digest.full_log_blob_id and not _lf_os.path.exists(_lf_os.environ["LF_RESULTS"]):  # not run by pytest
+        with open(_lf_os.path.join(_lf_dir, "unittest.log"), "w", encoding="utf-8", errors="replace") as _lf_file:
+            _lf_file.write(lf.blobs._content(_lf_digest.full_log_blob_id))
 finally:
     for _lf_key in ("LF_RESULTS", "PYTHONPATH", "PYTEST_ADDOPTS"):
         _lf_os.environ.pop(_lf_key, None)
@@ -92,6 +97,39 @@ class Results:
                     self.failed[name + test] = name
 
 
+_UNITTEST_NAME = re.compile(r"^\s*(?:(?:FAIL|ERROR): )?(\S+) \(([\w.]+)\)")
+_UNITTEST_RESULT = re.compile(r"\.\.\. (ok|FAIL|ERROR)$")
+
+
+def _unittest_results(log: str, workspace: Path) -> str:
+    """Results from the log of "unittest -v" or Django's test runner, in the form that the pytest plugin writes."""
+    files: dict[str, tuple[str, str]] = {}
+
+    def locate(label: str) -> tuple[str, str]:
+        if label not in files:
+            parts = label.split(".")
+            files[label] = next(((name, "".join("::" + part for part in parts[size:]))
+                                 for size in range(len(parts), 0, -1) for folder in ("", "tests/", "test/")
+                                 if (workspace / (name := folder + "/".join(parts[:size]) + ".py")).is_file()), ("", ""))
+        return files[label]
+
+    lines, current = [], ("", "")
+    for line in log.splitlines():
+        if match := _UNITTEST_NAME.match(line):
+            name, place = match.groups()
+            if place.startswith("unittest.loader._FailedTest"):  # a test file that cannot be imported
+                current = (locate(name)[0], "")
+            else:  # Python 3.11 and later repeat the name of the test after its class
+                current = locate(place if place.endswith("." + name) else f"{place}.{name}")
+        result = _UNITTEST_RESULT.search(line)
+        failed = line.startswith(("FAIL: ", "ERROR: ")) or bool(result and result[1] != "ok")
+        if current[0] and (failed or result):
+            lines.append(json.dumps(["failed" if failed else "passed", *current]))
+        if result:
+            current = ("", "")
+    return "\n".join(lines)
+
+
 def _read(path: Path) -> str:
     """Read a file written by the sandbox without following a link out of it."""
     try:
@@ -113,6 +151,8 @@ def _run(container: Any, revision: str, files: list[str] | None, limit: int, res
                       workspace_rev=revision, timeout_sec=limit + 30)
     if not (container.artifacts / name).is_symlink():
         results.add(_read(container.artifacts / name / "results.jsonl"))
+        if log := _read(container.artifacts / name / "unittest.log"):
+            results.add(_unittest_results(log, Path(container.workspace)))
     return time.monotonic() - began
 
 
@@ -158,45 +198,85 @@ def _overlays(workspace: Any, folder: Path) -> dict[str, Path] | None:
     return result
 
 
-def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | None:
-    """Ids of existing tests broken by the change; None when nothing could be compared."""
-    limit = TIME_LIMIT
+def _time_limit(session: Any) -> int:
     if window := getattr(session, "run_window", None):
         started, total = window
-        limit = min(limit, int((started + total - time.monotonic()) / 6))
-    if limit < 10 or (Path(workspace.work) / "tests" / "runtests.py").is_file():
-        return None  # Django's own test runner does not load the pytest plugin that writes the results.
-    now = Results()
-    related = _related_tests(workspace)
-    project = _project(workspace, related)
-    related = [name for name in related if name.startswith(project)]
-    everything = [project] if project else None
-    left = limit - _run(session.container, revision, related or everything, limit, now)
-    if now.failed and not now.passed and not any("::" in test for test in now.failed) and left >= 5:  # no file could be loaded
-        now = Results(options=KEEP_WARNINGS)
-        left -= _run(session.container, revision, related or everything, int(left), now)
-    if related and left >= 10:
-        _run(session.container, revision, everything, int(left), now)
-    files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before))[:MAX_FILES]
-    if not files:
-        return [] if now.passed else None
-    before = Results(options=now.options)
+        return min(TIME_LIMIT, int((started + total - time.monotonic()) / 6))
+    return TIME_LIMIT
+
+
+def _run_before(session: Any, workspace: Any, revision: str, files: list[str], limit: int, results: Results) -> bool:
+    """Run test files on the original project, in a sandbox of its own. False when it cannot be shown there."""
     with tempfile.TemporaryDirectory(dir=session.container.session, prefix="baseline-") as name:
         folder = Path(name)
         folder.chmod(0o755)
         overlays = _overlays(workspace, folder)
         if overlays is None:
-            return None
+            return False
         baseline = type(session.container)(session.container.workspace, session.container.skills, folder / "run",
                                            session.container.image, overlays=overlays)
         try:
             baseline.start()
-            _run(baseline, revision, files, limit + REPEAT_EXTRA, before)
+            _run(baseline, revision, files, limit, results)
         finally:
             try:
                 baseline.close()
             finally:
                 baseline.release_sockets()
+    return True
+
+
+FAILED_LINE = re.compile(r"(?m)^(?:FAILED|ERROR) ([^\s:]+\.py)(::\S+)?")
+
+
+def failed_before(session: Any, workspace: Any, revision: str, log: str, known: dict[str, Results]) -> tuple[list[str], bool]:
+    """Failed tests of a pytest log that also fail on the original project, and whether these are all of its failures.
+
+    known keeps the results of the original project, which never change during a run.
+    """
+    changed = set(workspace.changes())
+    failed = {name + test: name for name, test in FAILED_LINE.findall(log)}
+    files = list(dict.fromkeys(name for name in failed.values() if name in workspace.before and name not in changed))
+    limit = _time_limit(session) if len({id(results) for results in known.values()}) < MAX_OLDER_RUNS else 0
+    if changed and limit >= 10 and (new := [name for name in files if name not in known][:5]):
+        results = Results()
+        _run_before(session, workspace, revision, new, limit, results)
+        known.update(dict.fromkeys(new, results))
+    old = [test for test, name in failed.items() if name in known and test in known[name].failed]
+    return old, len(old) == len(failed)
+
+
+def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | None:
+    """Ids of existing tests broken by the change; None when nothing could be compared."""
+    limit = _time_limit(session)
+    if limit < 10:
+        return None
+    now = Results()
+    related = _related_tests(workspace)
+    if (django := (Path(workspace.work) / "tests" / "runtests.py").is_file()) and not related:
+        return None  # Django's own test runner has to be told which tests to run.
+    project = _project(workspace, related)
+    related = [name for name in related if name.startswith(project)]
+    everything = [project] if project else None
+    left = limit - _run(session.container, revision, related or everything, limit, now)
+    batches = [related] if django and not (now.passed or now.failed) else []
+    while batches and left >= 5:  # one folder that needs e.g. another database stops a whole run of Django's tests
+        files, seen = batches.pop(0), len(now.passed) + len(now.failed)
+        if files is not related:
+            left -= _run(session.container, revision, files, int(left), now)
+        if len(files) > 1 and seen == len(now.passed) + len(now.failed):
+            batches[:0] = [files[:len(files) // 2], files[len(files) // 2:]]
+    if now.failed and not now.passed and not any("::" in test for test in now.failed):  # no file could be loaded
+        now = Results(options=KEEP_WARNINGS)
+        left = limit - _run(session.container, revision, related or everything, limit, now)
+    if related and left >= 10 and not django:
+        _run(session.container, revision, everything, int(left), now)
+    files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before))[:MAX_FILES]
+    if not files:
+        return [] if now.passed else None
+    before = Results(options=now.options)
+    if not _run_before(session, workspace, revision, files, limit + REPEAT_EXTRA, before):
+        return None
 
     def used_to_pass(test: str) -> bool:
         # A test file that can no longer be imported is reported by its name alone.

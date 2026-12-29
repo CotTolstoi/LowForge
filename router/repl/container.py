@@ -89,6 +89,8 @@ class ReplContainer:
                 "--env", "COVERAGE_FILE=/tmp/lf_run/tmp/.coverage",
                 # uid 1000 often has no passwd entry in the image, and then getpass.getuser() and GitPython fail.
                 "--env", "USER=lowforge", "--env", "LOGNAME=lowforge",
+                # Projects that read their version from git cannot be imported here, because the sandbox has no .git folder.
+                "--env", "SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0",
                 "--mount", self._mount(self.workspace, "/workspace", True),
                 *(part for name, source in self.overlays.items()
                   for part in ("--mount", self._mount(source, f"/workspace/{name}", True))),

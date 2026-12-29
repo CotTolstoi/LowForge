@@ -523,6 +523,8 @@ class Session:
         self.history = ToolHistory()
         self.history.capability_profile = self.capability_profile.name
         self.run_window = run_window
+        self.project_changes: Any = None  # the Workspace that knows the original project, set by the engine
+        self._results_before: dict[str, Any] = {}  # test file -> its results on the original project
         self.patch_gate = bool(patch_gate)
         self.progress = Progress(max_turns, exploration_limit, patch_gate_enabled=False)
         self.verification = VerificationState()
@@ -890,7 +892,7 @@ class Session:
                         )
                     elif not _is_empty_zero_test_overwrite(self.verification.selected_digest, digest):
                         self.verification.selected_digest = digest
-        redirect = reset_note
+        redirect = reset_note + self._older_failures_note(digests, revision)
         if answer["_repl_tool"] in ("py_repl", "py_poll"):
             ids = result.get("blobs_created", [])
             streams = {row["kind"]: row["char_len"] for row in self.blobs.list()
@@ -984,6 +986,27 @@ class Session:
                 compact_digests.append(item)
             text += "\n" + render_result({"test_digests": compact_digests})
         return text + redirect
+
+    def _older_failures_note(self, digests: list[dict[str, Any]], revision: str) -> str:
+        """Name the failed tests that also fail without the change, so that no code is changed for their sake."""
+        from ..providers import Cancelled
+        from . import regression
+
+        log = "\n".join(str(row.get("filtered_log") or "") for row in digests
+                        if row.get("workspace_rev") == revision and (row.get("failed") or row.get("errors")))
+        if not log or getattr(self, "project_changes", None) is None or self.profile.mode == "lite" or not regression.enabled():
+            return ""
+        try:
+            old, all_of_them = regression.failed_before(self, self.project_changes, revision, log, self._results_before)
+        except Cancelled:
+            raise
+        except Exception:  # an extra check must never cost a run
+            return ""
+        if not old:
+            return ""
+        return ("\n[HARNESS HOOK] " + ("All of these failures are older than your change: they" if all_of_them else "These tests")
+                + " also fail on the original project: " + ", ".join(old[:10]) + (f" (+{len(old) - 10} more)" if len(old) > 10 else "")
+                + ". Do not change code only to make them pass, unless the task asks for it.")
 
     def _repl_reset_note(self, op: str, revision: str, result: dict[str, Any]) -> str:
         """Every new workspace revision, timeout or crash starts a fresh interpreter; say so when it matters."""

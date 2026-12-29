@@ -918,6 +918,7 @@ class Engine:
                                      int(os.environ.get('LOWFORGE_REPL_EXPLORATION_LIMIT','5')),
                                      project.get('active_skills',[]),
                                      **session_kwargs)
+                repl_session.project_changes=workspace
                 self.repl_session=repl_session
                 if hasattr(getattr(repl_session, 'container', None), 'client'):
                     repl_session.container.client.check_stop = check_repl_stop
@@ -2539,6 +2540,8 @@ class Engine:
                 broken = broken_by_revision.get(final_rev) if repl_session else None
                 if broken:
                     evidence_notes['broken_tests'] = broken[:20]
+                elif broken is None and repl_session and final_rev in broken_by_revision:
+                    evidence_notes['old_tests_not_compared'] = True
                 if self.final_verifier is None and (broken or evidence_notes.get('tests_may_be_hidden')
                                                     or (full_run and full_run['cause']=='change')):
                     has_test_evidence=False  # Passing tests do not outweigh the ones this change broke or may have hidden.

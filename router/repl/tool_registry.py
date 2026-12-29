@@ -190,6 +190,8 @@ def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
         result = {"timeout_sec": 30, "background": False, **{k: v for k, v in args.items() if v is not None}}
         if not isinstance(result.get("code"), str) or len(result["code"]) > 100_000:
             raise ValueError("py_repl 'code' must be a string (<= 100000 chars).")
+        if type(result["timeout_sec"]) is int:
+            result["timeout_sec"] = min(result["timeout_sec"], 120)  # a longer time is a clear wish for the longest one
         if type(result["timeout_sec"]) is not int or not 1 <= result["timeout_sec"] <= 120:
             raise ValueError("py_repl 'timeout_sec' must be an integer between 1 and 120.")
         if type(result["background"]) is not bool:

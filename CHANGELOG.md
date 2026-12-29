@@ -2,6 +2,19 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Broken existing tests that went unnoticed:** the comparison with your original project now also works when the project uses `unittest` or Django's own test runner. Before, it was skipped there without a word. It also no longer runs out of time in projects that turn warnings into errors.
+- **Blind advice after a failed edit:** the model was shown the first 20 lines of the file instead of the place it meant. Now it sees the closest place and the first line that differs, the line numbers when the text occurs several times, or that the change is already there. It is no longer told to write a long file again from scratch.
+- **Wasted replies:** three clear slips in a tool call are now accepted instead of refused: more than 12 edits in one batch (up to 24), an edit without its `type` when its fields leave no doubt, and a sandbox time over 120 seconds, which is cut to 120.
+- **Test runs that end without a reason:** when `pytest` stops before any test, for example because of an error in `conftest.py`, the model now sees that error instead of an empty summary.
+- **Projects that take their version from git:** projects that use `setuptools-scm` can be imported and tested in the sandbox, which has no `.git` folder.
+
+### Added
+- When tests fail that also fail on the original project, the model gets a short note that names them and asks it not to change code for their sake. This takes a few seconds, at most three times per run. `LOWFORGE_REGRESSION_CHECK=0` turns it off as well.
+- `verification_evidence.old_tests_not_compared` says that the existing tests could not be compared with the original project.
+
 ## [1.7.13] - 2026-12-29
 
 Release `v1.7.13` closes a way for an untrusted project to read your API keys, and fixes more cases where a finished change was lost. Some of these fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.

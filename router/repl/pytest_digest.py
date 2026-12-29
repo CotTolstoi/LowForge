@@ -246,6 +246,9 @@ def filter_pytest_log(
     parts = [header]
     if kept:
         parts.extend(kept)
+    elif not summary_line and not passed_count:  # the run ended before any test, e.g. with an error in conftest.py
+        said = [line.rstrip() for line in lines if line.strip()]
+        parts.extend(said if len(said) <= 24 else [*said[:14], "...", *said[-10:]])
     output = "\n".join(parts)
 
     archive_note = ""
