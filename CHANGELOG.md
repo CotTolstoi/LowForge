@@ -15,7 +15,7 @@ Release `v1.7.13` closes a way for an untrusted project to read your API keys, a
   - when the agent repeated its finish although the tests passed; the change is now delivered as `unverified`
   - when the finishing reply itself went over the cost limit
   - when the agent wrote through a symbolic link; that write is now refused at once, and the agent can use the real file
-- **A new source or JSON file over 512 KiB** that the agent's code created was left out without a word, and the run could still say `verified`. It is now delivered.
+- **Large new files without the sandbox:** a new source or JSON file over 512 KiB that a test or build command created was left out without a word, and the run could still say `verified`. It is now delivered. In Docker mode the project is read-only for the agent's code, so this could not happen there.
 - **Untouched files that do not parse,** such as a `tsconfig.json` with comments or an old Python 2 file, no longer fail the final check in small projects. The same goes for untouched JavaScript files when the sandbox has no `node`.
 - **Short outages:** after a dropped connection or an HTTP 5xx or 429 error, LowForge retries for about 100 seconds instead of about 2 to 30.
 - **Runs that ended at once** after a stopped stream (too long or repeating) or an oversized answer from the sandbox now continue.
