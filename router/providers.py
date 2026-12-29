@@ -376,12 +376,17 @@ def validate_model(data):
         raise ValueError('Вкажіть назву змінної середовища для API key')
     for key, default, low, high in (('priority', 10, 0, 1000), ('timeout', 300, 5, 3600),
                                     ('max_output', DEEPSEEK_API_MAX_OUTPUT if short_output_limit(result) else 4096, 256, 32768),
-                                    ('context_chars', 48000, 4000, 500000),
+                                    ('context_chars', 48000, 4000, 1000000),
                                     ('max_input_tokens', 16000, 256, 500000)):
         value = data.get(key, default)
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f'{key}: ціле число від {low} до {high}')
         result[key] = value
+    compact_at = data.get('compact_at_tokens')
+    if compact_at is not None:
+        if type(compact_at) is not int or not 1000 <= compact_at <= result['max_input_tokens']:
+            raise ValueError('compact_at_tokens: ціле число від 1000 до max_input_tokens')
+        result['compact_at_tokens'] = compact_at
     from .schemas import resolve_capability_profile
     explicit_profile = str(data.get('capability_profile') or '').strip()
     result['capability_profile'] = resolve_capability_profile(model, explicit_profile).name

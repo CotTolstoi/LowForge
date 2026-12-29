@@ -115,7 +115,8 @@ model = "deepseek-flash"
 key_env = "DEEPSEEK_API_KEY"
 roles = ["plan", "code"]
 reasoning_effort = "low"
-max_input_tokens = 128000
+max_input_tokens = 256000
+compact_at_tokens = 160000       # DeepSeek only, see below
 max_output_tokens = 32768        # reasoning counts too; a lower limit cuts long replies off
 
 [providers.deepseek.pricing]
@@ -127,6 +128,7 @@ output_per_1m_usd = 0.60
 - **Keys stay in environment variables.** `key_env` holds the variable name; a plaintext `api_key` in the file is rejected.
 - **Set the prices to your provider's current rates.** Cost reports and `max_cost_usd` rely on them.
 - **Match `max_input_tokens` to your model's context.** Without it LowForge assumes `128000`. For a local server, use the context size it was started with, minus `max_output_tokens`.
+- **`compact_at_tokens`** is the length at which LowForge shortens a long history; without it, `95000`. A later point pays off with DeepSeek, where cached input is almost free. Do not raise it for models that charge more for long requests, such as Claude Haiku 5.5 above 100,000 tokens.
 - **For servers that reject some request fields,** turn those fields off under `[providers.<name>.compat]`.
 
 To debug a run, set `LOWFORGE_JSON_DIAGNOSTICS=/path/to/trace.jsonl`. The trace contains model text and reasoning. Common credential formats are masked, but check the file before you share it.

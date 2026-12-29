@@ -1028,7 +1028,8 @@ class Engine:
                         if not request_too_large():
                             break
                 else:
-                    tier1 = repl_session.maybe_compact(prompt_tokens, min_chars=DEFAULT_MIN_ARCHIVE_CHARS)
+                    tier1 = repl_session.maybe_compact(prompt_tokens, min_chars=DEFAULT_MIN_ARCHIVE_CHARS,
+                                                       t_high=code_models[0].get('compact_at_tokens') if code_models else None)
                 if tier1 and tier1.get('masked_count', 0) > 0:
                     repl_completion_event('compaction_tier1', revision, **tier1)
                 post_tokens = max(0, prompt_tokens - ((tier1.get('saved_chars', 0) if tier1 else 0) // 3))

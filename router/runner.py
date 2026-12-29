@@ -71,7 +71,7 @@ def build_model_profile(
         "key_env": key_env,
         "timeout": timeout,
         "max_output": max_output_tokens,
-        "context_chars": min(500000, max(48000, max_input_tokens * 3)),
+        "context_chars": min(1000000, max(48000, max_input_tokens * 3)),
         "max_input_tokens": max_input_tokens,
         "structured_output": structured_output,
         "allow_insecure_http": allow_insecure_http,
