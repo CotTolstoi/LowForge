@@ -64,6 +64,7 @@ _PROVIDER_ALLOWED_KEYS = {
     "reasoning_effort",
     "allow_insecure_http",
     "auto_compact",
+    "compact_at_tokens",
     "max_input_tokens",
     "max_output",
     "max_output_tokens",
@@ -237,6 +238,7 @@ def _normalize_provider(
         "stream",
         "reasoning_effort",
         "auto_compact",
+        "compact_at_tokens",
         "max_input_tokens",
         "context_chars",
         "capability_profile",
@@ -277,7 +279,7 @@ def _normalize_provider(
 
     max_in = record.setdefault("max_input_tokens", 128000)
     if "context_chars" not in record and type(max_in) is int and max_in >= 256:
-        record["context_chars"] = min(500000, max(48000, max_in * 3))
+        record["context_chars"] = min(1000000, max(48000, max_in * 3))
 
     if "pricing" in raw:
         record["pricing"] = validate_pricing(raw["pricing"])
@@ -415,7 +417,8 @@ roles = ["plan", "code"]
 api_protocol = "chat_completions"
 stream = false
 reasoning_effort = "low"
-max_input_tokens = 128000
+max_input_tokens = 256000
+compact_at_tokens = 160000     # shorten a longer history; earlier is dearer here, because cached input is very cheap
 max_output_tokens = 32768      # reasoning counts too; a lower limit cuts long replies off
 
 [providers.deepseek.compat]

@@ -24,6 +24,7 @@ All notable changes to LowForge are documented in this file.
 - **Smaller ones:** one empty test project in a monorepo no longer fails the whole check, a bare list of up to 24 edits is accepted, and `--goal-file` reads files written by Windows PowerShell 5.
 
 ### Added
+- **Cheaper long runs with DeepSeek:** the new provider setting `compact_at_tokens` says when a long history is shortened. New configs use `160000` for DeepSeek with `max_input_tokens = 256000`; an existing config keeps the old behaviour until you add both lines. In 9 pairs of long runs this made a whole run about 19% cheaper with the same number of solved tasks. Other models keep `95000`.
 - When tests fail that also fail on the original project, the model gets a short note that names them and asks it not to change code for their sake. This takes a few seconds, at most three times per run. `LOWFORGE_REGRESSION_CHECK=0` turns it off as well.
 - In projects that test the examples in their documentation (`--doctest-modules`), the comparison with your original project also runs the examples of the changed files.
 - `verification_evidence.old_tests_not_compared` says that the existing tests could not be compared with the original project.
