@@ -58,7 +58,7 @@ def test_the_second_sandbox_listens_to_the_same_stop(tmp_path, monkeypatch) -> N
     class Sandbox:
         def __init__(self, workspace="w", skills="s", session=tmp_path, image="i", overlays=None):
             self.workspace, self.skills, self.session, self.image = workspace, skills, session, image
-            self.client = SimpleNamespace(check_stop=None)
+            self.client, self.artifacts = SimpleNamespace(check_stop=None), Path(session)
         start = close = release_sockets = lambda self: None
 
     main = Sandbox()

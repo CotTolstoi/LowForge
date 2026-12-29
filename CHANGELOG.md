@@ -18,12 +18,14 @@ All notable changes to LowForge are documented in this file.
 - **One test file with a missing package** no longer stops the other selected test files.
 - **A finished change lost because of a web page:** an HTML file that is not UTF-8 ended the run in projects of up to 200 files, even when nobody had changed it.
 - **Wrong answers from the comparison with your original project:** it now also sees tests that your change breaks by adding or deleting a file, tests that hang because of the change, and in `unittest` and Django a failing `setUpClass` and tests that write log output. Cancelling a run also stops this comparison. Files that already failed in the model's own runs are now always compared, even when the time limit is reached before them.
+- **Tests that change the current folder or write into the project** were left out of that comparison or ran out of its time. Now a break in them is found, and failures that are older than the change are named as such.
 - **Files that never were valid Python:** templates such as `{{ cookiecutter.name }}` and Python 2 files can be edited.
 - **Links that did not work before the change:** a page that links to a bundle that is built later no longer keeps a run from `verified`.
 - **Smaller ones:** one empty test project in a monorepo no longer fails the whole check, a bare list of up to 24 edits is accepted, and `--goal-file` reads files written by Windows PowerShell 5.
 
 ### Added
 - When tests fail that also fail on the original project, the model gets a short note that names them and asks it not to change code for their sake. This takes a few seconds, at most three times per run. `LOWFORGE_REGRESSION_CHECK=0` turns it off as well.
+- In projects that test the examples in their documentation (`--doctest-modules`), the comparison with your original project also runs the examples of the changed files.
 - `verification_evidence.old_tests_not_compared` says that the existing tests could not be compared with the original project.
 
 ## [1.7.13] - 2026-12-29

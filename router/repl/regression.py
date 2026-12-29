@@ -25,19 +25,21 @@ HANGING = 5  # seconds without a result after which a stopped test counts as fai
 MAX_FILES = 20
 MAX_OLDER_RUNS = 3  # how often one run may ask whether failed tests also failed before the change
 MAX_RELATED = 30  # with 100 files, large projects spent all of the time on loading them
+MAX_DOCUMENTED = 8  # changed source files whose examples are run, in projects that test their documentation
 MAX_SOURCES = 6000  # reading the imports of a larger project takes too long
 MAX_RECORD = 64 * 1024 * 1024
 
 # Writes every result at once, so a run that is stopped at its time limit still names the finished tests.
 PLUGIN = '''import json, os
 _out = open(os.environ["LF_RESULTS"], "a", buffering=1, encoding="utf-8")
-_root = [os.getcwd()]
+_start = os.getcwd()  # a test may change the folder later
+_root = [_start]
 def pytest_configure(config):
     _root[0] = str(config.rootpath)
 def _write(kind, nodeid):
     name, sep, test = nodeid.partition("::")
     try:
-        name = os.path.relpath(os.path.join(_root[0], name)).replace(os.sep, "/")
+        name = os.path.relpath(os.path.join(_root[0], name), _start).replace(os.sep, "/")
     except ValueError:
         pass
     _out.write(json.dumps([kind, name, sep + test]) + "\\n")
@@ -59,6 +61,8 @@ RUN = '''import os as _lf_os
 _lf_old = dict(_lf_os.environ)
 _lf_dir = _lf_os.path.join(str(lf.test.run_dir), {name!r})
 _lf_os.makedirs(_lf_dir, exist_ok=True)
+if {copied!r}:
+    open(_lf_os.path.join(str(lf.test.run_dir), "tests-write-into-project"), "a").close()
 with open(_lf_os.path.join(_lf_dir, "lf_result_writer.py"), "w", encoding="utf-8") as _lf_file:
     _lf_file.write({plugin!r})
 _lf_os.environ["LF_RESULTS"] = _lf_os.path.join(_lf_dir, "results.jsonl")
@@ -163,11 +167,11 @@ def _read(path: Path) -> str:
         return file.read(MAX_RECORD).decode("utf-8", "replace")
 
 
-def _run(container: Any, revision: str, files: list[str] | None, limit: int, results: Results) -> float:
+def _run(container: Any, revision: str, files: list[str] | None, limit: int, results: Results, copied: bool = False) -> float:
     """Run tests in a sandbox without telling the model or the verification state. Returns the seconds it took."""
     began, name = time.monotonic(), "regression-" + uuid4().hex
     container.request("exec", code=RUN.format(name=name, plugin=PLUGIN, files=files, limit=limit,
-                                               options=results.options),
+                                               options=results.options, copied=copied),
                       workspace_rev=revision, timeout_sec=limit + 30)
     if not (container.artifacts / name).is_symlink():
         record = container.artifacts / name / "results.jsonl"
@@ -193,6 +197,22 @@ def _related_tests(workspace: Any) -> list[str]:
         tests = ImportGraph(Path(workspace.work)).dependent_tests(changed, nearest_first=True)
     return [name for name in tests if name in workspace.before
             and (name.rsplit("/", 1)[-1].startswith("test") or name.endswith("_test.py"))][:MAX_RELATED]
+
+
+def _documented(workspace: Any) -> list[str]:
+    """Changed source files whose examples pytest runs too, because the project asks for it."""
+    names = [name for name in workspace.changes() if name.endswith(".py") and name in workspace.before
+             and not name.rsplit("/", 1)[-1].startswith(("test", "conftest")) and (Path(workspace.work) / name).is_file()]
+    found = []
+    for name in names:
+        for folder in PurePosixPath(name).parents:
+            settings = [file for mark in ("pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
+                        if (file := Path(workspace.work) / folder / mark).is_file()]
+            if any("--doctest-modules" in file.read_text(encoding="utf-8", errors="replace") for file in settings):
+                found.append(name)
+            if settings:
+                break
+    return [name for name in found if ">>>" in (Path(workspace.work) / name).read_text(encoding="utf-8", errors="replace")][:MAX_DOCUMENTED]
 
 
 def _project(workspace: Any, related: list[str]) -> str:
@@ -264,7 +284,9 @@ def _run_before(session: Any, workspace: Any, revision: str, files: list[str], l
             baseline.client.check_stop = client.check_stop  # so that cancelling the run also stops this check
         try:
             baseline.start()
-            _run(baseline, revision, files, limit, results)
+            # Tests known to write into the project start in a writable copy at once. Trying the read-only one first
+            # doubles their time, and slow tests then gave no result before the time limit.
+            _run(baseline, revision, files, limit, results, (session.container.artifacts / "tests-write-into-project").is_file())
         finally:
             try:
                 baseline.close()
@@ -317,6 +339,7 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
     related = _related_tests(workspace)
     if (django := (Path(workspace.work) / "tests" / "runtests.py").is_file()) and not related:
         return None  # Django's own test runner has to be told which tests to run.
+    related = _documented(workspace) + related
     project = _project(workspace, related)
     related = [name for name in related if name.startswith(project)]
     everything = [project] if project else None
