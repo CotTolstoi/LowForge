@@ -807,8 +807,9 @@ class TestTools:
     def _run_tests(self, targets: list[str] | None, k: str | None, maxfail: int, timeout: int,
                    revision: str, turn: str, cancelled: Event | None = None,
                    *, scope: str = "all", modified: list[str] | None = None) -> TestDigest:
-        if not 1 <= maxfail <= 50 or not 1 <= timeout <= 120:
+        if maxfail < 1 or timeout < 1:
             raise ValueError("Invalid pytest maxfail or timeout")
+        maxfail, timeout = min(maxfail, 50), min(timeout, 120)
         if scope not in ("all", "affected", "selected"):
             raise ValueError(f"Unsupported pytest scope: {scope!r}")
 

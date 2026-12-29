@@ -210,6 +210,8 @@ def filter_pytest_log(
             continue
 
         if in_failures:
+            if line.startswith((">       available fixtures: ", ">       use 'pytest --fixtures")):
+                continue  # for each missing fixture the same long list
             if (
                 line.startswith(("___ ", "E   ", ">   ", "FAILED ", "ERROR "))
                 or "AssertionError" in line
@@ -263,5 +265,8 @@ def filter_pytest_log(
 
     budget = max(128, int(max_chars) - len(archive_note))
     if len(output) > budget:
-        output = output[: max(0, budget - 20)].rstrip() + "\n... [truncated]"
+        # The names of the failed tests are at the end of the log, and they matter most.
+        names = "".join(dict.fromkeys("\n" + line.partition(" - ")[0][:200] for line in kept if line.startswith(("FAILED ", "ERROR "))))
+        names = names[:budget // 3].rpartition("\n")[0] if len(names) > budget // 3 else names
+        output = output[: max(0, budget - 20 - len(names))].rstrip() + "\n... [truncated]" + names
     return output + archive_note

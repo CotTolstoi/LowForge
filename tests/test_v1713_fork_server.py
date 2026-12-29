@@ -31,6 +31,14 @@ def test_a_cancel_that_arrives_before_its_job_stops_only_that_job(client):
     assert run(client, "value", "c")["stdout"].strip() == "42"
 
 
+def test_classes_defined_in_the_code_belong_to_a_module_that_python_can_find(client):
+    code = ("from __future__ import annotations\nimport pickle, typing\nfrom dataclasses import dataclass, field\n"
+            "@dataclass\nclass Item:\n    name: str\n    more: list[Item] = field(default_factory=list)\n")
+    assert run(client, code)["error"] is None
+    later = run(client, "print(pickle.loads(pickle.dumps(Item('a'))) == Item('a'), typing.get_type_hints(Item)['name'], lf.test is not None)")
+    assert later["stdout"].split() == ["True", "<class", "'str'>", "True"], later["error"]
+
+
 def test_a_cancel_for_a_finished_job_leaves_the_running_one_alone(client):
     assert run(client, "value = 1", "a")["status"] == "ok"
     results = []

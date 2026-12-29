@@ -164,8 +164,8 @@ def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
             )
 
         grep_pattern = args.get("grep_pattern")
-        if grep_pattern is not None and (not isinstance(grep_pattern, str) or not 1 <= len(grep_pattern) <= 240):
-            raise ValueError("read_files 'grep_pattern' must be a non-empty string (1..240 chars).")
+        if grep_pattern is not None and (not isinstance(grep_pattern, str) or not 1 <= len(grep_pattern) <= 2000):  # a long one works too
+            raise ValueError("read_files 'grep_pattern' must be a non-empty string of at most 240 chars.")
 
         if not (bool(paths) or bool(symbol_queries) or bool(grep_pattern)):
             raise ValueError(

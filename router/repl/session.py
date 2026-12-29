@@ -1026,7 +1026,8 @@ class Session:
         return ("\n[HARNESS HOOK] " + ("All of these failures are older than your change: they" if all_of_them else "These tests")
                 + " also fail on the original project: " + ", ".join(old[:10]) + (f" (+{len(old) - 10} more)" if len(old) > 10 else "")
                 + ". Do not change code only to make them pass, unless the task asks for it."
-                + (" They do not keep you from finishing." if free else ""), free)
+                + (" They do not keep you from finishing." if free else
+                   " Before you finish, run other test files that cover the change: the finish needs a run without failures." if all_of_them else ""), free)
 
     def _cannot_start_here(self, failing: list[dict[str, Any]]) -> bool:
         """Whether the sandbox kept these tests from starting. One that ran and failed may be the very test that the task is about."""

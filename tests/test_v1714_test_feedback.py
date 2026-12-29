@@ -12,6 +12,7 @@ from router.repl.blob_store import BlobStore
 from router.repl.pytest_digest import TestDigest
 from router.repl.session import Session
 from router.repl.test_tools import TestTools, _progress, _use_progress
+from router.repl.tool_registry import validate
 from test_v174_run_lifecycle import FINISH, GOOD, drive, edit, py, submit  # noqa: F401
 from test_v179_regression_check import FILES
 
@@ -73,6 +74,32 @@ def test_a_missing_package_in_one_file_does_not_stop_the_other_files(tools) -> N
     assert (digest.passed, digest.errors) == (1, 1) and "package_that_is_missing" in digest.filtered_log
 
 
+def test_too_large_limits_of_a_run_are_reduced(tools) -> None:
+    tools.write(test_a="def test_one(): pass\n")
+    assert tools.run(ALL[:1], maxfail=500, timeout=600).passed == 1
+    with pytest.raises(ValueError):
+        tools.run(ALL[:1], maxfail=0)
+
+
+def test_a_long_log_keeps_the_names_of_the_failed_tests(tools) -> None:
+    fixtures = "import pytest\n" + "".join(f"@pytest.fixture\ndef a_long_fixture_name_{i}(): pass\n" for i in range(60))
+    tools.write(conftest=fixtures, test_a="".join(f"def test_{i}(mocker): pass\n" for i in range(9)),
+                test_b="def test_b():\n    assert " + " == ".join(["'" + "x" * 200 + "'"] * 9) + " == 1\n" + "def test_c(): assert 0\n")
+    log = tools.run(ALL[:2], maxfail=50).filtered_log
+    assert "available fixtures" not in log and "fixture 'mocker' not found" in log
+    assert all(f"ERROR tests/test_a.py::test_{i}" in log for i in range(9))
+    assert "FAILED tests/test_b.py::test_b" in log and "FAILED tests/test_b.py::test_c" in log and len(log) <= 3500
+
+
+@pytest.mark.parametrize("size, accepted", [(1, True), (900, True), (0, False), (2001, False)])
+def test_a_long_search_pattern_is_accepted(size, accepted) -> None:
+    if accepted:
+        assert validate("read_files", {"grep_pattern": "a" * size})["grep_pattern"] == "a" * size
+    else:
+        with pytest.raises(ValueError):
+            validate("read_files", {"paths": ["a.py"], "grep_pattern": "a" * size})
+
+
 OLD = {**FILES, "tests/test_old.py": "import package_that_is_missing\n"}
 
 
@@ -99,6 +126,7 @@ def test_an_older_failure_that_the_task_may_be_about_still_blocks_it(drive, old)
     files = {**FILES, "tests/test_old.py": old, "app_part.py": "import app_part.missing\n"}
     result = drive([CHANGE, BOTH, GOOD, FINISH, FINISH, FINISH], files)
     assert "older than your change" in result.requests[2] and "do not keep you" not in result.requests[2]
+    assert "run other test files that cover the change" in result.requests[2]
     assert "Phase Done Guard: Targeted pytest run has failures" in result.requests[4]
 
 

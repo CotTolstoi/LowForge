@@ -11,6 +11,9 @@ All notable changes to LowForge are documented in this file.
 - **Test runs that end without a reason:** when `pytest` stops before any test, for example because of an error in `conftest.py`, the model now sees that error instead of an empty summary.
 - **Projects that take their version from git:** projects that use `setuptools-scm` can be imported and tested in the sandbox, which has no `.git` folder.
 - **Test runs that hit their time limit:** the model now sees how many tests passed, which file was slow or which test may hang, and what did not run. Before, all results were lost. The final answer names the test files that were not finished.
+- **Checks in `py_repl` that define classes**: `dataclass` with text annotations, `pickle` and libraries that look up the module of a class no longer fail with errors that have nothing to do with the project.
+- **Failed tests keep their names in a long test log**: the end of the log with the names was cut off, and lists of all fixtures filled the log.
+- **Too large values for `maxfail` and `timeout`** of `lf.test.run` are limited instead of refused, and a search pattern may be longer than 240 characters.
 - **Tests that never could start here**, for example because of a missing package or plugin, no longer keep a run from finishing, unless the task is about those tests. They are listed in the final answer.
 - **One test file with a missing package** no longer stops the other selected test files.
 - **A finished change lost because of a web page:** an HTML file that is not UTF-8 ended the run in projects of up to 200 files, even when nobody had changed it.

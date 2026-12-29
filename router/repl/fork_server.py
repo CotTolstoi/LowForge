@@ -198,7 +198,10 @@ def _run_repl_child(
         mcp=McpTools(rpc),
     )
     sys.modules["lf"] = sdk
-    namespace: dict[str, Any] = {"lf": sdk, "__name__": "__lf_repl__"}
+    # A real module: dataclasses, pickle and typing look up the module of a class that the code defines.
+    own = sys.modules["__lf_repl__"] = ModuleType("__lf_repl__")
+    namespace: dict[str, Any] = own.__dict__
+    namespace["lf"] = sdk
     importlib.invalidate_caches()
 
     while True:
