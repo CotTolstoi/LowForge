@@ -2,7 +2,7 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [1.7.14] - 2026-12-29
+## [1.7.14] - 2026-12-30
 
 Release `v1.7.14` finds more existing tests that a change breaks, gives the model clearer errors, and makes long runs with DeepSeek cheaper. We have not shown that it solves more tasks than `v1.7.13`. Some of the fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
 
