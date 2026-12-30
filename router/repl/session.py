@@ -568,6 +568,7 @@ class Session:
             if os.getuid() == 0:
                 os.chown(self.rpc.path, *self.container.sandbox_ids)
             self._rpc_started = True
+        self.container.project_root = getattr(getattr(self, "project_changes", None), "root", None)
         if hasattr(self.container, "ensure_started"):
             self.container.ensure_started()
         else:
@@ -873,7 +874,7 @@ class Session:
                 )
                 self.progress.test_completed(
                     digest.failed + digest.errors,
-                    frozenset(group.fingerprint for group in groups),
+                    frozenset(group.fingerprint for group in digest.failure_groups),
                     passed=digest.passed,
                     synthetic_error=synthetic_no_targets,
                 )
@@ -1009,7 +1010,7 @@ class Session:
         from . import regression
 
         failing = [row for row in digests if row.get("workspace_rev") == revision and (row.get("failed") or row.get("errors"))]
-        log = "\n".join(str(row.get("filtered_log") or "") for row in failing)
+        log = "\n".join(self._full_log(row) for row in failing)
         if not log or getattr(self, "project_changes", None) is None or self.profile.mode == "lite" or not regression.enabled():
             return "", False
         try:
@@ -1023,7 +1024,7 @@ class Session:
         # A long log is shortened, and then some failures are not in it.
         all_of_them = all_of_them and len(old) >= sum((row.get("failed") or 0) + (row.get("errors") or 0) for row in failing)
         # After the fifth failure the other tests do not run at all, so nothing is known about them.
-        free = all_of_them and "[INCOMPLETE" not in log and self._cannot_start_here(failing) and not self._task_names_tests(old)
+        free = all_of_them and not any("[INCOMPLETE" in str(row.get("filtered_log") or "") for row in failing) and self._cannot_start_here(failing) and not self._task_names_tests(old)
         if free:
             self.older_failures = (revision, old)
         return ("\n[HARNESS HOOK] " + ("All of these failures are older than your change: they" if all_of_them else "These tests")
@@ -1032,6 +1033,13 @@ class Session:
                 + (" They do not keep you from finishing." if free else
                    " Before you finish, run the same files with k='not ...' for these tests, and one py_repl check of the required "
                    "behavior with assert." if all_of_them else ""), free)
+
+    def _full_log(self, row: dict[str, Any]) -> str:
+        """The whole log: the one for the model is shortened and may not name every failed test."""
+        try:
+            return self.blobs.slice(row["full_log_blob_id"], 1, 1_000_000)
+        except Exception:
+            return str(row.get("filtered_log") or "")
 
     def _cannot_start_here(self, failing: list[dict[str, Any]]) -> bool:
         """Whether the sandbox kept these tests from starting. One that ran and failed may be the very test that the task is about."""

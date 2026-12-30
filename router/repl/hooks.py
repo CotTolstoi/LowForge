@@ -279,7 +279,7 @@ class Progress:
                 "Batch 3-6 related files in one read_files(paths=[...]) call (up to 32,000 chars) "
                 "to reduce round trips."
             )
-        if self.repl_turns_since_patch >= self.exploration_limit:
+        if self.repl_turns_since_patch >= self.exploration_limit and not self.passing_test_since_patch:
             notices.append(f"{self.repl_turns_since_patch} exploration turns without a patch. "
                            "Synthesize findings and submit your next patch batch or report the blocker.")
         if self.patches_applied == 0:

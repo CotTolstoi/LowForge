@@ -39,8 +39,9 @@ _PROBE_EXCLUDED_DIRS = {
 
 
 def _not_copied(folder, names):
-    """Names in a folder that a copy of the project leaves out: version control, caches and environments."""
-    return {name for name in names if name in _PROBE_EXCLUDED_DIRS or is_named_environment(Path(folder) / name)}
+    """Names in a folder that a copy of the project leaves out: version control, caches, environments and compiled builds."""
+    return {name for name in names if name in _PROBE_EXCLUDED_DIRS or is_named_environment(Path(folder) / name)
+            or (Path(folder) / name / "meson-python-native-file.ini").is_file()}  # imported from its fixed place
 
 
 PROGRESS_LINE = "lf-progress: "
@@ -78,7 +79,9 @@ for name in sys.argv[1:]:
         failed = 1
 sys.exit(failed)
 """
+ESCAPES = re.compile(r"\x1b\[[0-9;]*m")  # colours
 READ_ONLY = re.compile(r"Read-only file system|\[Errno 30\]")
+PYTEST_SUMMARY = re.compile(r"\d (?:passed|failed|skipped|deselected|errors?)\b.* in \d|no tests ran")
 MAX_COPY_FILES = 20_000
 MAX_COPY_BYTES = 200 * 1024 * 1024
 MAX_RUN_SECONDS = 105
@@ -563,23 +566,30 @@ class TestTools:
         """Run tests in the read-only workspace, or in a temporary writable copy when they write into the project."""
         known = self.run_dir / "tests-write-into-project"
         status, output, seconds = 1, "", 0.0
-        if not (pytest and known.exists()):
+        suite = pytest or args[0] != "-c"  # unittest and Django's runner too, but not the import check
+        if not (suite and known.exists()):
             status, output, seconds = self._start(args, timeout, self.workspace, pytest=pytest, cancelled=cancelled)
-            if not pytest or status in (0, 124, 130) or timeout - seconds < 5 or not READ_ONLY.search(output):
+            # A plugin may ignore the read-only error for its folder, and then crash pytest when it saves its file there.
+            crashed = pytest and f"No such file or directory: '{self.workspace}/" in output and not PYTEST_SUMMARY.search(output)
+            if not suite or status in (0, 124, 130) or not (crashed or READ_ONLY.search(output)):
                 return status, output, seconds
+            if timeout - seconds < 5:
+                known.touch()  # so that the next run starts in the copy
+                return status, output + "\n[Some of these tests write into the project folder, which is read-only. No time was left to " \
+                    "repeat them in a writable copy; the next test run will use one.]\n", seconds
         copy = self.run_dir / f"project-{uuid4().hex}"
         try:
             began = time.monotonic()
             if self._copy_workspace(copy):
                 left = max(1, int(timeout - seconds - (time.monotonic() - began)))
-                again, text, _ = self._start(args, left, copy, pytest=True, cancelled=cancelled)
+                again, text, _ = self._start(args, left, copy, pytest=pytest, cancelled=cancelled)
                 seconds += time.monotonic() - began
                 if again != 124 or not output:
                     known.touch()
                     note = "[These tests write into the project folder, so they ran in a temporary copy of it.]\n"
                     status, output = again, note + text.replace(str(copy), str(self.workspace))
             elif not output:
-                status, output, seconds = self._start(args, timeout, self.workspace, pytest=True, cancelled=cancelled)
+                status, output, seconds = self._start(args, timeout, self.workspace, pytest=pytest, cancelled=cancelled)
         finally:
             shutil.rmtree(copy, ignore_errors=True)
         return status, output, seconds
@@ -630,7 +640,7 @@ class TestTools:
             env["LF_PROGRESS"] = str(progress)
             env["PYTHONPATH"] = os.pathsep.join(filter(None, [env.get("PYTHONPATH", ""), str(plugins)]))
         no_cov = ["--no-cov"] if pytest and importlib.util.find_spec("pytest_cov") else []
-        command = [sys.executable, *(["-m", "pytest", "-p", "lf_progress_writer", *no_cov] if pytest else []), *args]
+        command = [sys.executable, *(["-m", "pytest", "-p", "lf_progress_writer", *no_cov, "--color=no", "-rfE"] if pytest else []), *args]
         process = subprocess.Popen(command,
                                    cwd=folder, env=env, start_new_session=os.name == "posix",
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -667,7 +677,7 @@ class TestTools:
         except (OSError, ValueError):
             pass
         progress.unlink(missing_ok=True)
-        return status, output.decode("utf-8", errors="replace"), time.monotonic() - started
+        return status, ESCAPES.sub("", output.decode("utf-8", errors="replace")), time.monotonic() - started
 
     def smoke_imports(self, paths: list[str]) -> list[str]:
         modules = []

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from .. import build_folders
 from .client import ReplClient
 
 DEFAULT_REPL_IMAGE = "lowforge-repl:1.6-wsl"
@@ -45,6 +47,7 @@ class ReplContainer:
     def __init__(self, workspace: Path, skills: Path, session: Path, image: str = DEFAULT_REPL_IMAGE,
                  overlays: dict[str, Path] | None = None):
         self.overlays = overlays or {}  # project files shown to the sandbox with other contents
+        self.project_root: Path | None = None  # the original project; its build folders are copied for the sandbox
         self.workspace = workspace.resolve(strict=True)
         self.skills = skills.resolve(strict=True)
         self.session = session.resolve()
@@ -80,18 +83,23 @@ class ReplContainer:
 
     def start(self) -> None:
         uid, gid = self.sandbox_ids
+        builds = build_folders.copy(self.project_root, self.workspace, self.session / "builds",
+                                    self.sandbox_ids if os.name == "posix" and os.getuid() == 0 else None)
         args = ["run", "--detach", "--init", "--pull=never",
-                "--name", self.name, "--network=none", "--pids-limit=64", "--memory=1g",
+                "--name", self.name, "--network=none", "--pids-limit=256", "--memory=1g",  # a browser needs about 100 threads
                 "--cpus=2", "--read-only", "--cap-drop=ALL",
                 "--security-opt=no-new-privileges", "--user", f"{uid}:{gid}",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                 "--env", "PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache",
                 "--env", "COVERAGE_FILE=/tmp/lf_run/tmp/.coverage",
+                # Hypothesis warns when it cannot write into the project, and some projects turn warnings into errors.
+                "--env", "HYPOTHESIS_STORAGE_DIRECTORY=/tmp/lf_run/tmp/.hypothesis",
                 # uid 1000 often has no passwd entry in the image, and then getpass.getuser() and GitPython fail.
                 "--env", "USER=lowforge", "--env", "LOGNAME=lowforge",
                 # Projects that read their version from git cannot be imported here, because the sandbox has no .git folder.
                 "--env", "SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0",
                 "--mount", self._mount(self.workspace, "/workspace", True),
+                *(part for name, source in builds.items() for part in ("--mount", self._mount(source, f"/workspace/{name}"))),
                 *(part for name, source in self.overlays.items()
                   for part in ("--mount", self._mount(source, f"/workspace/{name}", True))),
                 "--mount", self._mount(self.skills, "/skills", True),
@@ -159,6 +167,7 @@ class ReplContainer:
 
     def release_sockets(self) -> None:
         self._socket_dir.cleanup()
+        shutil.rmtree(self.session / "builds", ignore_errors=True)
 
 
 class LazyReplProxy(ReplContainer):

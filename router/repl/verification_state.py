@@ -777,6 +777,8 @@ class VerificationState:
                         "Narrowed test run passed, but a prior targeted test failed on this revision; "
                         "run one concise py_repl behavioral assert verifying the requirement before finishing."
                     )
+                if self.failed_selected_rev == workspace_rev:  # the full run is not what is open here
+                    return self._failed_selected_blocker()
                 return (
                     "Full pytest suite failed/unviable; run targeted tests via "
                     "print(lf.test.run(targets=[...])) on the current revision with passed > 0 and 0 failures."

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 
+from . import build_folders
 from .providers import Cancelled
 
 
@@ -216,7 +217,7 @@ def src_importable(root):
     return src.is_dir() and not {path.stem for path in src.iterdir()}&sys.stdlib_module_names
 
 
-def sandbox_command(root, command, image, allow_network=False, extra_mounts=None, *, strict=False):
+def sandbox_command(root, command, image, allow_network=False, extra_mounts=None, *, strict=False, builds=None):
     """Run one configured check in a networkless, read-only Docker container."""
     workspace_source = str(Path(root).resolve())
     if ',' in workspace_source:
@@ -241,6 +242,9 @@ def sandbox_command(root, command, image, allow_network=False, extra_mounts=None
         extra_targets[str(extra_source)]=target
         suffix=',readonly' if item.get('readonly',True) else ''
         mount_args.extend(['--mount',f'type=bind,source={extra_source},target={target}{suffix}'])
+    # Private writable copies of build folders; see build_folders.py.
+    for name, source in (builds or {}).items():
+        mount_args.extend(['--mount',f'type=bind,source={source},target=/workspace/{name}'])
     executable = command_args[0]
     if executable == '{python}':
         command_args[0] = 'python'
@@ -268,11 +272,12 @@ def sandbox_command(root, command, image, allow_network=False, extra_mounts=None
         if allow_network or any(not item.get('readonly',True) for item in extra_mounts):
             raise ValueError('Isolated REPL checks require no network and read-only mounts')
         return args+['--pull=never','--cap-drop=ALL','--security-opt=no-new-privileges',
-                     '--pids-limit=64','--memory=1g','--cpus=2','--user',f'{uid}:{gid}',
+                     '--pids-limit=256','--memory=1g','--cpus=2','--user',f'{uid}:{gid}',
                      '--read-only','--tmpfs','/tmp:rw,nosuid,nodev,size=256m,mode=1777',
                      '--tmpfs','/tmp/lf_run:rw,nosuid,nodev,size=512m,mode=1777',
                      '--env','PYTHONDONTWRITEBYTECODE=1',
                      '--env','PYTHONPYCACHEPREFIX=/tmp/lf_run/pycache','--env','COVERAGE_FILE=/tmp/lf_run/.coverage',
+                     '--env','HYPOTHESIS_STORAGE_DIRECTORY=/tmp/lf_run/.hypothesis',
                      '--env','USER=lowforge','--env','LOGNAME=lowforge','--env','SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0',
                      '--env','TMPDIR=/tmp/lf_run',*src_path,
                      '--env','HOME=/tmp/lf_run','--mount',
@@ -300,6 +305,12 @@ def _without_missing_plugins(command, output, container_root):
 def run_checks(root, commands, timeout, stop, log, sandbox=None):
     if not commands:
         return False, 'Немає команд перевірки. Додайте команду тестів/збірки в налаштуваннях проєкту.'
+    if sandbox and sandbox.get('project') and build_folders.find(sandbox['project']):
+        # The sandbox of the checks does not see what the model's own sandbox has built.
+        with tempfile.TemporaryDirectory(prefix='builds-',dir=Path(root).resolve().parent) as folder:
+            owner=(1000,1000) if sandbox.get('repl_strict') and os.name=='posix' and not os.getuid() else None
+            builds=build_folders.copy(sandbox['project'],root,Path(folder),owner)
+            return run_checks(root,commands,timeout,stop,log,{**sandbox,'project':None,'builds':builds})
     reports = []
     for command in commands:
         if stop.is_set():
@@ -313,7 +324,8 @@ def run_checks(root, commands, timeout, stop, log, sandbox=None):
             cidfile = str(Path(cid_dir) / 'container.id')
             try:
                 args = sandbox_command(root, command, sandbox['image'],bool(sandbox.get('network',False)),
-                                       sandbox.get('extra_mounts',[]),strict=bool(sandbox.get('repl_strict')))
+                                       sandbox.get('extra_mounts',[]),strict=bool(sandbox.get('repl_strict')),
+                                       builds=sandbox.get('builds'))
             except ValueError as error:
                 try: os.unlink(cidfile)
                 except OSError: pass
@@ -337,12 +349,16 @@ def run_checks(root, commands, timeout, stop, log, sandbox=None):
             # Docker uses /workspace in the container. Its host process does
             # not need the potentially long Windows path as its cwd.
             host_cwd = Path(executable).resolve().parent if docker else root
+            environment = child_environment({'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1',
+                                             'PYTHONPYCACHEPREFIX': str(Path(tempfile.gettempdir()) / 'lowforge-pycache'),
+                                             'CI': '1', 'NO_COLOR': '1'})
+            if not docker and src_importable(root):
+                # An editable install points to the original project, and the tests would then not see the change.
+                environment['PYTHONPATH'] = os.pathsep.join(filter(None, [str(Path(root).resolve() / 'src'), environment.get('PYTHONPATH')]))
             for attempt in range(2):
                 try:
                     process = subprocess.Popen(args, cwd=host_cwd, stdout=output, stderr=subprocess.STDOUT,
-                        stdin=subprocess.DEVNULL, env=child_environment({'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1',
-                                                                         'PYTHONPYCACHEPREFIX': str(Path(tempfile.gettempdir()) / 'lowforge-pycache'),
-                                                                         'CI': '1', 'NO_COLOR': '1'}),
+                        stdin=subprocess.DEVNULL, env=environment,
                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                         start_new_session=os.name != 'nt')
                     break

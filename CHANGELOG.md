@@ -9,6 +9,17 @@ All notable changes to LowForge are documented in this file.
 - **Source files over 512 KiB** could not be edited at all, for example `pandas/core/frame.py`. The limit is now 2 MiB; for JSON, HTML and CSS it stays at 512 KiB.
 - **A finished change was lost when the tests cannot run here:** the model finished, the finish was refused because of tests that need a network, a browser or a missing package, the model reported that as a blocker, and the run failed without the change. Now such a change is delivered with the reason, and always as `unverified`.
 - **A wrong path to a test file** no longer counts as a failing test. Before, a path that does not exist held back the finish until it had been refused several times, although such a run can never pass. The answer now names similar files, and the other targets of the same run still run and still count.
+- **Projects installed with meson-python**, such as `pandas`, could not be imported in the sandbox, so none of their tests ran. Every sandbox now gets its own writable copy of the project's build folder. The Python files still come from the changed project, and a changed compiled file is built again. Your project is only read.
+- **Tests that start a browser** crashed in the sandbox, because it allowed only 64 processes and threads. The limit is now 256.
+- **Tests with Hypothesis** failed in projects that turn warnings into errors, because Hypothesis could not write its database into the read-only project. It now writes outside the project.
+- **Links inside a project** were missing in the working copy, so code and tests that are loaded through a link did not exist there. A relative link to another file or folder of the project is now kept. Links that lead out of the project are still left out.
+- **All results of a test run were lost** when a pytest plugin (such as pytest-benchmark) could not save its file in the read-only project and crashed pytest. Such a run is now repeated in a writable copy.
+- **`unittest` and Django tests that write into the project folder** now run in a temporary copy, as `pytest` tests already did.
+- **Without Docker, tests could check the wrong code:** when a project with a `src` folder was installed with `pip install -e`, the tests imported your original files instead of the changed ones, and a broken change could be reported as `verified`. They now import the changed files.
+- **Failures that are older than the change** were recognised only in part when a run had many of them, or when the project's pytest options colour or shorten the summary. The model was then sent to repair tests that it had not broken.
+- **Output of programs started from the REPL** (`subprocess.run`, `os.system`) was lost without a message, and `sys.stdout` had no `fileno`, `buffer` or `name`. Both now behave as in a normal Python program.
+- **Tests that write into the project** failed a second time when the first run had used up its time limit. The next run now starts in the writable copy at once.
+- **Clearer messages:** a refused finish names the failed test file instead of the full run, and the model is no longer asked for a patch right after its tests have passed.
 
 ## [1.7.14] - 2026-12-30
 

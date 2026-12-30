@@ -279,6 +279,7 @@ def _run_before(session: Any, workspace: Any, revision: str, files: list[str], l
         project = session.container.workspace if overlays is not None else _original_copy(workspace, folder)
         baseline = type(session.container)(project, session.container.skills, folder / "run",
                                            session.container.image, overlays=overlays)
+        baseline.project_root = getattr(workspace, "root", None)
         client = getattr(session.container, "client", None)
         if client is not None and getattr(baseline, "client", None) is not None:
             baseline.client.check_stop = client.check_stop  # so that cancelling the run also stops this check

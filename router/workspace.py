@@ -351,12 +351,13 @@ def _too_large(name: str, size: int) -> bool:
     return size > _size_limit(name) and name.lower().endswith(_SOURCE_SUFFIXES)
 
 
-def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=None):
+def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=None, links=None):
     """Single-pass os.scandir traversal returning (entries, oversized_assets).
 
     entries maps relative POSIX path -> (abs_path_str, size, mtime_ns, ctime_ns, ino).
     oversized_assets lists (rel, abs_path_str) for files skipped from index with size <= MAX_ASSET.
     closed collects the folders that were left out as generated files because of their name.
+    links collects the symbolic links, which are never entries themselves.
     """
     root_path = Path(root).resolve()
     code = code or _CODE_FOLDERS.get(str(root_path))
@@ -384,6 +385,8 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=
         for entry in raw:
             name = entry.name
             if _is_entry_linked(entry):
+                if links is not None:
+                    links.add(f'{rel_prefix}/{name}' if rel_prefix else name)
                 continue
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
@@ -613,7 +616,8 @@ class Workspace:
             raise ValueError('Папка проєкту не існує')
         if self.folder.is_relative_to(self.root) or self.root.is_relative_to(self.folder):
             raise ValueError('Папка даних роутера має бути поза проєктом')
-        entries, oversized_assets, self.oversized_skipped = _open_project(self.root)
+        links = set()
+        entries, oversized_assets, self.oversized_skipped = _open_project(self.root, links=links)
         self._remember_code_folders([*entries, *(rel for rel, _ in oversized_assets)])
         self._source_oversized = frozenset(self.oversized_skipped)
         self._index_cache_key=None
@@ -647,6 +651,7 @@ class Workspace:
                 os.makedirs(parent_str, exist_ok=True)
                 created_dirs.add(parent_str)
             shutil.copy2(src_str, dst_str)
+        self._copy_links(links)
         if len(entries) <= LAZY_HASH_THRESHOLD:
             self._lazy_mode = False
             self.before = {rel: _hash_file(Path(src_str), sz) for rel, (src_str, sz, _mt, _ct, _ino) in entries.items()}
@@ -666,6 +671,37 @@ class Workspace:
                 'work_stats': {k: list(v) for k, v in self._work_stats.items()},
                 'before': self.before,
             }, ensure_ascii=False).encode())
+
+    def _copy_links(self, links):
+        """Keep links between files of the project: its code and tests may be loaded through them.
+
+        They stay links, so they always show the current files, and they are not part of the index or of a change.
+        A link that leads out of the working copy, or to something that was left out of it, is not kept.
+        """
+        made = []
+        for rel in sorted(links):
+            place = self.work / rel
+            try:
+                target = os.readlink(self.root / rel)
+                if private(rel, root=self.root) or os.path.isabs(target):
+                    continue
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.symlink_to(target, target_is_directory=(self.root / rel).is_dir())
+                made.append(place)
+            except (OSError, NotImplementedError):  # Windows allows links only with a special permission
+                continue
+        work = self.work.resolve()
+        while bad := [place for place in made if not self._leads_into(work, place)]:  # a link may lead to another link
+            for place in bad:
+                place.unlink()
+            made = [place for place in made if place not in bad]
+
+    @staticmethod
+    def _leads_into(folder, link):
+        try:
+            return link.resolve(strict=True).is_relative_to(folder)
+        except (OSError, RuntimeError):  # it leads nowhere, or in a circle
+            return False
 
     def _remember_code_folders(self, names):
         names = list(names)

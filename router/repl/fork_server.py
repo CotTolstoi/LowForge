@@ -29,6 +29,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -174,6 +175,28 @@ def _close_unrelated_fds(keep: set[int]) -> None:
                 pass
 
 
+class _Capture:
+    """What the code and the programs it starts write to stdout or stderr, as a real file."""
+
+    def __init__(self, number: int, name: str) -> None:
+        self.number, self.saved = number, os.dup(number)
+        self.file = tempfile.TemporaryFile() if not hasattr(os, "memfd_create") else os.fdopen(os.memfd_create(name), "w+b")
+        os.dup2(self.file.fileno(), number)
+        raw = io.FileIO(number, "w", closefd=False)
+        raw.name = name
+        # Without a buffer, as with python -u: the output of programs then appears in the right order.
+        self.stream = io.TextIOWrapper(raw, encoding="utf-8", errors="replace", write_through=True)
+
+    def text(self) -> str:
+        with contextlib.suppress(ValueError, OSError):  # the code may have closed it
+            self.stream.flush()
+        os.dup2(self.saved, self.number)
+        os.close(self.saved)
+        with self.file:
+            self.file.seek(0)
+            return self.file.read().decode("utf-8", "replace")
+
+
 def _run_repl_child(
     sock: socket.socket,
     workspace: Path,
@@ -239,7 +262,7 @@ def _run_repl_child(
         tests.revision = revision
         ast_tools.set_revision(revision)
         tests.completed.clear()
-        stdout, stderr = io.StringIO(), io.StringIO()
+        stdout, stderr = _Capture(1, "<stdout>"), _Capture(2, "<stderr>")
         resp: dict[str, Any] = {
             "status": "ok",
             "job_id": req.get("job_id"),
@@ -253,7 +276,7 @@ def _run_repl_child(
         try:
             sys.modules["lf"] = sdk
             namespace["lf"] = sdk
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with contextlib.redirect_stdout(stdout.stream), contextlib.redirect_stderr(stderr.stream):
                 code = str(req.get("code", ""))
                 tree = ast.parse(code, filename="<py_repl>")
                 expression = tree.body[-1] if tree.body else None
@@ -273,7 +296,7 @@ def _run_repl_child(
                 resp["blobs_created"].append(trace.blob_id)
 
         for name, stream in (("stdout", stdout), ("stderr", stderr)):
-            admitted = admit(stream.getvalue(), blobs, kind=name, turn_id=turn)
+            admitted = admit(stream.text(), blobs, kind=name, turn_id=turn)
             resp[name] = admitted.text
             if admitted.blob_id:
                 resp["blobs_created"].append(admitted.blob_id)

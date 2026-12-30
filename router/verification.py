@@ -532,7 +532,8 @@ class Verification:
                 sandbox = {'backend':'docker','image':self.project['sandbox_image'],
                            'network':self.project.get('sandbox_network',False),
                            'repl_strict':self.project.get('repl_strict',False),
-                           'extra_mounts':getattr(self,'_extra_mounts',[])}
+                           'extra_mounts':getattr(self,'_extra_mounts',[]),
+                           'project':self.workspace.root}
             ok,report=self.checker(root,commands,self.project['check_timeout'],self.stop,self.log,sandbox=sandbox)
         else:
             ok,report=self.checker(root,commands,self.project['check_timeout'],self.stop,self.log)

@@ -473,10 +473,10 @@ def apply_batch(
         # Validate path & guard per file.
         is_spec_smoke = allow_spec_smoke and _normalize_rel_path(path) == SPEC_SMOKE_PATH
         try:
-            target = safe_spec_smoke(workspace.work) if is_spec_smoke else safe(workspace.work, path)
             if not is_spec_smoke and (link := linked_part(getattr(workspace, "root", None), path)):
                 raise ValueError(f"{link} is a symbolic link in the project, so this path cannot be written. "
                                  "Change the file it points to instead.")
+            target = safe_spec_smoke(workspace.work) if is_spec_smoke else safe(workspace.work, path)
             if guard is not None and not is_spec_smoke:
                 guard(file_actions)
         except ValueError as err:
