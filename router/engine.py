@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from .checks import parse_commands, run_checks, excerpt, register_secret_env, failure_feedback
+from . import second_pass
 from .guardrails import RunGuardrails, validate_guardrails
 from .providers import Cancelled, ProviderError, Router, short_output_limit
 from .store import ident
@@ -528,6 +529,11 @@ def validate_project(data, data_folder):
     if type(publish_approval) is not bool:raise ValueError('publish_approval має бути перемикачем')
     result['publish_approval']=publish_approval
     result['benchmark_read_recovery'] = data.get('benchmark_read_recovery', False) is True
+    result['second_pass'] = data.get('second_pass', False)
+    if type(result['second_pass']) is not bool:
+        raise ValueError('second_pass має бути перемикачем')
+    if fast_path and result['second_pass']:
+        raise ValueError('Одно-запитний швидкий шлях не підтримує другий прохід')
     stages = data.get('benchmark_stages', [])
     if not isinstance(stages, list) or len(stages) > 12:
         raise ValueError('benchmark_stages must be a list of at most 12 stages')
@@ -549,6 +555,8 @@ def validate_project(data, data_folder):
         normalized_stages.append({'goal': goal_text, 'command': list(command), 'context_files': list(paths)})
     if normalized_stages and result.get('fast_path'):
         raise ValueError('Implementation stages cannot be combined with fast_path')
+    if normalized_stages and result['second_pass']:
+        raise ValueError('Implementation stages cannot be combined with second_pass')
     result['benchmark_stages'] = normalized_stages
     result['guardrails'] = validate_guardrails(data.get('guardrails'))
     return result
@@ -714,7 +722,98 @@ class Engine:
                 self.thread.join(timeout=15)
 
     def _execute(self, run, models, stop, resume=False):
+        try:
+            reopened = None
+            if (run.get('second_pass') or {}).get('state') not in ('pending','running'):  # otherwise it was interrupted later
+                reopened = self._execute_pass(run, models, stop, resume)
+                if (run.get('second_pass') or {}).get('state')!='pending':
+                    return
+            run['second_pass']['state']='running'
+            pass_stop = second_pass.PassStop(stop, second_pass.deadline(self.run_window))
+            workspace = self._execute_pass(run, models, pass_stop, True, reopened)
+            if run.get('status')=='stopped' and pass_stop.late() and not stop.is_set():
+                run['second_pass']['reason']='the time ran out'
+            self._end_second_pass(run, workspace or reopened, stop)
+        finally:
+            with self.lock:
+                self.active = None
+
+    def _end_second_pass(self, run, workspace, stop):
+        """Deliver the first result when the second pass did not deliver a better one."""
+        record = run['second_pass']
+        log = lambda message: self.log(run['id'], message)
+        if run.get('status')=='done':
+            record['state']='delivered'
+        elif self.publication_approved is False:
+            record['state']='rejected'  # the user saw this result and refused it
+        else:
+            reason = record.pop('reason','') or redact(run.get('error') or '')[:500] or 'the second pass did not finish'
+            record.update(state='first_kept',reason=reason)
+            log('Другий прохід не дав кращого результату, лишаю перший: '+reason)
+            try:
+                if workspace is None:
+                    raise ValueError('Немає робочої копії')
+                second_pass.restore_first(run, workspace)
+                for key in second_pass.OUTCOME + ('termination_kind','error_type','traceback','unpublished_changes'):
+                    run.pop(key,None)
+                run.update(record['first'],error='',status='publishing')
+                if stop.is_set():
+                    raise Cancelled()
+                if self._publication_allowed(run, workspace, stop, log):
+                    self._publish(run, workspace, record['summary'], run.get('verification_status')=='verified', log)
+            except Cancelled:
+                run.update(status='stopped', error='Зупинено. Робочу копію збережено.')
+            except (OSError,ValueError) as error:
+                run.update(status='failed', error=redact(error)[:8000], error_type=type(error).__name__)
+                log(run['error'])
+            if run['status']!='done' and workspace is not None:
+                try:
+                    run['unpublished_changes']=workspace.changes()
+                except (OSError,ValueError) as error:
+                    log('Не вдалося перелічити неопубліковані зміни: ' + redact(error))
+        run['updated']=time.time()
+        self.store.put('run', run)
+
+    def _publication_allowed(self, run, workspace, stop, log):
+        """Wait for the user's decision when the project asks for one."""
+        if not run['project_config'].get('publish_approval'):
+            return True
+        signature=fingerprint(workspace.snapshot())
+        run['publication_signature']=signature
+        run['status']='awaiting_approval'
+        run['updated']=time.time()
+        self.store.put('run', run)
+        log(('Перевірки пройшли.' if run.get('verification_status')=='verified' else 'Перевірки не підтвердили зміни (unverified).')+
+            ' Очікую рішення користувача перед публікацією змін.')
+        while not self.publication_decision.wait(.1):
+            if stop.is_set():raise Cancelled()
+        if stop.is_set():raise Cancelled()
+        if not self.publication_approved:
+            run.update(status='stopped',error='Користувач відхилив публікацію. Перевірену робочу копію збережено.',finished=time.time())
+            log(run['error'])
+            return False
+        if fingerprint(workspace.snapshot())!=signature:
+            raise ValueError('Робочу копію змінено після показу звіту. Публікацію заблоковано; повторіть перевірки.')
+        return True
+
+    def _publish(self, run, workspace, summary, has_test_evidence, log):
+        run['changed'] = workspace.publish()
+        if note_project_drift(run,workspace,log) and has_test_evidence:
+            has_test_evidence=False
+            run.update(verification_status='unverified',completion_status='unverified',
+                       completion_basis='changed_code_unverified')
+        run.update(status='done', summary=summary, finished=time.time(),
+                   published_unverified=not has_test_evidence)
+        if has_test_evidence:
+            log('Готово. Перевірені зміни перенесено в проєкт. Резервну копію збережено.')
+        else:
+            log('Готово. Зміни опубліковано зі статусом unverified: немає успішної поведінкової перевірки. Резервну копію збережено.')
+
+    def _execute_pass(self, run, models, stop, resume=False, reopened=None):
         task_started=time.monotonic()
+        second = run['second_pass'] if (run.get('second_pass') or {}).get('state')=='running' else None
+        if second:
+            task_started-=second['seconds_before']
         register_secret_env(m.get('key_env') for m in models)
         project = run['project_config']
         if project.get('fast_path'):
@@ -769,7 +868,7 @@ class Engine:
             self.store.put('run', run)
         try:
             router = self.router_factory(models, stop, log, keys=dict(self.keys))
-            router.limit = project['max_calls']
+            router.limit = project['max_calls'] + (second['calls_before'] if second else 0)
             guardrails = RunGuardrails.from_dict(project.get('guardrails'))
             if hasattr(router,'configure_adaptive'):
                 complex_goal=(project.get('verification_profile')=='client' or project.get('review') or
@@ -791,7 +890,7 @@ class Engine:
                 if isinstance(run.get('model_metrics'),dict):
                     old=run['model_metrics']
                     if isinstance(old.get('requests'),list):
-                        router.metrics['requests']=[dict(row) for row in old['requests'][-100:] if isinstance(row,dict)]
+                        router.metrics['requests']=[dict(row) for row in old['requests'][0 if second else -100:] if isinstance(row,dict)]
                     if type(old.get('retries')) is int and old['retries']>=0:
                         router.metrics['retries']=old['retries']
                     for group in ('roles','models'):
@@ -806,7 +905,7 @@ class Engine:
                     if isinstance(old.get('routing'),dict) and isinstance(old['routing'].get('decisions'),list):
                         router.metrics['routing']['decisions']=old['routing']['decisions'][-50:]
                 model_wait_baseline=sum(float(item.get('wait_seconds',0) or 0)
-                                        for item in router.metrics.get('requests',[]))
+                                        for item in router.metrics.get('requests',[])) if not second else 0.0
             preflight_record=run.get('preflight',{})
             if not isinstance(preflight_record,dict):preflight_record={}
             if project.get('model_preflight') and not preflight_record.get('ok'):
@@ -843,8 +942,8 @@ class Engine:
             if resume:
                 run_folder = Path(run['staged_run_dir']) if run.get('staged_run_dir') else (self.store.folder / 'runs' / run['id'])
                 staged_ext4 = bool(run.get('staged_run_dir'))
-                workspace = Workspace.resume(project['root'], run_folder, language_servers,
-                                             project.get('mcp_servers', []))
+                workspace = reopened or Workspace.resume(project['root'], run_folder, language_servers,
+                                                         project.get('mcp_servers', []))
                 for key in ('unpublished_changes','verification_status','verification_evidence',
                             'completion_status','completion_basis'):
                     run.pop(key,None)  # still valid if the working copy could not be opened
@@ -910,11 +1009,13 @@ class Engine:
                     session_kwargs['run_window'] = self.run_window
                 if 'patch_gate' in session_params:
                     session_kwargs['patch_gate'] = not resume
+                if second and 'reviewing' in session_params:
+                    session_kwargs['reviewing'] = True
                 def check_repl_stop():
                     if stop.is_set():
                         raise Cancelled()
 
-                repl_session=Session(workspace.work,workspace.work.parent / 'repl',repl_image,
+                repl_session=Session(workspace.work,workspace.work.parent / ('repl_second' if second else 'repl'),repl_image,
                                      catalog, project.get('mcp_servers',[]),
                                      language_servers,project['max_calls'],
                                      int(os.environ.get('LOWFORGE_REPL_EXPLORATION_LIMIT','5')),
@@ -940,7 +1041,9 @@ class Engine:
                 if repl_session.active_skills:
                     executor_prompt+='\nActive skills (load a matching one when useful): '+json.dumps(
                         repl_session.active_skills, ensure_ascii=False)
-            if resume:
+            if second:
+                executor_prompt+=second_pass.instructions(workspace)
+            elif resume:
                 for name in workspace.changes()[-12:]:
                     try: observations[name] = workspace.text(name) if (workspace.work/name).is_file() else '[DELETED]'
                     except (ValueError,OSError,UnicodeError): pass
@@ -1523,7 +1626,7 @@ class Engine:
                 feedback = advance_checked_entries()
                 run['feedback'] = feedback
                 save()
-            step_limit=1 if project.get('fast_path') else project['max_steps']
+            step_limit=1 if project.get('fast_path') else project['max_steps'] + (second['steps_before'] if second else 0)
             deferred_steps=0
             failure_kinds=[]  # of the failed replies since the last good one
             cut_notes=''  # reasoning of replies that ran out of output tokens
@@ -1702,7 +1805,7 @@ class Engine:
                         run['feedback']=feedback
                         save()
                         if abort_pre_edit_stall(revision):
-                            return
+                            return workspace
                         if current_loop.stalled == 0:
                             stagnant=0;stagnant_cycles.clear()  # a new tool result is progress
                         if not host_completed:
@@ -1891,7 +1994,7 @@ class Engine:
                             run['changed'] = workspace.changes()
                         save()
                         if abort_pre_edit_stall(current_rev):
-                            return
+                            return workspace
                         if current_batch_loop.stalled == 0:
                             stagnant=0;stagnant_cycles.clear()
                         if finish_payload is None or pmeta['edit_failed'] or pmeta['aborted_siblings'] or had_repl_call:
@@ -1918,7 +2021,7 @@ class Engine:
                         run.update(status='failed', termination_kind='model_blocker', error_type='ModelBlocker',
                                    error='Model reported a blocker: ' + redact(blocked)[:3000], traceback=None)
                         log(run['error'])
-                        return
+                        return workspace
                     else:
                         blocker_bounced = True
                         tests_bounced = tests_blocked
@@ -2412,6 +2515,10 @@ class Engine:
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', cur_rev, reason='host_pytest_failed')
                     stuck=False
+                    if (second and getattr(repl_session.verification,'failed_selected_rev',None)!=cur_rev
+                            and fingerprint(workspace.snapshot())==second['signature']):
+                        second['reason']='nothing to repair'
+                        return workspace
                     try:
                         blocker=repl_guard(cur_rev,plain=answer.get('_repl_plain',False)) or regression_guard(cur_rev)
                     except ProviderError as error:
@@ -2480,7 +2587,7 @@ class Engine:
                             raise ValueError('Required host final verification failed; unverified publication is disabled.\n' + report[-5000:])
                         publish_unverified_candidate(run,workspace,summary,log)
                         save()
-                        return
+                        return workspace
                     save()
                     if hasattr(router,'record_quality'):router.record_quality(model_id,False)
                     host_check = verification.latest.get('host_final', {})
@@ -2491,9 +2598,12 @@ class Engine:
                             or out_of_calls or (self.final_verifier is None and router.calls>=router.limit)):
                         if self.final_verifier is not None:
                             raise ValueError('Required host final verification failed; unverified publication is disabled.\n' + report[-5000:])
+                        if second:
+                            second['reason']='the second result failed the final checks'
+                            return workspace
                         publish_unverified_candidate(run,workspace,summary,log)
                         save()
-                        return
+                        return workspace
                     if stagnant>=4:
                         run['termination_kind'] = 'no_progress'
                         raise ValueError('Повторні завершення без виправлення помилок.\n'+report[-5000:])
@@ -2634,40 +2744,35 @@ class Engine:
                 if fingerprint(workspace.snapshot())!=verified_signature:
                     raise ValueError('Робочу копію змінено після перевірок. Потрібно повторно запустити перевірки перед публікацією.')
                 if hasattr(router,'record_quality'):router.record_quality(model_id,True)
+                if second:
+                    second['reason']=second_pass.prefer_first(run, final_changes, verified_signature, has_test_evidence,
+                                                              bool(broken or unresolved or own_check=='failed'))
+                    if second['reason']:
+                        return workspace
+                    del second['reason']
+                elif project.get('second_pass'):
+                    refusal=('host verification' if self.final_verifier is not None else
+                             second_pass.why_not(project, bool(repl_session), final_changes, self.run_window))
+                    if not refusal:
+                        second_pass.keep_first(run, workspace, summary, verified_signature, router.calls, time.monotonic()-task_started)
+                        run['feedback']='Check the finished change as described under "State of the work".'
+                        log('Перше рішення готове. Другий прохід: нова розмова перевіряє його за текстом завдання.')
+                        save()
+                        return workspace
+                    run['second_pass']={'state':'skipped','reason':refusal}
+                    log('Другий прохід пропущено: '+refusal)
                 run['status'] = 'publishing'
                 warnings=workspace.publication_warnings()
                 run['publication_warnings']=warnings[:100]
-                if project.get('publish_approval'):
-                    run['publication_signature']=verified_signature
-                    run['status']='awaiting_approval'
-                    save()
-                    log(('Перевірки пройшли.' if has_test_evidence else 'Перевірки не підтвердили зміни (unverified).')+
-                        ' Очікую рішення користувача перед публікацією змін.')
-                    while not self.publication_decision.wait(.1):
-                        if stop.is_set():raise Cancelled()
-                    if stop.is_set():raise Cancelled()
-                    if not self.publication_approved:
-                        run.update(status='stopped',error='Користувач відхилив публікацію. Перевірену робочу копію збережено.',finished=time.time())
-                        log(run['error']);save();return
-                    if fingerprint(workspace.snapshot())!=verified_signature:
-                        raise ValueError('Робочу копію змінено після показу звіту. Публікацію заблоковано; повторіть перевірки.')
+                if not self._publication_allowed(run, workspace, stop, log):
+                    save();return workspace
                 run['status']='publishing'
                 save()
                 if warnings:
                     log('Увага перед публікацією:\n'+'\n'.join(warnings[:30]))
-                run['changed'] = workspace.publish()
-                if note_project_drift(run,workspace,log) and has_test_evidence:
-                    has_test_evidence=False
-                    run.update(verification_status='unverified',completion_status='unverified',
-                               completion_basis='changed_code_unverified')
-                run.update(status='done', summary=summary, finished=time.time(),
-                           published_unverified=not has_test_evidence)
-                if has_test_evidence:
-                    log('Готово. Перевірені зміни перенесено в проєкт. Резервну копію збережено.')
-                else:
-                    log('Готово. Зміни опубліковано зі статусом unverified: немає успішної поведінкової перевірки. Резервну копію збережено.')
+                self._publish(run, workspace, summary, has_test_evidence, log)
                 save()
-                return
+                return workspace
             run['termination_kind'] = 'step_budget'
             raise ValueError('Вичерпано ліміт кроків. ' + feedback[-4000:])
         except Cancelled:
@@ -2679,7 +2784,7 @@ class Engine:
             if stop.is_set():
                 log(f'Помилка під час зупинки: {type(error).__name__}: {redact(error)[:500]}')
                 run.update(status='stopped', error='Зупинено. Робочу копію збережено.')
-                log(run['error']);return
+                log(run['error']);return workspace
             run['termination_kind'] = (error.kind if isinstance(error, ProviderError) else None) or run.get('termination_kind') or 'internal_error'
             frames = extract_tb(error.__traceback__, limit=-8)
             # Omit source lines and locals, which can contain credentials.
@@ -2715,5 +2820,4 @@ class Engine:
             except OSError as error:
                 log('OTel telemetry export failed: ' + redact(error))
             save()
-            with self.lock:
-                self.active = None
+        return workspace

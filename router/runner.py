@@ -101,6 +101,7 @@ class HeadlessRunConfig:
     benchmark_stages: tuple[dict[str, Any], ...] | list[dict[str, Any]] = ()
     benchmark_read_recovery: bool = False
     editable_test_files: tuple[str, ...] | list[str] = ()
+    second_pass: bool = False
     guardrails: dict[str, Any] | None = None
     runtime_root: Path | None = None
     data_dir: Path | None = None
@@ -177,6 +178,7 @@ def run_headless(
         "benchmark_stages": list(config.benchmark_stages),
         "benchmark_read_recovery": bool(config.benchmark_read_recovery),
         "editable_test_files": list(config.editable_test_files),
+        "second_pass": bool(config.second_pass),
     }
     if config.guardrails is not None:
         project_payload["guardrails"] = config.guardrails

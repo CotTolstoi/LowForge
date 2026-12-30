@@ -105,7 +105,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
         output_tail_limit=12000,fast_path=False,sandbox_image='',
         runtime_root=None, candidate_snapshot=None, sandbox_preflight=False, verify_on_interruption=False, implementation_stages=(), benchmark_read_recovery=False,
         host_final_verifier=None, host_final_verifier_sha256='', v16_micro=False, otel_output=None,
-        lite_host_checks=False, audit_model='', audit_base_url='', audit_key_env='',
+        lite_host_checks=False, second_pass=False, audit_model='', audit_base_url='', audit_key_env='',
         audit_reasoning_effort='', audit_api_protocol='', task_file=None):
     if host_final_verifier is not None:
         if not callable(host_final_verifier) or not isinstance(host_final_verifier_sha256, str) or len(host_final_verifier_sha256) != 64 or any(
@@ -241,6 +241,7 @@ def run(task_id, workspace, base_url, model_id, timeout=240, max_calls=12, max_s
             run_timeout=run_timeout,
             resource_profile=resource_profile,
             lite_host_checks=bool(lite_host_checks),
+            second_pass=bool(second_pass),
             command_sandbox=sandbox_cfg['command_sandbox'],
             sandbox_image=sandbox_cfg['sandbox_image'],
             sandbox_network=sandbox_cfg['sandbox_network'],
@@ -371,6 +372,7 @@ def main(argv=None):
                         help='optional whole-agent timeout in seconds; omitted means no whole-run timeout')
     parser.add_argument('--resource-profile',choices=('low','balanced','deep'),default='balanced')
     parser.add_argument('--no-planner',action='store_true',help='skip the separate planning model call')
+    parser.add_argument('--second-pass', action='store_true', help='let a fresh conversation check the finished change')
     parser.add_argument('--lite-host-checks', action='store_true', help='allow LITE host checks for a trusted workspace')
     parser.add_argument('--v16-micro', action='store_true', help='load task from generated v1.6 micro fixture manifest')
     parser.add_argument('--fast-path',action='store_true',
@@ -433,7 +435,7 @@ def main(argv=None):
                      args.direct_base_url,args.direct_key_env,args.bypass_gateway,
                      model_options=cli_model_options or None, fast_path=args.fast_path,
                      v16_micro=args.v16_micro, otel_output=args.otel_output,
-                     lite_host_checks=args.lite_host_checks, audit_model=args.audit_model,
+                     lite_host_checks=args.lite_host_checks, second_pass=args.second_pass, audit_model=args.audit_model,
                      audit_base_url=args.audit_base_url, audit_key_env=args.audit_key_env,
                      audit_reasoning_effort=args.audit_reasoning_effort,
                      audit_api_protocol=args.audit_api_protocol,

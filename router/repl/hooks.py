@@ -76,6 +76,7 @@ class Progress:
     post_compaction_rereads: dict[str, int] = field(default_factory=dict)
     _pending_reread_notice: list[str] = field(default_factory=list)
     patch_gate_enabled: bool = True
+    reviewing: bool = False  # a second pass over a finished change: no edit is needed
     patch_gate_at: float | None = None
     patch_gate_reasoning: int = 0
     pre_edit_reasoning: int = 0
@@ -105,7 +106,8 @@ class Progress:
         self.compaction_seen = True
 
     def is_pre_edit_stalled(self) -> bool:
-        return self.patches_applied == 0 and self.research_turns_since_patch >= self.hard_stall_threshold()
+        return (not self.reviewing and self.patches_applied == 0
+                and self.research_turns_since_patch >= self.hard_stall_threshold())
 
     def patch_gate_open(self) -> bool:
         """Latch once research has used its share of the run without any patch; a patch releases it."""
@@ -279,10 +281,11 @@ class Progress:
                 "Batch 3-6 related files in one read_files(paths=[...]) call (up to 32,000 chars) "
                 "to reduce round trips."
             )
-        if self.repl_turns_since_patch >= self.exploration_limit and not self.passing_test_since_patch:
+        waiting = not self.reviewing or self.patches_applied > 0
+        if waiting and self.repl_turns_since_patch >= self.exploration_limit and not self.passing_test_since_patch:
             notices.append(f"{self.repl_turns_since_patch} exploration turns without a patch. "
                            "Synthesize findings and submit your next patch batch or report the blocker.")
-        if self.patches_applied == 0:
+        if waiting and self.patches_applied == 0:
             self._close_research_on_reasoning()
             stall_at = self.stall_escalation_threshold()
             hard_at = self.hard_stall_threshold()
@@ -328,13 +331,13 @@ class Progress:
                 f"{self.post_patch_repl_turns} post-edit py_repl turns without a passing test run. "
                 f"Run existing targeted tests via {target_hint} instead of manual reproduction scripts."
             )
-        if self.turns_used >= math.ceil(0.6 * self.max_turns) and self.patches_applied == 0:
+        if waiting and self.turns_used >= math.ceil(0.6 * self.max_turns) and self.patches_applied == 0:
             notices.append(">60% turn budget spent with no code changes. Stop broad exploration "
                            "and apply a minimal working patch now.")
         if (self.turns_used >= math.ceil(0.75 * self.max_turns)
                 and self.patches_applied > 0 and self.tests_run_since_patch == 0):
             notices.append(">75% turn budget spent with unverified edits. Run lf.test.run() immediately.")
-        if self.patches_applied > 0 and (left := self._nearly_over()):
+        if (self.patches_applied > 0 or self.reviewing) and (left := self._nearly_over()):
             notices.append(f"Only {left} left in this run, and a change that is not finished is not delivered. "
                            "Finish now with submit_actions(finish=true); a change without full verification is delivered too.")
         if len(self._failures) == 3:

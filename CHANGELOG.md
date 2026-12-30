@@ -4,6 +4,9 @@ All notable changes to LowForge are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Optional second pass** (`--second-pass`, or `second_pass = true` under `[defaults]`; off by default): when the change is ready, a fresh conversation that sees only the task and the change checks it sentence by sentence and repairs what is missing. The first result is kept and delivered whenever the second pass fails, runs out of time or calls, or ends with weaker evidence. A run costs about twice as much and takes about twice as long. We have only tested the idea outside the program and with one model.
+
 ### Fixed
 - **Code in folders named `dist`, `build`, `venv`, `target`, `obj` or `coverage`:** LowForge took every folder with such a name for generated files and left it out, so the agent worked on a project with missing files. Files of such a folder now belong to the project when they are kept in git, or when they are not ignored and lie beside source files. Python environments and copies made by a build stay out. If a project would become too large with them, only the files in git count, and then none.
 - **Source files over 512 KiB** could not be edited at all, for example `pandas/core/frame.py`. The limit is now 2 MiB; for JSON, HTML and CSS it stays at 512 KiB.

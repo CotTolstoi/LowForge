@@ -477,7 +477,8 @@ class Session:
                  allow_scoped_verification: bool = False,
                  goal: str = "",
                  run_window: tuple[float, float] | None = None,
-                 patch_gate: bool = True):
+                 patch_gate: bool = True,
+                 reviewing: bool = False):
         if os.name != "posix":
             raise RuntimeError("LowForge REPL requires a Linux host process and a shared Unix socket filesystem")
         if not 1 <= exploration_limit <= 200:
@@ -531,6 +532,7 @@ class Session:
         self.project_changes: Any = None  # the Workspace that knows the original project, set by the engine
         self._results_before: dict[str, Any] = {}  # test file -> its results on the original project
         self.patch_gate = bool(patch_gate)
+        self.reviewing = bool(reviewing)  # the change exists already, so research without an edit is the work itself
         self.progress = Progress(max_turns, exploration_limit, patch_gate_enabled=False)
         self.verification = VerificationState()
         self.low_coverage = LowCoverageGuard()
@@ -692,6 +694,7 @@ class Session:
             patch_gate_enabled=gate_enabled,
             patch_gate_at=window[0] + PATCH_GATE_TIME_FRACTION * window[1] if window else None,
             patch_gate_reasoning=flag_tokens("LOWFORGE_PATCH_GATE_REASONING"),
+            reviewing=getattr(self, "reviewing", False),
         )
         allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or uncounted or count >= 100)
         self.verification = VerificationState(

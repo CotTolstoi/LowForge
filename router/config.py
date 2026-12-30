@@ -18,6 +18,7 @@ DEFAULT_DEFAULTS: dict[str, Any] = {
     "resource_profile": "balanced",
     "max_calls": 60,
     "max_steps": 60,
+    "second_pass": False,
     "timeout": 240,
     "allow_insecure_http": False,
 }
@@ -195,10 +196,11 @@ def _validate_defaults_section(data: dict[str, Any] | None) -> dict[str, Any]:
             if type(val) is not int or val < 1:
                 raise ValueError(f"defaults.{key} must be a positive integer")
             merged[key] = val
-    if "allow_insecure_http" in data:
-        if type(data["allow_insecure_http"]) is not bool:
-            raise ValueError("defaults.allow_insecure_http must be a boolean")
-        merged["allow_insecure_http"] = data["allow_insecure_http"]
+    for key in ("allow_insecure_http", "second_pass"):
+        if key in data:
+            if type(data[key]) is not bool:
+                raise ValueError(f"defaults.{key} must be a boolean")
+            merged[key] = data[key]
     return merged
 
 
@@ -400,6 +402,7 @@ audit_provider = ""
 resource_profile = "balanced"
 max_calls = 60
 max_steps = 60
+second_pass = false       # true: a fresh conversation checks each finished change; about twice the price and time
 timeout = 240
 allow_insecure_http = false
 

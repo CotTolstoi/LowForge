@@ -45,6 +45,7 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
 | `--commands` | Test command. Default: `{python} -m pytest -q -p no:cacheprovider` |
 | `--max-calls`, `--max-steps` | Work limits. The defaults are `60` and `60`, as in the benchmarks |
 | `--run-timeout` | Time limit for the whole run, in seconds. Not set by default |
+| `--second-pass` | Let a fresh conversation check the finished change against the task and repair it. Off by default, because a run then costs about twice as much and takes about twice as long. It gets its own `--max-calls`; `--max-cost-usd` and `--run-timeout` cover both |
 | `--max-cost-usd` | Spending limit for the run |
 | `--provider`, `--config` | Choose a provider or a config file |
 | `--goal-file` | Read the goal from a file |

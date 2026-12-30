@@ -46,6 +46,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--max-calls", type=int, default=None)
     run_p.add_argument("--max-steps", type=int, default=None)
     run_p.add_argument("--run-timeout", type=int, default=None)
+    run_p.add_argument("--second-pass", action=argparse.BooleanOptionalAction, default=None,
+                       help="Let a fresh conversation check the finished change (about twice the price and time)")
     run_p.add_argument("--max-cost-usd", type=float, default=None)
     run_p.add_argument("--max-step-seconds", type=float, default=None)
     run_p.add_argument("--max-step-tokens", type=int, default=None)
@@ -157,6 +159,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         max_calls=max_calls,
         run_timeout=args.run_timeout,
         resource_profile=str(defaults.get("resource_profile", "balanced")),
+        second_pass=bool(defaults.get("second_pass", False)) if args.second_pass is None else args.second_pass,
         guardrails=guardrails,
         cleanup_data_dir=True,
     )
@@ -198,6 +201,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "termination_kind": run_record.get("termination_kind"),
         "verification_status": run_record.get("verification_status"),
         "verification_evidence": run_record.get("verification_evidence"),
+        "second_pass": {key: run_record["second_pass"].get(key) for key in ("state", "reason")} if run_record.get("second_pass") else None,
         "calls": run_record.get("calls"),
         "steps": run_record.get("step"),
         "duration_seconds": outcome["elapsed"],
