@@ -326,6 +326,8 @@ PREFLIGHT_PROMPT = '''This is a model connectivity preflight, not a coding task.
 MODEL_BLOCKER_HOOK = ('[HARNESS HOOK] Do not abort with a blocker for unimplemented task requirements—continue '
                       'reading, editing, and verifying until all requirements in the user prompt are complete. '
                       '(Note: the workspace root is on sys.path and lf is pre-imported in py_repl.)')
+TESTS_BLOCKED_HOOK = ('[HARNESS HOOK] Your change is kept. If a failure comes from the change, fix it. If all that is missing are tests '
+                      'that cannot run in this sandbox, report the same blocker once more: the change is then delivered as unverified.')
 SUPERVISOR_PROMPT = '''You are an independent debugging supervisor. Analyze the original goal, current plan,
 changed files, recent attempts and actual build/test evidence. Do not edit files or claim tests passed.
 Find the most likely root cause and give the executor one concrete, bounded next instruction. Prefer
@@ -1203,6 +1205,7 @@ class Engine:
             missing_range_recovery=set()
             stage_check_recovery=set()
             blocker_bounced = False
+            refused_finish_rev = None  # the code whose finish was refused
             latest_read_batch=[]
             latest_read_ranges = {}
             delivered_lines = {}
@@ -1897,21 +1900,32 @@ class Engine:
                         # The batch is already applied and committed; only the finish request is left.
                         answer = {**finish_payload, 'actions': []}
                         late_feedback = True
+                deliver_blocked = False
                 if repl_session and (blocked := str(answer.get('blocked') or '').strip()):
-                    if blocker_bounced:
+                    from .repl.session import repl_revision as _repl_rev
+                    tests_blocked = bool(refused_finish_rev is not None and self.final_verifier is None and workspace.changes()
+                                         and refused_finish_rev == _repl_rev(workspace.work, workspace=workspace))
+                    if blocker_bounced and tests_blocked:
+                        # The model called this very code complete; only the tests here are in the way. Do not lose the change.
+                        deliver_blocked = True
+                        answer = {**answer, 'actions': [], 'finish': True, 'verify': True}
+                        answer.pop('blocked', None)
+                        repl_completion_event('finish_accepted_blocked', refused_finish_rev, message=redact(blocked)[:200])
+                    elif blocker_bounced:
                         run.update(status='failed', termination_kind='model_blocker', error_type='ModelBlocker',
                                    error='Model reported a blocker: ' + redact(blocked)[:3000], traceback=None)
                         log(run['error'])
                         return
-                    blocker_bounced = True
-                    feedback = MODEL_BLOCKER_HOOK
-                    repl_completion_event('model_blocker_bounced', revision, message=feedback)
-                    repl_session.commit(feedback)
-                    maybe_compact_repl(revision)
-                    run['feedback'] = feedback
-                    deferred_steps += 1
-                    save()
-                    continue
+                    else:
+                        blocker_bounced = True
+                        feedback = TESTS_BLOCKED_HOOK if tests_blocked else MODEL_BLOCKER_HOOK
+                        repl_completion_event('model_blocker_bounced', revision, message=feedback)
+                        repl_session.commit(feedback)
+                        maybe_compact_repl(revision)
+                        run['feedback'] = feedback
+                        deferred_steps += 1
+                        save()
+                        continue
                 if answer.get('blocked'):
                     message = str(answer['blocked']).strip()
                     active = run.get('implementation_stage', 0)
@@ -2405,7 +2419,7 @@ class Engine:
                             raise
                         stuck,blocker=True,str(error)
                     if (blocker and self.final_verifier is None and workspace.changes()
-                            and (stuck or router.limit-router.calls<2)):
+                            and (stuck or deliver_blocked or router.limit-router.calls<2)):
                         # No calls are left to fix this and finish again: deliver the change as unverified, do not lose it.
                         out_of_calls=blocker
                         repl_completion_event('finish_accepted_after_loop' if stuck else 'finish_accepted_out_of_calls', cur_rev, message=blocker[:200])
@@ -2417,6 +2431,7 @@ class Engine:
                             run['execution_profile'] = {'mode': 'standard', 'reason': 'verification_guard_rejected',
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', cur_rev, reason='verification_guard_rejected')
+                        refused_finish_rev=cur_rev
                         feedback='Phase Done Guard: ' + blocker
                         run['feedback']=feedback
                         save()
