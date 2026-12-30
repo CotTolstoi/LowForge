@@ -178,11 +178,11 @@ class Handler(BaseHTTPRequestHandler):
                 if names and not (folder / 'work').is_dir():
                     raise ValueError('Робочу копію цього запуску не знайдено: ' + str(folder / 'work'))
                 for name in names:
-                    old = safe(folder / 'backup', name)
+                    old = safe(folder / 'backup', name, copy=True)
                     # For an unpublished candidate, the source snapshot is still in the project.
                     if run['status'] != 'done':
-                        old = safe(run['project_config']['root'], name)
-                    new = safe(folder / 'work', name)
+                        old = safe(run['project_config']['root'], name, copy=True)
+                    new = safe(folder / 'work', name, copy=True)
                     def read(p):
                         return p.read_text(encoding='utf-8-sig', errors='replace').splitlines(keepends=True) if p.is_file() else []
                     result.extend(difflib.unified_diff(read(old), read(new), fromfile='a/' + name, tofile='b/' + name))

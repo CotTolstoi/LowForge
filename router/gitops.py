@@ -100,7 +100,7 @@ def create_user_commit(root, work, backup, paths, message):
     if len(selected)!=len(paths):
         raise ValueError('Список файлів містить дублікати')
     for name in selected:
-        source=safe(root,name);candidate=safe(work,name);original=safe(backup,name)
+        source,candidate,original=(safe(folder,name,copy=True) for folder in (root,work,backup))
         if source.exists()!=candidate.exists() or (source.exists() and source.read_bytes()!=candidate.read_bytes()):
             raise ValueError('Файл у проєкті змінився після запуску або відрізняється від перевіреної копії: '+name)
         if original.exists() and source.exists() and original.read_bytes()==source.read_bytes():
@@ -112,7 +112,7 @@ def create_user_commit(root, work, backup, paths, message):
     # Reject paths that were already different from HEAD at run start. This prevents
     # bundling pre-existing user edits into the model's reviewed change.
     for name in selected:
-        original=safe(backup,name)
+        original=safe(backup,name,copy=True)
         tracked=subprocess.run(['git','-C',str(root),'cat-file','-e',f'HEAD:{name}'],capture_output=True)
         if original.exists():
             blob=subprocess.run(['git','-C',str(root),'hash-object','--path',name,'--stdin'],input=original.read_bytes(),capture_output=True)
@@ -125,7 +125,7 @@ def create_user_commit(root, work, backup, paths, message):
     untracked=[]
     for name in selected:
         result=subprocess.run(['git','-C',str(root),'ls-files','--error-unmatch','--',name],capture_output=True)
-        if result.returncode and safe(root,name).exists():untracked.append(name)
+        if result.returncode and safe(root,name,copy=True).exists():untracked.append(name)
     added_intent=[]
     try:
         for name in untracked:

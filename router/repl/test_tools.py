@@ -816,7 +816,10 @@ class TestTools:
     def _missing_note(self, missing: list[str], others: bool) -> str:
         names = list(dict.fromkeys(str(t).partition("::")[0] for t in missing))
         files: dict[str, str] = {}
+        until = time.monotonic() + 1.5
         for folder, folders, found in os.walk(self.workspace):
+            if time.monotonic() > until:  # a hint is not worth more
+                break
             folders[:] = [f for f in folders if not f.startswith(".") and f not in _PROBE_EXCLUDED_DIRS]
             for name in found:
                 path = (Path(folder) / name).relative_to(self.workspace).as_posix()
@@ -830,13 +833,14 @@ class TestTools:
              *args: Any, **kwargs: Any) -> TestDigest:
         missing = self._missing_files(targets) if kwargs.get("scope", "all") != "affected" else []
         found = [t for t in targets or [] if t not in missing]
+        note = self._missing_note(missing, bool(found)) if missing else ""
         if missing and not found:
-            digest = TestDigest(revision, "selected", 0, 0, 1, 0, 0.0, full_log_blob_id=self.blobs.put(
-                self._missing_note(missing, False), kind="pytest", turn_id=turn))
+            digest = TestDigest(revision, "selected", 0, 0, 1, 0, 0.0, only_missing_files=True,
+                                full_log_blob_id=self.blobs.put(note, kind="pytest", turn_id=turn))
         else:
             digest = self._run_tests(found or targets, k, maxfail, timeout, revision, turn, *args, **kwargs)
         if missing:  # pytest would not run the others either
-            digest.filtered_log = self._missing_note(missing, bool(found)) + digest.filtered_log
+            digest.filtered_log = note + digest.filtered_log
         digest.targets, digest.k_expr = [str(t) for t in found or targets or []], k or ""
         if digest.unfinished and not (digest.failed or digest.errors):  # the others still have to run
             digest.targets = [t for t in digest.targets if not any(

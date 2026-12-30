@@ -1,6 +1,5 @@
 """Bounded source snapshots and conflict-checked, recoverable publication."""
 import ast
-from collections import Counter
 import difflib
 import fnmatch
 import hashlib
@@ -26,8 +25,8 @@ SKIP = {'.git', '.hg', '.svn', '.lowforge', '.router', '.venv', 'venv', 'node_mo
 # These names usually mean generated files, but some projects keep code in such a folder.
 _OUTPUT_DIRS = {'obj', 'dist', 'build', 'target', 'coverage', 'venv'}
 _CODE_SUFFIXES = ('.py', '.go', '.rs', '.java', '.kt', '.cs', '.rb', '.php', '.ts', '.tsx')
-# Such folders of the original project that do hold code, by project root. A run decides this once, so that a file
-# it adds or deletes cannot change which files belong to the project.
+# The files in such folders that do belong to a project, by its root and by the root of its working copy. A run decides
+# this once, so that a file it adds or deletes cannot change which files belong to the project.
 _CODE_FOLDERS = {}
 MAX_FILE = 2 * 1024 * 1024
 # Files with these endings that are longer than this are data or bundles, not text that anybody edits.
@@ -96,14 +95,17 @@ def _is_build_bin_dir(bin_dir: Path) -> bool:
     return file_count > 0 and all_binary
 
 
+def _is_code_file(name) -> bool:
+    return name.lower().endswith(_CODE_SUFFIXES) and not name.lower().endswith('.d.ts')
+
+
 def _holds_code(folder) -> bool:
     """True when a folder with the name of an output folder has source files of its own."""
     if linked(folder) or is_environment(folder):
         return False
     try:
         with os.scandir(folder) as entries:
-            return any(e.name.lower().endswith(_CODE_SUFFIXES) and not e.name.lower().endswith('.d.ts')
-                       and e.is_file(follow_symlinks=False) for e in entries)
+            return any(_is_code_file(e.name) and e.is_file(follow_symlinks=False) for e in entries)
     except OSError:
         return False
 
@@ -113,40 +115,108 @@ def _output_parents(name):
     return ['/'.join(parts[:i + 1]) for i, part in enumerate(parts[:-1]) if part.casefold() in _OUTPUT_DIRS]
 
 
-def _folders_kept_in_git(root) -> set:
-    """Folders with the name of an output folder whose files are mostly under version control."""
+class _CodeFolders:
+    """Folders with the name of an output folder that belong to a project, given all of its files."""
+
+    def __init__(self, names=(), only=False):
+        self.files = {name for name in names if _output_parents(name)}
+        self.folders = {folder for name in self.files for folder in _output_parents(name)}
+        self.only = only  # nothing else in these folders belongs to the project, for example a build beside a script
+        self.inside = {name[:i] for name in self.files for i, char in enumerate(name) if char == '/'} if only else set()
+
+
+def _git_files(root, folders, *options):
+    """Files under these folders that git knows, or None without git."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    paths = ['--', *folders] if len(folders) <= 200 else []
     try:
-        listed = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(root), 'ls-files', '-z'],
-                                capture_output=True, timeout=10, shell=False)
+        listed = subprocess.run(['git', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-C', str(root), 'ls-files', '-z',
+                                 *options, *paths], capture_output=True, timeout=20, shell=False, env=env)
     except (OSError, subprocess.SubprocessError):
-        return set()
+        return None
     if listed.returncode:
-        return set()
-    tracked = Counter(folder for name in listed.stdout.decode('utf-8', 'replace').split('\0') for folder in _output_parents(name))
-    kept = set()
-    for folder, count in tracked.items():
-        if linked(Path(root) / folder) or is_environment(Path(root) / folder):
+        return None
+    return {name for name in listed.stdout.decode('utf-8', 'replace').split('\0') if name and _output_parents(name)}
+
+
+def _files_beside_code(root, folders):
+    """The files of every folder that holds source files, as long as the folders above it do too, and small data folders in it."""
+    found, queue = set(), list(folders)
+    while queue:
+        rel = queue.pop()
+        if not _holds_code(Path(root) / rel):
+            if rel not in folders:
+                found |= _data_files(root, rel)
             continue
-        present = 0
-        for _base, _dirs, names in os.walk(Path(root) / folder):
-            present += len(names)
-            if present > 2 * count:
-                break
-        else:
-            kept.add(folder)
-    return kept
+        with os.scandir(Path(root) / rel) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False):
+                    found.add(f'{rel}/{entry.name}')
+                elif entry.is_dir(follow_symlinks=False) and entry.name not in ('node_modules', '__pycache__'):
+                    queue.append(f'{rel}/{entry.name}')
+    return found
+
+
+def _data_files(root, rel, limit=200) -> set:
+    """The files of a folder without any source file below it; none when it is large or holds a copy of the code."""
+    names = set()
+    for base, _folders, found in os.walk(Path(root) / rel):
+        if len(names) + len(found) > limit or any(map(_is_code_file, found)):
+            return set()
+        names.update((Path(base) / name).relative_to(root).as_posix() for name in found)
+    return names
+
+
+def _kept_files(root, folders):
+    """Which files in these folders belong to the project: (all of them, only those under version control)."""
+    tracked = _git_files(root, folders)
+    if tracked is None:
+        return _files_beside_code(root, folders), set()
+    environments = {}
+
+    def usable(name):
+        for folder in _output_parents(name):
+            if folder not in environments:
+                path = Path(root) / folder
+                environments[folder] = linked(path) or is_environment(path)
+            if environments[folder]:
+                return False
+        return True
+
+    tracked = {name for name in tracked if usable(name)}
+    others = _git_files(root, folders, '--others', '--exclude-standard') or set()  # not in git yet, and not ignored
+    return tracked | others & _files_beside_code(root, folders), tracked
+
+
+def _open_project(root, **options):
+    """Scan an original project: (entries, oversized assets, skipped files). Decides which output folders belong to it."""
+    def scan(code, closed=None):
+        skipped = []
+        entries, assets = _scan_entries(root, skipped=skipped, closed=closed, code=code, **options)
+        return entries, assets, skipped
+
+    closed = []
+    plain = scan(_CodeFolders(), closed)
+    if closed:
+        for names in _kept_files(root, closed):
+            if names:
+                try:
+                    return scan(_CodeFolders(names, only=True))
+                except ValueError:  # a build with sources beside it must not make the project too large
+                    continue
+    return plain
 
 
 def _is_code_folder(root, rel) -> bool:
     known = _CODE_FOLDERS.get(str(root))
-    return _holds_code(Path(root) / rel) if known is None else rel in known
+    return _holds_code(Path(root) / rel) if known is None else rel in known.folders
 
 
-def _is_skipped_part(p: PurePosixPath, root) -> bool:
+def _is_skipped_part(p: PurePosixPath, root, copy=False) -> bool:
     for idx, part in enumerate(p.parts):
         folded = part.casefold()
-        if folded in SKIP and not (root is not None and folded in _OUTPUT_DIRS
-                                   and _is_code_folder(root, '/'.join(p.parts[:idx + 1]))):
+        if folded in SKIP and not (folded in _OUTPUT_DIRS and (copy or root is not None and _is_code_folder(
+                root, '/'.join(p.parts[:idx + 1])))):
             return True
     return False
 
@@ -163,11 +233,11 @@ def _is_build_bin_path(p: PurePosixPath, root: Path | None = None) -> bool:
     return False
 
 
-def private(name, root=None):
+def private(name, root=None, copy=False):
     p = PurePosixPath(name.replace('\\', '/'))
     if p.suffix.lower() in ('.pyc', '.pyo') or any(part.startswith('pytest-cache-files-') for part in p.parts):
         return True
-    return _is_skipped_part(p, root) or _is_build_bin_path(p, root=root) or any(
+    return _is_skipped_part(p, root, copy) or _is_build_bin_path(p, root=None if copy else root) or any(
         part.lower().startswith('.env') and part.lower() not in ('.env.example', '.env.sample')
         for part in p.parts) or p.name.lower() in ('id_rsa', 'id_ed25519', 'credentials.json', 'secrets.json') or p.suffix.lower() in ('.pem', '.key', '.pfx')
 
@@ -182,11 +252,12 @@ def linked(path):
         return False
 
 
-def safe(root, name):
+def safe(root, name, copy=False):
+    """The checked path of a project file. copy: root holds copies of files whose names were accepted before."""
     if not isinstance(name, str) or not name or any(c in name for c in '\\:<>"|?*') or any(ord(c) < 32 for c in name):
         raise ValueError('Некоректний шлях; використовуйте відносні шляхи з /')
     parts = name.split('/')
-    if any(part in ('', '.', '..') or part.endswith((' ', '.')) or re.match(r'(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', part) for part in parts) or private(name, root=root):
+    if any(part in ('', '.', '..') or part.endswith((' ', '.')) or re.match(r'(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', part) for part in parts) or private(name, root=root, copy=copy):
         raise ValueError('Заборонений шлях: ' + name)
     root = Path(root).resolve()
     result = root
@@ -280,7 +351,7 @@ def _too_large(name: str, size: int) -> bool:
     return size > _size_limit(name) and name.lower().endswith(_SOURCE_SUFFIXES)
 
 
-def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None):
+def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=None):
     """Single-pass os.scandir traversal returning (entries, oversized_assets).
 
     entries maps relative POSIX path -> (abs_path_str, size, mtime_ns, ctime_ns, ino).
@@ -288,14 +359,21 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None):
     closed collects the folders that were left out as generated files because of their name.
     """
     root_path = Path(root).resolve()
+    code = code or _CODE_FOLDERS.get(str(root_path))
+    if code is None:
+        entries, oversized_assets, left_out = _open_project(root_path, strict_limits=strict_limits)
+        if skipped is not None:
+            skipped.extend(left_out)
+        return entries, oversized_assets
     root_str = str(root_path)
     total = 0
     entries = {}
     oversized_assets = []
     bin_dir_cache = {}
 
-    def walk_dir(abs_dir: str, rel_prefix: str, in_bin: bool) -> None:
+    def walk_dir(abs_dir: str, rel_prefix: str, in_bin: bool, in_output: bool = False) -> None:
         nonlocal total
+        listed = in_output and code.only  # only the files that were accepted
         try:
             with os.scandir(abs_dir) as it:
                 raw = list(it)
@@ -314,11 +392,11 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None):
             if is_dir:
                 if name.casefold() in _OUTPUT_DIRS:
                     rel = f'{rel_prefix}/{name}' if rel_prefix else name
-                    if not _is_code_folder(root_str, rel):
+                    if rel not in code.folders:
                         if closed is not None:
                             closed.append(rel)
                         continue
-                elif _is_private_dir_name(name):
+                elif _is_private_dir_name(name) or listed and f'{rel_prefix}/{name}' not in code.inside:
                     continue
                 if name.casefold() == 'bin':
                     bin_flag = bin_dir_cache.get(entry.path)
@@ -339,6 +417,8 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None):
             if _is_private_file_name(name):
                 continue
             rel = f'{rel_prefix}/{name}' if rel_prefix else name
+            if listed and rel not in code.files:
+                continue
             if in_bin:
                 dot = name.lower().rfind('.')
                 if dot != -1 and name.lower()[dot:] in _BIN_BINARY_SUFFIXES:
@@ -371,7 +451,7 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None):
         for entry in dirs:
             name = entry.name
             rel_dir = f'{rel_prefix}/{name}' if rel_prefix else name
-            walk_dir(entry.path, rel_dir, in_bin or name.casefold() == 'bin')
+            walk_dir(entry.path, rel_dir, in_bin or name.casefold() == 'bin', in_output or name.casefold() in _OUTPUT_DIRS)
 
     walk_dir(root_str, '', False)
     return entries, oversized_assets
@@ -379,7 +459,9 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None):
 
 def file_paths(root, *, skipped=None, strict_limits=False):
     """Return sorted project-relative tracked paths without reading/hashing file bodies."""
-    entries, _ = _scan_entries(root, skipped=skipped, strict_limits=strict_limits)
+    entries, _, left_out = _open_project(root, strict_limits=strict_limits)
+    if skipped is not None:
+        skipped.extend(left_out)
     return list(entries)
 
 
@@ -531,23 +613,7 @@ class Workspace:
             raise ValueError('Папка проєкту не існує')
         if self.folder.is_relative_to(self.root) or self.root.is_relative_to(self.folder):
             raise ValueError('Папка даних роутера має бути поза проєктом')
-        self.oversized_skipped = []
-        _CODE_FOLDERS.pop(str(self.root), None)
-        closed = []
-        try:
-            entries, oversized_assets = _scan_entries(self.root, skipped=self.oversized_skipped, closed=closed)
-        except ValueError:  # a script beside a large build must not make the project too large
-            _CODE_FOLDERS[str(self.root)] = set()
-            self.oversized_skipped, closed = [], []
-            entries, oversized_assets = _scan_entries(self.root, skipped=self.oversized_skipped)
-        if closed and (kept := _folders_kept_in_git(self.root)):
-            _CODE_FOLDERS[str(self.root)] = kept.union(*map(_output_parents, entries))
-            skipped = []
-            try:
-                entries, oversized_assets = _scan_entries(self.root, skipped=skipped)
-                self.oversized_skipped = skipped
-            except ValueError:  # too large with these folders, so they stay out
-                pass
+        entries, oversized_assets, self.oversized_skipped = _open_project(self.root)
         self._remember_code_folders([*entries, *(rel for rel, _ in oversized_assets)])
         self._source_oversized = frozenset(self.oversized_skipped)
         self._index_cache_key=None
@@ -602,9 +668,9 @@ class Workspace:
             }, ensure_ascii=False).encode())
 
     def _remember_code_folders(self, names):
-        folders = {folder for name in names for folder in _output_parents(name)}
-        for place in (self.root, self.work, self.backup):
-            _CODE_FOLDERS[str(place)] = folders
+        names = list(names)
+        _CODE_FOLDERS[str(self.root)] = _CodeFolders(names, only=True)
+        _CODE_FOLDERS[str(self.work)] = _CodeFolders(names)
 
     def text(self, name):
         p = safe(self.work, name)
@@ -1011,7 +1077,7 @@ class Workspace:
                 content = None
             else:
                 raise ValueError('Невідомий тип дії: ' + str(kind))
-            if content is not None and len(content.encode('utf-8')) > MAX_FILE:
+            if content is not None and len(content.encode('utf-8')) > _size_limit(name):
                 raise ValueError('Завеликий вміст файла: ' + name)
             pending[name] = content
             pending_action[name]=action_index
@@ -1183,7 +1249,7 @@ class Workspace:
                 st=source.stat()
                 if (st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_ino)==self._work_stats.get(name):
                     self._baseline_hashes[name]=_hash_file(source,st.st_size)  # still the original content
-                target=safe(folder,name)
+                target=safe(folder,name,copy=True)
                 target.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copy2(source,target)
                 existed.append(name)
@@ -1221,7 +1287,7 @@ class Workspace:
             for name in manifest['paths']:
                 target=safe(self.work,name)
                 if name in existed:
-                    source=safe(folder,name)
+                    source=safe(folder,name,copy=True)
                     if not source.is_file():
                         raise ValueError('У контрольній точці відсутня копія '+name)
                     restore[name]=source.read_bytes()
@@ -1396,7 +1462,7 @@ class Workspace:
         journal = {'state': 'prepared', 'root': str(self.root), 'changed': changed,
                    'existed': [n for n in changed if safe(self.root, n).exists()]}
         for name in journal['existed']:
-            dest = safe(self.backup, name)
+            dest = safe(self.backup, name, copy=True)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(safe(self.root, name), dest)
         atomic(self.folder / 'publication.json', json.dumps(journal, ensure_ascii=False).encode())
@@ -1413,7 +1479,7 @@ class Workspace:
             for name in reversed(applied):
                 dest = safe(self.root, name)
                 if name in journal['existed']:
-                    atomic(dest, safe(self.backup, name).read_bytes())
+                    atomic(dest, safe(self.backup, name, copy=True).read_bytes())
                 elif dest.exists():
                     dest.unlink()
             journal['state'] = 'rolled_back'

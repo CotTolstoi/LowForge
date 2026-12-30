@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, _size_limit, atomic, encode_like, linked_part, safe, safe_spec_smoke
+from ..workspace import SPEC_SMOKE_PATH, Workspace, _size_limit, atomic, encode_like, linked_part, safe, safe_spec_smoke
 from .host_checks import ruff_check, syntax_check
 from .source_reader import _line_hash
 from .source_text import read_source, split_lines
@@ -257,19 +257,30 @@ def _fresh_window(text: str, center_line: int | None = None, window: int = 20, *
     return f"rev:{rev} lines {start}-{end}:\n{numbered}"
 
 
+def _equal_ends(old: list[str], new: list[str]) -> tuple[int, int]:
+    """How many lines are equal at the start and at the end. Comparing long files as a whole takes a minute."""
+    shorter, start, end = min(len(old), len(new)), 0, 0
+    while start < shorter and old[start] == new[start]:
+        start += 1
+    while end < shorter - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    return start, end
+
+
 def _compact_diff(path: str, old: str, new: str) -> str:
     old_lines = split_lines(old)
     new_lines = split_lines(new)
-    diff_lines = list(
-        difflib.unified_diff(
-            old_lines,
-            new_lines,
-            fromfile=f"a/{path}",
-            tofile=f"b/{path}",
-            n=3,
-            lineterm="",
-        )
-    )
+    start, end = _equal_ends(old_lines, new_lines)
+    start, end = max(0, start - 3), max(0, end - 3)  # the lines that a diff shows around a change
+    diff_lines = [re.sub(r"^@@ -(\d+)(.*?) \+(\d+)", lambda m: f"@@ -{int(m[1]) + start}{m[2]} +{int(m[3]) + start}", line)
+                  if line.startswith("@@ ") else line for line in difflib.unified_diff(
+        old_lines[start:len(old_lines) - end],
+        new_lines[start:len(new_lines) - end],
+        fromfile=f"a/{path}",
+        tofile=f"b/{path}",
+        n=3,
+        lineterm="",
+    )]
     if not diff_lines:
         return ""
     if len(diff_lines) > 80:
@@ -281,13 +292,15 @@ def _diff_line_ranges(old: str, new: str) -> list[tuple[int, int]]:
     new_lines = split_lines(new)
     if not new_lines:
         return []
-    matcher = difflib.SequenceMatcher(None, split_lines(old), new_lines)
+    old_lines = split_lines(old)
+    first, last = _equal_ends(old_lines, new_lines)
+    matcher = difflib.SequenceMatcher(None, old_lines[first:len(old_lines) - last], new_lines[first:len(new_lines) - last])
     ranges: list[tuple[int, int]] = []
     for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             continue
-        start = max(1, j1 + 1 - 3)
-        end = min(len(new_lines), max(start, j2 + 3))
+        start = max(1, first + j1 + 1 - 3)
+        end = min(len(new_lines), max(start, first + j2 + 3))
         if ranges and start <= ranges[-1][1] + 1:
             ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
         else:
@@ -842,13 +855,13 @@ def apply_batch(
         if working is not None:
             # A lone surrogate from a broken JSON escape cannot be written as UTF-8.
             working = working.encode("utf-8", "replace").decode("utf-8")
-        if working is not None and len(working.encode("utf-8")) > MAX_FILE:
+        if working is not None and len(working.encode("utf-8")) > _size_limit(path):
             outcomes.append(
                 _fail_outcome(
                     path=path,
                     code="E_INVALID",
                     retryable=False,
-                    suggestion=f"File exceeds MAX_FILE ({MAX_FILE} bytes): {path}",
+                    suggestion=f"File would be longer than {_size_limit(path)} bytes: {path}",
                     current_text=old_text,
                     center_line=1,
                     failure_counts=counts,

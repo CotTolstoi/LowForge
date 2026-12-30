@@ -41,6 +41,7 @@ class TestDigest:
     filtered_log: str = ""
     targets: list[str] | None = None  # selector of this run; None when the runtime image predates it
     k_expr: str = ""
+    only_missing_files: bool = False  # every target was a wrong path: an error for the model to see, but it says nothing about the code
     unfinished: list[str] = field(default_factory=list)  # test files that a time limit kept from running, or from running to the end
 
     def __repr__(self) -> str:
@@ -71,11 +72,6 @@ class TestDigest:
 
 
 NO_SUCH_TEST_FILE = "No such test file"
-
-
-def only_missing_files(digest: TestDigest) -> bool:
-    """True when every target was a wrong path: an error for the model to see, but nothing that could ever pass."""
-    return not (digest.passed or digest.failed) and digest.errors == 1 and digest.filtered_log.startswith(f"[{NO_SUCH_TEST_FILE}")
 
 
 def only_missing_fixtures(digest: TestDigest) -> bool:

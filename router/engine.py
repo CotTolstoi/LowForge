@@ -1204,7 +1204,7 @@ class Engine:
             omitted_from_context=set()
             missing_range_recovery=set()
             stage_check_recovery=set()
-            blocker_bounced = False
+            blocker_bounced = tests_bounced = False
             refused_finish_rev = None  # the code whose finish was refused
             latest_read_batch=[]
             latest_read_ranges = {}
@@ -1900,24 +1900,28 @@ class Engine:
                         # The batch is already applied and committed; only the finish request is left.
                         answer = {**finish_payload, 'actions': []}
                         late_feedback = True
-                deliver_blocked = False
+                deliver_blocked = ''  # what the model reported
                 if repl_session and (blocked := str(answer.get('blocked') or '').strip()):
                     from .repl.session import repl_revision as _repl_rev
+                    tests_state = repl_session.verification
+                    # The finish of this very code was refused because of tests, and these tests still fail.
                     tests_blocked = bool(refused_finish_rev is not None and self.final_verifier is None and workspace.changes()
-                                         and refused_finish_rev == _repl_rev(workspace.work, workspace=workspace))
-                    if blocker_bounced and tests_blocked:
+                                         and refused_finish_rev == _repl_rev(workspace.work, workspace=workspace)
+                                         and getattr(tests_state,'failed_selected_rev',None) == refused_finish_rev)
+                    if tests_bounced and tests_blocked:
                         # The model called this very code complete; only the tests here are in the way. Do not lose the change.
-                        deliver_blocked = True
+                        deliver_blocked = redact(blocked)[:500]
                         answer = {**answer, 'actions': [], 'finish': True, 'verify': True}
                         answer.pop('blocked', None)
                         repl_completion_event('finish_accepted_blocked', refused_finish_rev, message=redact(blocked)[:200])
-                    elif blocker_bounced:
+                    elif blocker_bounced and not tests_blocked:
                         run.update(status='failed', termination_kind='model_blocker', error_type='ModelBlocker',
                                    error='Model reported a blocker: ' + redact(blocked)[:3000], traceback=None)
                         log(run['error'])
                         return
                     else:
                         blocker_bounced = True
+                        tests_bounced = tests_blocked
                         feedback = TESTS_BLOCKED_HOOK if tests_blocked else MODEL_BLOCKER_HOOK
                         repl_completion_event('model_blocker_bounced', revision, message=feedback)
                         repl_session.commit(feedback)
@@ -2458,6 +2462,8 @@ class Engine:
                     unmet['unresolved_tests'] = unresolved[:20]
                 if out_of_calls:
                     unmet['finish_refusal'] = out_of_calls[:500]
+                if deliver_blocked:
+                    unmet['reported_blocker'] = deliver_blocked
                 if unmet:
                     run['verification_evidence'] = dict(unmet)
                 run['verification']=verification.evidence()

@@ -9,6 +9,7 @@ from router.repl.repo_index import RepoGraph
 from router.repl.test_tools import _not_copied
 from router import workspace
 from router.workspace import MAX_DATA_FILE, Workspace, files, safe
+from test_v174_run_lifecycle import FINISH, PATCH, SUITE, drive, submit  # noqa: F401
 
 PROJECT = {
     "app/__init__.py": "",
@@ -112,16 +113,18 @@ def test_output_kept_in_git_belongs_to_the_project(project, tmp_path):
     assert (project / "dist/index.js").read_text(encoding="utf-8") == "2"
 
 
-def test_a_generated_folder_with_one_file_in_git_stays_closed(project, tmp_path):
+def test_only_the_one_file_in_git_of_a_generated_folder_belongs_to_the_project(project, tmp_path):
     (project / "dist/.gitkeep").write_text("", encoding="utf-8")
     commit(project, "dist/.gitkeep")
-    assert set(Workspace(project, tmp_path / "run").before) == set(PROJECT)
+    assert set(Workspace(project, tmp_path / "run").before) == {*PROJECT, "dist/.gitkeep"}
 
 
 def test_output_in_git_never_makes_a_project_too_large(project, tmp_path, monkeypatch):
     commit(project, "dist")
-    monkeypatch.setattr(workspace, "MAX_FILES", len(PROJECT))
-    assert set(Workspace(project, tmp_path / "run").before) == set(PROJECT)
+    small = {name for name in PROJECT if not {"venv", "coverage", "build"} & set(name.split("/"))}
+    for limit, expected in ((len(PROJECT), {*small, "dist/index.js", "dist/index.d.ts"}), (len(small), small)):
+        monkeypatch.setattr(workspace, "MAX_FILES", limit)
+        assert set(Workspace(project, tmp_path / f"run{limit}").before) == expected
 
 
 def test_a_script_beside_a_large_build_never_makes_a_project_too_large(project, tmp_path, monkeypatch):
@@ -144,3 +147,97 @@ def test_a_long_source_file_can_be_edited(tmp_path):
     batch = apply_batch(ws, [edit("frame.py", "def f17():\n    return 17\n", "def f17():\n    return 18\n")])
     assert not batch.failed and ws.changes() == ["frame.py"]
     assert "f17" in RepoGraph(ws.work).render_outline(target_tokens=200_000)
+
+
+def test_a_build_beside_a_script_stays_out(project, tmp_path):
+    for name in ("build/release.py", "build/lib/app/core.py", "build/assets/logo.txt", "dist/run.py", "dist/app/_internal/x.py"):
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("x = 1\n", encoding="utf-8")
+    expected = {*PROJECT, "build/release.py", "build/assets/logo.txt", "dist/run.py", "dist/index.js", "dist/index.d.ts"}
+    ws = Workspace(project, tmp_path / "run")
+    assert set(ws.before) == expected
+    (project / "build/lib/app/later.py").write_text("x = 1\n", encoding="utf-8")  # built again during the run
+    assert not ws._source_drift()
+    commit(project, "app", "build/release.py", "pkg", "tests")
+    assert not {name for name in Workspace(project, tmp_path / "git").before if name.startswith("build/lib/")}
+
+
+def test_only_the_files_in_git_count_when_git_ignores_the_rest(project, tmp_path):
+    (project / ".gitignore").write_text("dist/*\n", encoding="utf-8")
+    (project / "dist/tool.py").write_text("x = 1\n", encoding="utf-8")
+    (project / "dist/new.py").write_text("x = 1\n", encoding="utf-8")
+    commit(project, "dist/tool.py")
+    before = Workspace(project, tmp_path / "run").before
+    assert "dist/tool.py" in before and "dist/new.py" not in before and "dist/index.js" not in before
+    assert "app/commands/venv/create.py" in before  # not in git yet, but not ignored either
+
+
+def test_data_files_keep_their_limit_when_they_grow(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "data.json").write_text('"a"\n', encoding="utf-8")
+    ws = Workspace(root, tmp_path / "run")
+    long = {"type": "write", "path": "data.json", "content": '"' + "x" * MAX_DATA_FILE + '"\n'}
+    assert apply_batch(ws, [long]).failed
+    with pytest.raises(ValueError):
+        ws.apply([long])
+
+
+def test_a_long_file_with_many_equal_lines_is_compared_quickly():
+    import time
+    from router.repl.edit_apply import _compact_diff, _diff_line_ranges
+    old = "TABLE = [\n" + "    (0, 0, 0, 0),\n" * 100_000 + "]\n"
+    new = old[:900_010] + "    (1, 0, 0, 0),\n" + old[900_010:]
+    began = time.monotonic()
+    line = new[:new.index("(1, 0")].count("\n") + 1
+    assert _diff_line_ranges(old, new) == [(line - 3, line + 3)]
+    diff = _compact_diff("t.py", old, new)
+    assert f"@@ -{line - 3},6 +{line - 3},7 @@" in diff and "+    (1, 0, 0, 0)," in diff
+    assert time.monotonic() - began < 5
+
+
+EDIT = submit(edit("app/commands/venv/create.py", "return 1", "return 2"), edit("app.py", "return 1", "return 2"))
+VENV = {"app/commands/venv/create.py": PROJECT["app/commands/venv/create.py"], "dist/index.js": "1\n", "dist/gone.js": "1\n"}
+
+
+def test_a_whole_run_edits_and_rolls_back_files_in_such_folders(drive):  # noqa: F811
+    result = drive([EDIT, SUITE, FINISH], VENV)
+    assert result.run["status"] == "done", result.run["error"]
+    assert "Заборонений" not in "".join(result.requests)
+    assert result.run["changed"] == ["app.py", "app/commands/venv/create.py"]
+    assert "return 2" in (result.root / "app/commands/venv/create.py").read_text(encoding="utf-8")
+
+
+def test_a_step_with_such_files_can_be_taken_back(project, tmp_path):
+    commit(project, "dist", "app")
+    ws = Workspace(project, tmp_path / "run")
+    actions = [edit("dist/index.js", "1", "2"), edit("app/commands/venv/create.py", "return 1", "return 2"), {"type": "delete", "path": "dist/index.d.ts"}]
+    ws.capture_step(actions, 1)
+    ws.apply(actions)
+    assert len(ws.changes()) == 3
+    ws.rollback_last()
+    assert ws.changes() == []
+
+
+def test_a_project_with_a_large_build_and_a_script_in_it_starts(drive, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(workspace, "MAX_FILES", 6)
+    files = {"build/release.py": "x = 1\n", **{f"build/part{i}.py": "x = 1\n" for i in range(9)}}
+    result = drive([PATCH, SUITE, FINISH], files)
+    assert result.run["status"] == "done" and result.run["changed"] == ["app.py"]
+
+
+def test_the_result_can_be_committed_after_a_restart(project, tmp_path):
+    from router.gitops import create_user_commit
+    commit(project, "app", "dist")
+    git = ["git", "-C", str(project), "-c", "user.name=a", "-c", "user.email=a@a"]
+    subprocess.run([*git, "commit", "-qm", "start"], check=True, capture_output=True)
+    ws = Workspace(project, tmp_path / "run")
+    ws.apply([edit("dist/index.js", "1", "2"), {"type": "write", "path": "app/commands/venv/new.py", "content": "x = 1\n"}])
+    names = ws.publish()
+    workspace._CODE_FOLDERS.clear()  # as in a new process
+    for key, value in (("GIT_AUTHOR_NAME", "a"), ("GIT_AUTHOR_EMAIL", "a@a"), ("GIT_COMMITTER_NAME", "a"), ("GIT_COMMITTER_EMAIL", "a@a")):
+        import os
+        os.environ.setdefault(key, value)
+    create_user_commit(ws.root, ws.work, ws.backup, names, "change")
+    shown = subprocess.run([*git, "show", "--stat", "--format=%s"], check=True, capture_output=True, text=True).stdout
+    assert "dist/index.js" in shown and "venv/new.py" in shown

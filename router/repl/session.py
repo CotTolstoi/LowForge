@@ -32,7 +32,7 @@ from .hooks import PATCH_GATE_TIME_FRACTION, CompletionLoop, Progress
 from .host_checks import pyrefly_check, ruff_check
 from .host_rpc import HostRpcServer
 from .ingress import admit
-from .pytest_digest import MISSING_FIXTURE, FailureGroup, TestDigest, filter_pytest_log, only_missing_files
+from .pytest_digest import MISSING_FIXTURE, FailureGroup, TestDigest, filter_pytest_log
 from .repo_index import RepoGraph, build_repo_ast_index
 from .skills import SAFE_STEM, Skills
 from .source_text import is_named_environment, read_source, split_lines
@@ -869,7 +869,7 @@ class Session:
                     digest.passed == 0
                     and digest.failed == 0
                     and digest.errors > 0
-                    and ("pass targeted test file(s)" in str(digest.filtered_log or "") or only_missing_files(digest))
+                    and ("pass targeted test file(s)" in str(digest.filtered_log or "") or digest.only_missing_files)
                 )
                 self.progress.test_completed(
                     digest.failed + digest.errors,
@@ -877,7 +877,7 @@ class Session:
                     passed=digest.passed,
                     synthetic_error=synthetic_no_targets,
                 )
-                if only_missing_files(digest):
+                if digest.only_missing_files:
                     pass  # a wrong path says nothing about the code, neither good nor bad
                 elif digest.scope == "all":
                     if hasattr(self.verification, "record_digest"):
