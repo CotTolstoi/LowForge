@@ -2,7 +2,9 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.14] - 2026-12-29
+
+Release `v1.7.14` finds more existing tests that a change breaks, gives the model clearer errors, and makes long runs with DeepSeek cheaper. We have not shown that it solves more tasks than `v1.7.13`. Some of the fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
 
 ### Fixed
 - **Broken existing tests that went unnoticed:** the comparison with your original project now also works when the project uses `unittest` or Django's own test runner. Before, it was skipped there without a word. It also no longer runs out of time in projects that turn warnings into errors.
@@ -24,7 +26,7 @@ All notable changes to LowForge are documented in this file.
 - **Smaller ones:** one empty test project in a monorepo no longer fails the whole check, a bare list of up to 24 edits is accepted, and `--goal-file` reads files written by Windows PowerShell 5.
 
 ### Added
-- **Cheaper long runs with DeepSeek:** the new provider setting `compact_at_tokens` says when a long history is shortened. New configs use `160000` for DeepSeek with `max_input_tokens = 256000`; an existing config keeps the old behaviour until you add both lines. In 9 pairs of long runs this made a whole run about 19% cheaper with the same number of solved tasks. Other models keep `95000`.
+- **Cheaper long runs with DeepSeek:** the new provider setting `compact_at_tokens` says when a long history is shortened. New configs use `160000` for DeepSeek with `max_input_tokens = 256000`; an existing config keeps the old behaviour until you add both lines. In a small test (9 long tasks that LowForge had already been tested on, one run each) a whole run cost about 19% less, and the same number of tasks was solved. Short runs do not change. Other models keep `95000`.
 - When tests fail that also fail on the original project, the model gets a short note that names them and asks it not to change code for their sake. This takes a few seconds, at most three times per run. `LOWFORGE_REGRESSION_CHECK=0` turns it off as well.
 - In projects that test the examples in their documentation (`--doctest-modules`), the comparison with your original project also runs the examples of the changed files.
 - `verification_evidence.old_tests_not_compared` says that the existing tests could not be compared with the original project.
