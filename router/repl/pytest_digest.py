@@ -70,6 +70,14 @@ class TestDigest:
         return prefix + fl_repr + ")"
 
 
+NO_SUCH_TEST_FILE = "No such test file"
+
+
+def only_missing_files(digest: TestDigest) -> bool:
+    """True when every target was a wrong path: an error for the model to see, but nothing that could ever pass."""
+    return not (digest.passed or digest.failed) and digest.errors == 1 and digest.filtered_log.startswith(f"[{NO_SUCH_TEST_FILE}")
+
+
 def only_missing_fixtures(digest: TestDigest) -> bool:
     """No test failed; some could not start because a fixture does not exist here. This says nothing about the code."""
     return digest.errors > 0 and not digest.failed and digest.errors == sum(

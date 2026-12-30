@@ -2,9 +2,19 @@
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 import re
 import tokenize
+
+
+def is_environment(folder) -> bool:
+    """True for a Python environment; a project may also have a package that is only named ``venv``."""
+    return any((Path(folder) / name).is_file() for name in ("pyvenv.cfg", "bin/activate", "Scripts/activate.bat"))
+
+
+def is_named_environment(folder) -> bool:
+    return os.path.basename(folder).lower() == "venv" and is_environment(folder)
 
 
 def declared_encoding(raw: bytes) -> str:

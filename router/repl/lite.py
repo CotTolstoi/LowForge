@@ -12,6 +12,7 @@ from typing import Any
 
 from ..schemas import ExecutionProfile, flag_enabled
 from .repo_index import _prompt_references
+from .source_text import is_named_environment
 
 UNSAFE_IMPORT_ROOTS = frozenset({
     "subprocess",
@@ -42,7 +43,7 @@ UNSAFE_CALL_NAMES = frozenset({
     "__import__",
 })
 
-_EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".lowforge"}
+_EXCLUDED_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".lowforge"}
 _PATH_HINT_RE = re.compile(r"\b([A-Za-z0-9_./-]+\.py)\b")
 _MULTIPHASE_RE = re.compile(r"(?im)^(?:#{1,3}\s*(?:phase|stage)\s+[12]|\s*(?:phase|stage)\s+[12]\s*:)")
 LITE_MAX_TOTAL_FILES = 50
@@ -126,6 +127,7 @@ def _count_workspace_files(workspace: Path, limit: int) -> int:
             d for d in dirs
             if not (base_path / d).is_symlink()
             and d.lower() not in _EXCLUDED_DIRS
+            and not is_named_environment(base_path / d)
             and not d.startswith(".")
         ]
         for name in names:
@@ -149,6 +151,7 @@ def _workspace_py_files(workspace: Path) -> list[str]:
             d for d in dirs
             if not (base_path / d).is_symlink()
             and d.lower() not in _EXCLUDED_DIRS
+            and not is_named_environment(base_path / d)
             and not d.startswith(".")
         )
         for name in sorted(names):

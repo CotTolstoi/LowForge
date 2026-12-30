@@ -8,12 +8,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..workspace import linked, safe
-from .source_text import read_source, split_lines
+from .source_text import is_named_environment, read_source, split_lines
 
 READ_BUDGET = 32_000
 _SAFE_ARCHIVE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _DIR_LIST_SKIP = {
-    ".git", ".hg", ".svn", ".venv", "venv", "__pycache__",
+    ".git", ".hg", ".svn", ".venv", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", "node_modules",
 }
 _DIR_LIST_CAP = 80
@@ -41,7 +41,7 @@ def _format_directory_listing(name: str, path: Path, root: Path) -> str:
         raise ValueError(f"Cannot list {name}: {type(error).__name__}") from error
     for entry in entries:
         ename = entry.name
-        if ename in _DIR_LIST_SKIP or ename.startswith(".") or entry.is_symlink():
+        if ename in _DIR_LIST_SKIP or ename.startswith(".") or entry.is_symlink() or is_named_environment(entry):
             continue
         try:
             if not entry.resolve().is_relative_to(resolved_root):

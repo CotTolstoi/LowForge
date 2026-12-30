@@ -27,7 +27,7 @@ def test_lazy_workspace_6200_files_perf_tamper_conflict_and_resume(tmp_path: Pat
             (sub / f"mod_{idx:02d}.py").write_text(f"VAL = {idx}\n", encoding="utf-8")
     (root / "tests").mkdir()
     (root / "tests" / "test_core.py").write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
-    big_content = "DATA = 1\n" + ("# pad\n" * 90_000)
+    big_content = "DATA = 1\n" + ("# pad\n" * 360_000)
     assert len(big_content.encode("utf-8")) > MAX_FILE
     (root / "pkg_00" / "oversized_rules.py").write_text(big_content, encoding="utf-8")
 

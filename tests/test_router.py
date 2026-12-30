@@ -21,7 +21,7 @@ from router.engine import Engine, validate_project
 from router.providers import Cancelled, ProviderError, Router, json_object, normalize_base, request, validate_model
 from router.server import Handler, Server
 from router.store import Store
-from router.workspace import Workspace, atomic, files, safe
+from router.workspace import MAX_FILE, Workspace, atomic, files, safe
 
 TEMP = Path(__file__).resolve().parent.parent / '.test-temp'
 TEMP.mkdir(exist_ok=True)
@@ -79,7 +79,7 @@ class WorkspaceTests(Base):
         self.assertNotIn('junction/secret.txt',files(self.root))
 
     def test_oversized_source_file_fails_preflight_instead_of_disappearing(self):
-        (self.root/'large.py').write_bytes(b'x'*(512*1024+1))
+        (self.root/'large.py').write_bytes(b'x'*(MAX_FILE+1))
         with self.assertRaisesRegex(ValueError,'Завеликий вихідний файл'):
             files(self.root, strict_limits=True)
         skipped = []

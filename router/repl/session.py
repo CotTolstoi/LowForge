@@ -32,10 +32,10 @@ from .hooks import PATCH_GATE_TIME_FRACTION, CompletionLoop, Progress
 from .host_checks import pyrefly_check, ruff_check
 from .host_rpc import HostRpcServer
 from .ingress import admit
-from .pytest_digest import MISSING_FIXTURE, FailureGroup, TestDigest, filter_pytest_log
+from .pytest_digest import MISSING_FIXTURE, FailureGroup, TestDigest, filter_pytest_log, only_missing_files
 from .repo_index import RepoGraph, build_repo_ast_index
 from .skills import SAFE_STEM, Skills
-from .source_text import read_source, split_lines
+from .source_text import is_named_environment, read_source, split_lines
 from .test_tools import TestTools
 from .tool_registry import ToolHistory, render_result
 from ..redaction import redact
@@ -56,7 +56,7 @@ _NON_BEHAVIORAL_CALLS = {
     "read", "readline", "readlines", "read_text", "read_bytes", "open", "exists", "is_file",
     "is_dir", "stat", "glob", "rglob", "iterdir", "listdir", "walk",
 }
-_SNAPSHOT_EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache",
+_SNAPSHOT_EXCLUDED_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache",
                            ".mypy_cache", ".ruff_cache", ".tox", "node_modules"}
 _WSL_MNT_RE = re.compile(r"^/mnt/[a-zA-Z](/|$)")
 
@@ -203,6 +203,7 @@ def _snapshot_python_sources(root: Path) -> dict[str, str]:
             d for d in dirs
             if not (base_path / d).is_symlink()
             and d.lower() not in _SNAPSHOT_EXCLUDED_DIRS
+            and not is_named_environment(base_path / d)
             and not d.startswith(".")
         )
         for name in sorted(names):
@@ -868,7 +869,7 @@ class Session:
                     digest.passed == 0
                     and digest.failed == 0
                     and digest.errors > 0
-                    and "pass targeted test file(s)" in str(digest.filtered_log or "")
+                    and ("pass targeted test file(s)" in str(digest.filtered_log or "") or only_missing_files(digest))
                 )
                 self.progress.test_completed(
                     digest.failed + digest.errors,
@@ -876,7 +877,9 @@ class Session:
                     passed=digest.passed,
                     synthetic_error=synthetic_no_targets,
                 )
-                if digest.scope == "all":
+                if only_missing_files(digest):
+                    pass  # a wrong path says nothing about the code, neither good nor bad
+                elif digest.scope == "all":
                     if hasattr(self.verification, "record_digest"):
                         self.verification.record_digest(
                             digest,

@@ -1,5 +1,6 @@
 """Bounded source snapshots and conflict-checked, recoverable publication."""
 import ast
+from collections import Counter
 import difflib
 import fnmatch
 import hashlib
@@ -14,7 +15,7 @@ import subprocess
 import time
 
 from .protocol import MAX_ACTIONS
-from .repl.source_text import declared_encoding, decode_source, read_source
+from .repl.source_text import declared_encoding, decode_source, is_environment, read_source
 
 class EditMatchError(ValueError):
     """An exact edit has zero or multiple matches; the batch is unchanged."""
@@ -22,7 +23,16 @@ class EditMatchError(ValueError):
 SKIP = {'.git', '.hg', '.svn', '.lowforge', '.router', '.venv', 'venv', 'node_modules',
         '__pycache__', 'obj', 'dist', 'build', 'target', '.next', '.pytest_cache', '.idea', '.vs',
         'test-results', 'playwright-report', 'blob-report', 'coverage', 'htmlcov', '.nyc_output', '.coverage'}
-MAX_FILE = 512 * 1024
+# These names usually mean generated files, but some projects keep code in such a folder.
+_OUTPUT_DIRS = {'obj', 'dist', 'build', 'target', 'coverage', 'venv'}
+_CODE_SUFFIXES = ('.py', '.go', '.rs', '.java', '.kt', '.cs', '.rb', '.php', '.ts', '.tsx')
+# Such folders of the original project that do hold code, by project root. A run decides this once, so that a file
+# it adds or deletes cannot change which files belong to the project.
+_CODE_FOLDERS = {}
+MAX_FILE = 2 * 1024 * 1024
+# Files with these endings that are longer than this are data or bundles, not text that anybody edits.
+MAX_DATA_FILE = 512 * 1024
+_DATA_SUFFIXES = ('.json', '.html', '.css')
 MAX_ASSET = 16 * 1024 * 1024
 MAX_TOTAL = 256 * 1024 * 1024
 MAX_FILES = 30_000
@@ -86,6 +96,61 @@ def _is_build_bin_dir(bin_dir: Path) -> bool:
     return file_count > 0 and all_binary
 
 
+def _holds_code(folder) -> bool:
+    """True when a folder with the name of an output folder has source files of its own."""
+    if linked(folder) or is_environment(folder):
+        return False
+    try:
+        with os.scandir(folder) as entries:
+            return any(e.name.lower().endswith(_CODE_SUFFIXES) and not e.name.lower().endswith('.d.ts')
+                       and e.is_file(follow_symlinks=False) for e in entries)
+    except OSError:
+        return False
+
+
+def _output_parents(name):
+    parts = name.split('/')
+    return ['/'.join(parts[:i + 1]) for i, part in enumerate(parts[:-1]) if part.casefold() in _OUTPUT_DIRS]
+
+
+def _folders_kept_in_git(root) -> set:
+    """Folders with the name of an output folder whose files are mostly under version control."""
+    try:
+        listed = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(root), 'ls-files', '-z'],
+                                capture_output=True, timeout=10, shell=False)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if listed.returncode:
+        return set()
+    tracked = Counter(folder for name in listed.stdout.decode('utf-8', 'replace').split('\0') for folder in _output_parents(name))
+    kept = set()
+    for folder, count in tracked.items():
+        if linked(Path(root) / folder) or is_environment(Path(root) / folder):
+            continue
+        present = 0
+        for _base, _dirs, names in os.walk(Path(root) / folder):
+            present += len(names)
+            if present > 2 * count:
+                break
+        else:
+            kept.add(folder)
+    return kept
+
+
+def _is_code_folder(root, rel) -> bool:
+    known = _CODE_FOLDERS.get(str(root))
+    return _holds_code(Path(root) / rel) if known is None else rel in known
+
+
+def _is_skipped_part(p: PurePosixPath, root) -> bool:
+    for idx, part in enumerate(p.parts):
+        folded = part.casefold()
+        if folded in SKIP and not (root is not None and folded in _OUTPUT_DIRS
+                                   and _is_code_folder(root, '/'.join(p.parts[:idx + 1]))):
+            return True
+    return False
+
+
 def _is_build_bin_path(p: PurePosixPath, root: Path | None = None) -> bool:
     for idx, part in enumerate(p.parts):
         if part.casefold() != 'bin':
@@ -102,7 +167,7 @@ def private(name, root=None):
     p = PurePosixPath(name.replace('\\', '/'))
     if p.suffix.lower() in ('.pyc', '.pyo') or any(part.startswith('pytest-cache-files-') for part in p.parts):
         return True
-    return any(part.casefold() in SKIP for part in p.parts) or _is_build_bin_path(p, root=root) or any(
+    return _is_skipped_part(p, root) or _is_build_bin_path(p, root=root) or any(
         part.lower().startswith('.env') and part.lower() not in ('.env.example', '.env.sample')
         for part in p.parts) or p.name.lower() in ('id_rsa', 'id_ed25519', 'credentials.json', 'secrets.json') or p.suffix.lower() in ('.pem', '.key', '.pfx')
 
@@ -207,11 +272,20 @@ def _is_private_file_name(name: str) -> bool:
     return dot != -1 and lower[dot:] in _PRIV_FILE_SUFFIXES
 
 
-def _scan_entries(root, *, skipped=None, strict_limits=False):
+def _size_limit(name: str) -> int:
+    return MAX_DATA_FILE if name.lower().endswith(_DATA_SUFFIXES) else MAX_FILE
+
+
+def _too_large(name: str, size: int) -> bool:
+    return size > _size_limit(name) and name.lower().endswith(_SOURCE_SUFFIXES)
+
+
+def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None):
     """Single-pass os.scandir traversal returning (entries, oversized_assets).
 
     entries maps relative POSIX path -> (abs_path_str, size, mtime_ns, ctime_ns, ino).
     oversized_assets lists (rel, abs_path_str) for files skipped from index with size <= MAX_ASSET.
+    closed collects the folders that were left out as generated files because of their name.
     """
     root_path = Path(root).resolve()
     root_str = str(root_path)
@@ -238,7 +312,13 @@ def _scan_entries(root, *, skipped=None, strict_limits=False):
             except OSError:
                 continue
             if is_dir:
-                if _is_private_dir_name(name):
+                if name.casefold() in _OUTPUT_DIRS:
+                    rel = f'{rel_prefix}/{name}' if rel_prefix else name
+                    if not _is_code_folder(root_str, rel):
+                        if closed is not None:
+                            closed.append(rel)
+                        continue
+                elif _is_private_dir_name(name):
                     continue
                 if name.casefold() == 'bin':
                     bin_flag = bin_dir_cache.get(entry.path)
@@ -268,11 +348,9 @@ def _scan_entries(root, *, skipped=None, strict_limits=False):
             except OSError:
                 continue
             size = st.st_size
-            dot = name.lower().rfind('.')
-            suffix = name.lower()[dot:] if dot != -1 else ''
-            if size > MAX_FILE and suffix in _SOURCE_SUFFIXES:
+            if _too_large(name, size):
                 if strict_limits:
-                    raise ValueError('Завеликий вихідний файл (>512 KiB): ' + rel)
+                    raise ValueError(f'Завеликий вихідний файл (>{_size_limit(name) // 1024} KiB): ' + rel)
                 if skipped is not None:
                     skipped.append(rel)
                 if size <= MAX_ASSET:
@@ -454,7 +532,23 @@ class Workspace:
         if self.folder.is_relative_to(self.root) or self.root.is_relative_to(self.folder):
             raise ValueError('Папка даних роутера має бути поза проєктом')
         self.oversized_skipped = []
-        entries, oversized_assets = _scan_entries(self.root, skipped=self.oversized_skipped)
+        _CODE_FOLDERS.pop(str(self.root), None)
+        closed = []
+        try:
+            entries, oversized_assets = _scan_entries(self.root, skipped=self.oversized_skipped, closed=closed)
+        except ValueError:  # a script beside a large build must not make the project too large
+            _CODE_FOLDERS[str(self.root)] = set()
+            self.oversized_skipped, closed = [], []
+            entries, oversized_assets = _scan_entries(self.root, skipped=self.oversized_skipped)
+        if closed and (kept := _folders_kept_in_git(self.root)):
+            _CODE_FOLDERS[str(self.root)] = kept.union(*map(_output_parents, entries))
+            skipped = []
+            try:
+                entries, oversized_assets = _scan_entries(self.root, skipped=skipped)
+                self.oversized_skipped = skipped
+            except ValueError:  # too large with these folders, so they stay out
+                pass
+        self._remember_code_folders([*entries, *(rel for rel, _ in oversized_assets)])
         self._source_oversized = frozenset(self.oversized_skipped)
         self._index_cache_key=None
         self._index_cache_value=''
@@ -506,6 +600,11 @@ class Workspace:
                 'work_stats': {k: list(v) for k, v in self._work_stats.items()},
                 'before': self.before,
             }, ensure_ascii=False).encode())
+
+    def _remember_code_folders(self, names):
+        folders = {folder for name in names for folder in _output_parents(name)}
+        for place in (self.root, self.work, self.backup):
+            _CODE_FOLDERS[str(place)] = folders
 
     def text(self, name):
         p = safe(self.work, name)
@@ -625,7 +724,7 @@ class Workspace:
                 path=Path(base)/name;relative=path.relative_to(self.work).as_posix()
                 if private(relative, root=self.work) or linked(path):continue
                 stat=path.stat();size=stat.st_size
-                if size>MAX_FILE and path.suffix.lower() in _SOURCE_SUFFIXES:
+                if _too_large(name, size):
                     skipped.append(relative)
                     continue
                 if size>MAX_ASSET:
@@ -1188,6 +1287,7 @@ class Workspace:
             self.before = dict(saved.get('before') or {})
             self._root_stats = {k: tuple(v) for k, v in (saved.get('root_stats') or {}).items()}
             self._work_stats = {k: tuple(v) for k, v in (saved.get('work_stats') or {}).items()}
+            self._remember_code_folders(self.before)
             root_entries, _ = _scan_entries(self.root, skipped=self.oversized_skipped)
             if set(root_entries) != set(self._root_stats):
                 raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
@@ -1197,6 +1297,7 @@ class Workspace:
         else:
             self.before = saved
             self._baseline_hashes = dict(self.before) if isinstance(self.before, dict) else {}
+            self._remember_code_folders(self._baseline_hashes)
             if not isinstance(self.before, dict) or files(self.root, skipped=self.oversized_skipped) != self.before:
                 raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
         self._source_oversized = frozenset(self.oversized_skipped)

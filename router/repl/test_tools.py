@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import difflib
 import importlib.util
 import json
 import logging
@@ -21,8 +22,9 @@ from xml.etree.ElementTree import ParseError
 
 from .blob_store import BlobStore
 from .pytest_addopts import addopts_without_missing_plugins
-from .pytest_digest import FailureGroup, TestDigest, filter_pytest_log, only_missing_fixtures, parse_junit
+from .pytest_digest import NO_SUCH_TEST_FILE, FailureGroup, TestDigest, filter_pytest_log, only_missing_fixtures, parse_junit
 from .repo_index import ImportGraph
+from .source_text import is_named_environment
 
 SPEC_SMOKE_NORECURSEDIRS = (
     ".git .hg .svn .venv venv __pycache__ node_modules "
@@ -31,9 +33,15 @@ SPEC_SMOKE_NORECURSEDIRS = (
 LARGE_REPO_PY_THRESHOLD = 300
 LARGE_TEST_FILE_THRESHOLD = 80
 _PROBE_EXCLUDED_DIRS = {
-    ".git", ".hg", ".svn", ".venv", "venv", "__pycache__",
+    ".git", ".hg", ".svn", ".venv", "__pycache__",
     "node_modules", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".eggs",
 }
+
+
+def _not_copied(folder, names):
+    """Names in a folder that a copy of the project leaves out: version control, caches and environments."""
+    return {name for name in names if name in _PROBE_EXCLUDED_DIRS or is_named_environment(Path(folder) / name)}
+
 
 PROGRESS_LINE = "lf-progress: "
 HANGING = 20  # seconds without a result after which a stopped test is reported as failed and not only as slow
@@ -166,7 +174,7 @@ def suggest_candidate_tests(
             except OSError:
                 continue
             if is_dir:
-                if name.lower() in _PROBE_EXCLUDED_DIRS or name.startswith("."):
+                if name.lower() in _PROBE_EXCLUDED_DIRS or name.startswith(".") or is_named_environment(entry.path):
                     continue
                 stack.append(entry.path)
             elif name.endswith(".py"):
@@ -580,7 +588,8 @@ class TestTools:
         """Copy the project without version control and environments; False when it is too large or cannot be copied."""
         files = size = 0
         for folder, folders, names in os.walk(self.workspace):
-            folders[:] = [name for name in folders if name not in _PROBE_EXCLUDED_DIRS]
+            left_out = _not_copied(folder, folders)
+            folders[:] = [name for name in folders if name not in left_out]
             files += len(names)
             for name in names:
                 try:
@@ -590,7 +599,7 @@ class TestTools:
             if files > MAX_COPY_FILES or size > MAX_COPY_BYTES:
                 return False
         try:
-            shutil.copytree(self.workspace, target, symlinks=True, ignore=shutil.ignore_patterns(*_PROBE_EXCLUDED_DIRS))
+            shutil.copytree(self.workspace, target, symlinks=True, ignore=_not_copied)
         except OSError:
             return False
         return True
@@ -707,7 +716,7 @@ class TestTools:
                 except OSError:
                     continue
                 if is_dir:
-                    if name.lower() in _PROBE_EXCLUDED_DIRS or name.startswith("."):
+                    if name.lower() in _PROBE_EXCLUDED_DIRS or name.startswith(".") or is_named_environment(entry.path):
                         continue
                     stack.append(entry.path)
                 elif name.endswith(".py"):
@@ -796,9 +805,39 @@ class TestTools:
                 return ["-s", name, "-t", "." if (self.workspace / name / "__init__.py").is_file() else name]
         return []
 
-    def _run(self, targets: list[str] | None, k: str | None, *args: Any, **kwargs: Any) -> TestDigest:
-        digest = self._run_tests(targets, k, *args, **kwargs)
-        digest.targets, digest.k_expr = [str(t) for t in targets or []], k or ""
+    def _missing_files(self, targets: list[str] | None) -> list[str]:
+        """Targets whose test file does not exist. A label such as ``app.tests.TestX`` is not a file."""
+        django = (self.workspace / "tests" / "runtests.py").is_file()
+        roots = [self.workspace, self.workspace / "tests"] if django or not _pytest_installed() else [self.workspace]
+        return [t for t in targets or [] if (name := str(t).partition("::")[0]).endswith(".py") and not name.startswith("-")
+                and (self.workspace / name).resolve().is_relative_to(self.workspace)
+                and not any((root / name).exists() for root in roots)]
+
+    def _missing_note(self, missing: list[str], others: bool) -> str:
+        names = list(dict.fromkeys(str(t).partition("::")[0] for t in missing))
+        files: dict[str, str] = {}
+        for folder, folders, found in os.walk(self.workspace):
+            folders[:] = [f for f in folders if not f.startswith(".") and f not in _PROBE_EXCLUDED_DIRS]
+            for name in found:
+                path = (Path(folder) / name).relative_to(self.workspace).as_posix()
+                if name.endswith(".py") and _is_actual_test_file(path):
+                    files.setdefault(name, path)
+        near = [files[n] for name in names for n in difflib.get_close_matches(name.rpartition("/")[2], files, n=3, cutoff=0.6)]
+        return (f"[{NO_SUCH_TEST_FILE}: {', '.join(names)}. " + ("Only the other targets ran." if others else "No test ran.")
+                + (f" Similar files: {', '.join(dict.fromkeys(near))}." if near else "") + "]\n")
+
+    def _run(self, targets: list[str] | None, k: str | None, maxfail: int, timeout: int, revision: str, turn: str,
+             *args: Any, **kwargs: Any) -> TestDigest:
+        missing = self._missing_files(targets) if kwargs.get("scope", "all") != "affected" else []
+        found = [t for t in targets or [] if t not in missing]
+        if missing and not found:
+            digest = TestDigest(revision, "selected", 0, 0, 1, 0, 0.0, full_log_blob_id=self.blobs.put(
+                self._missing_note(missing, False), kind="pytest", turn_id=turn))
+        else:
+            digest = self._run_tests(found or targets, k, maxfail, timeout, revision, turn, *args, **kwargs)
+        if missing:  # pytest would not run the others either
+            digest.filtered_log = self._missing_note(missing, bool(found)) + digest.filtered_log
+        digest.targets, digest.k_expr = [str(t) for t in found or targets or []], k or ""
         if digest.unfinished and not (digest.failed or digest.errors):  # the others still have to run
             digest.targets = [t for t in digest.targets if not any(
                 name == t.partition("::")[0] or name.startswith(t.rstrip("/") + "/") for name in digest.unfinished)]

@@ -2,6 +2,13 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Code in folders named `dist`, `build`, `venv`, `target`, `obj` or `coverage`:** LowForge took every folder with such a name for generated files and left it out, so the agent worked on a project with missing files. Such a folder is now part of the project when it has source files of its own or when most of its files are kept in git. Python environments stay out.
+- **Source files over 512 KiB** could not be edited at all, for example `pandas/core/frame.py`. The limit is now 2 MiB; for JSON, HTML and CSS it stays at 512 KiB.
+- **A wrong path to a test file** no longer counts as a failing test. Before, a path that does not exist held back the finish until it had been refused several times, although such a run can never pass. The answer now names similar files, and the other targets of the same run still run.
+
 ## [1.7.14] - 2026-12-30
 
 Release `v1.7.14` finds more existing tests that a change breaks, gives the model clearer errors, and makes long runs with DeepSeek cheaper. We have not shown that it solves more tasks than `v1.7.13`. Some of the fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.

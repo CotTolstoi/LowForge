@@ -12,13 +12,13 @@ import re
 import sys
 from typing import Any
 
-from .source_text import read_source, split_lines
+from .source_text import is_named_environment, read_source, split_lines
 
-MAX_FILE = 512 * 1024
+MAX_FILE = 1024 * 1024
 MAX_REPO_INDEX_CHARS = 4000
 MAX_INDEXED_PY_FILES = 2500
 LAZY_PY_FILE_THRESHOLD = 300
-_EXCLUDED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
+_EXCLUDED_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache",
                  ".ruff_cache", "test", "tests", "testing", "__tests__"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _CODE_SPAN = re.compile(r"(?<!`)`([^`\r\n]+)`(?!`)")
@@ -240,7 +240,7 @@ def _walk_py_files(
                 if allow_paths and any(p.startswith(sub_rel + "/") for p in allow_paths):
                     dirs.append((name, entry.path, sub_rel))
                     continue
-                if name.lower() in excluded_dirs or name.startswith("."):
+                if name.lower() in excluded_dirs or name.startswith(".") or is_named_environment(entry.path):
                     continue
                 dirs.append((name, entry.path, sub_rel))
             elif name.endswith(".py"):
@@ -1018,6 +1018,7 @@ class RepoGraph:
                     d for d in dirs
                     if not (base_path / d).is_symlink()
                     and d.lower() not in _IMPORT_GRAPH_EXCLUDED
+                    and not is_named_environment(base_path / d)
                     and not d.startswith(".")
                 )
                 for fname in sorted(names):
@@ -1136,7 +1137,6 @@ _IMPORT_GRAPH_EXCLUDED = {
     ".hg",
     ".svn",
     ".venv",
-    "venv",
     "__pycache__",
     ".pytest_cache",
     ".mypy_cache",

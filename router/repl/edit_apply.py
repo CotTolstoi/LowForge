@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, atomic, encode_like, linked_part, safe, safe_spec_smoke
+from ..workspace import MAX_FILE, SPEC_SMOKE_PATH, Workspace, _size_limit, atomic, encode_like, linked_part, safe, safe_spec_smoke
 from .host_checks import ruff_check, syntax_check
 from .source_reader import _line_hash
 from .source_text import read_source, split_lines
@@ -486,7 +486,7 @@ def apply_batch(
                     status="failed",
                     code="E_INVALID",
                     retryable=False,
-                    suggestion=f"File exceeds MAX_FILE ({MAX_FILE} bytes) and is skipped from workspace index (oversized_skipped): {path}",
+                    suggestion=f"File is too large to edit (over {_size_limit(path)} bytes, oversized_skipped): {path}",
                 )
             )
             failed.append(path)

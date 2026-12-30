@@ -26,7 +26,7 @@ def test_oversized_python_file_skipped_from_index_but_preserved_in_work_and_prot
     root = tmp_path / "repo"
     (root / "pkg").mkdir(parents=True)
     (root / "pkg" / "normal.py").write_text("from pkg import big_rules\nVALUE = big_rules.NUM\n", encoding="utf-8")
-    big_content = "NUM = 42\n" + ("# padding\n" * 60_000)
+    big_content = "NUM = 42\n" + ("# padding\n" * 240_000)
     assert len(big_content.encode("utf-8")) > MAX_FILE
     (root / "pkg" / "big_rules.py").write_text(big_content, encoding="utf-8")
 
@@ -108,7 +108,7 @@ def test_turn1_payload_and_repograph_stay_bounded_on_large_repos(tmp_path: Path)
     repo = tmp_path / "graph_repo"
     repo.mkdir()
     (repo / "core.py").write_text("def core_entry():\n    return 1\n", encoding="utf-8")
-    (repo / "huge.py").write_text("X = 1\n" * 120_000, encoding="utf-8")
+    (repo / "huge.py").write_text("X = 1\n" * 360_000, encoding="utf-8")
     graph = RepoGraph(repo)
     outline = graph.render_outline(target_tokens=4000)
     assert len(outline) <= 16_000
