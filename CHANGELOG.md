@@ -2,6 +2,13 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **A finish could be refused without end:** when LowForge asked for a check of the change and did not recognise the model's answer, it asked again at every finish. One of our runs was refused 44 times. Now it asks twice about the same code, then delivers the change as `unverified` with `own_check_missing`. A third version without such a check is delivered in the same way; before, the run ended there and its change was lost.
+- **Broken existing tests that the model had excluded:** a test left out with `-k "not test_x"` could stay unnoticed when the comparison with your original project ran out of time before it. Such tests are now compared on their own.
+- **Test results were sent to the model twice** when it printed them. Now they are sent once.
+
 ## [1.7.15] - 2026-12-31
 
 Release `v1.7.15` loses fewer finished changes and can run the tests of more projects. We have not shown that it solves more tasks than `v1.7.14`. Some of the fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.

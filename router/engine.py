@@ -1249,9 +1249,10 @@ class Engine:
                                           unmatched_prompt_symbols=gate.unmatched_prompt_symbols,
                                           intervention_count=gate.intervention_count,
                                           intervention_cap_reached=gate.intervention_cap_reached)
+                    if hook and gate.intervention_cap_reached:
+                        gate.release(revision)
+                        hook = None
                     if hook:
-                        if gate.intervention_cap_reached:
-                            stop_repl_loop(hook)
                         gate_loop = repl_session.sync_completion(revision)
                         decision = gate_loop.observe('guard', hook)
                         repl_completion_event('guard_rejection', revision, message=hook,
@@ -2695,6 +2696,10 @@ class Engine:
                 if self.final_verifier is None and (broken or evidence_notes.get('tests_may_be_hidden')
                                                     or (full_run and full_run['cause']=='change')):
                     has_test_evidence=False  # Passing tests do not outweigh the ones this change broke or may have hidden.
+                if repl_session and final_rev in getattr(getattr(repl_session,'low_coverage',None),'released_revisions',()):
+                    evidence_notes['own_check_missing'] = True
+                    if self.final_verifier is None:
+                        has_test_evidence=False  # The model was asked for a check of its own and finished without one.
                 if own_check == 'failed' and self.final_verifier is None:
                     has_test_evidence=False  # The model's own check contradicts the change and was never resolved.
                 if repl_session:

@@ -255,6 +255,12 @@ class LowCoverageGuard:
     max_interventions: int = 2
     intervention_cap_reached: bool = False
     unmatched_prompt_symbols: list[str] = field(default_factory=list, init=False)
+    reminded_revisions: set[str] = field(default_factory=set, init=False)
+    released_revisions: set[str] = field(default_factory=set, init=False)  # finished without the check that was asked for
+
+    def release(self, workspace_rev: str) -> None:
+        self.pending_revisions.discard(workspace_rev)
+        self.released_revisions.add(workspace_rev)
 
     def finish_message(
         self,
@@ -276,6 +282,7 @@ class LowCoverageGuard:
         editable_test_files: bool = True,
     ) -> str | None:
         self.unmatched_prompt_symbols = []
+        self.released_revisions.discard(workspace_rev)
         changed_prod_files = int(changed_files)
         changed_prod_lines = int(changed_lines)
         has_production_edits = changed_prod_files >= 1 and changed_prod_lines >= 1
@@ -295,7 +302,11 @@ class LowCoverageGuard:
         if not needs_spec_smoke and (behavioral_smoke_passed or added_test_functions > 0):
             self.pending_revisions.discard(workspace_rev)
             return None
+        if workspace_rev in self.reminded_revisions:  # asked twice about exactly this code: a third time changes nothing
+            self.release(workspace_rev)
+            return None
         if workspace_rev in self.fired_revisions:
+            self.reminded_revisions.add(workspace_rev)
             self.pending_revisions.add(workspace_rev)
             return (
                 "Contract Smoke Gate remains pending for this workspace revision. Run one clean "
@@ -305,7 +316,7 @@ class LowCoverageGuard:
             self.intervention_cap_reached = True
             return (
                 "Contract Smoke Gate reached its two-intervention session cap without verification; "
-                "stopping this run as loop_detected rather than accepting unverified completion."
+                "the change is accepted, but reported as unverified."
             )
         self.fired_revisions.add(workspace_rev)
         self.pending_revisions.add(workspace_rev)
@@ -353,6 +364,12 @@ def _test_file_from_nodeid(nodeid: str) -> str:
         if part != "tests" and _is_test_file(part + ".py"):  # "tests" is usually the package
             return "/".join(parts[:index]) + ".py"
     return ""
+
+
+def left_out(k_expr: str) -> list[str]:
+    """Names of single tests that a pytest -k expression such as "not (test_a or test_b)" excludes."""
+    excluded = re.findall(r"\bnot\s+(\([^()]*\)|\w+)", k_expr or "")
+    return list(dict.fromkeys(name for part in excluded for name in re.findall(r"\btest\w+", part)))
 
 
 def _is_not_k_filter(k_expr: str) -> bool:
@@ -403,6 +420,7 @@ class VerificationState:
     only_skipped_rev: str | None = None
     nothing_left_rev: str | None = None
     failed_only_missing_fixtures: bool = False
+    left_out_tests: dict[str, None] = field(default_factory=dict)  # names that the model excluded from its test runs
 
     def clear_revision_failures(self) -> None:
         self.failed_only_missing_fixtures = False
@@ -457,6 +475,7 @@ class VerificationState:
     ) -> bool:
         """Record a TestDigest while protecting passing digests from 0-test wipes and failed selected digests from narrower/unrelated wipes."""
         rev = digest.workspace_rev
+        self.left_out_tests.update(dict.fromkeys(left_out(k_expr)))
         if self.failed_selected_rev is not None and self.failed_selected_rev != rev:
             self.clear_revision_failures()
 

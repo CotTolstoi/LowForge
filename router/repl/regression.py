@@ -16,13 +16,14 @@ from typing import Any
 from uuid import uuid4
 
 from .repo_index import ImportGraph
-from .verification_state import _test_file_from_nodeid
+from .verification_state import _is_test_file, _test_file_from_nodeid
 
 TIME_LIMIT = 20  # seconds for the tests of the change; 60 found nothing more on 26 saved solutions
 SEEN_LIMIT = 15  # seconds more for files that already failed in the model's own runs and were not reached
 REPEAT_EXTRA = 10  # the failed files are repeated with more time, so that a slower second run still reaches the same tests
 HANGING = 5  # seconds without a result after which a stopped test counts as failed
 MAX_FILES = 20
+MAX_LEFT_OUT = 20  # tests that the model excluded by name and that are compared on their own
 MAX_OLDER_RUNS = 3  # how often one run may ask whether failed tests also failed before the change
 MAX_RELATED = 30  # with 100 files, large projects spent all of the time on loading them
 MAX_DOCUMENTED = 8  # changed source files whose examples are run, in projects that test their documentation
@@ -69,7 +70,7 @@ _lf_os.environ["LF_RESULTS"] = _lf_os.path.join(_lf_dir, "results.jsonl")
 _lf_os.environ["PYTHONPATH"] = _lf_os.pathsep.join(filter(None, [_lf_old.get("PYTHONPATH"), _lf_dir]))
 _lf_os.environ["PYTEST_ADDOPTS"] = (_lf_old.get("PYTEST_ADDOPTS", "") + " -p lf_result_writer --continue-on-collection-errors" + {options!r}).strip()
 try:
-    _lf_digest = lf.test.run(targets={files!r}, maxfail=50, timeout={limit})
+    _lf_digest = lf.test.run(targets={files!r}, maxfail=50{only}, timeout={limit})
     if _lf_digest.full_log_blob_id and not _lf_os.path.exists(_lf_os.environ["LF_RESULTS"]):  # not run by pytest
         with open(_lf_os.path.join(_lf_dir, "unittest.log"), "w", encoding="utf-8", errors="replace") as _lf_file:
             _lf_file.write(lf.blobs._content(_lf_digest.full_log_blob_id))
@@ -95,6 +96,7 @@ class Results:
     failed: dict[str, str] = field(default_factory=dict)  # test id -> its file
     running: dict[str, str] = field(default_factory=dict)  # started, but not finished
     options: str = ""  # more pytest options for these runs
+    only: str = ""  # the tests to run, as pytest's -k expects them
 
     def add(self, lines: str) -> None:
         for line in lines.splitlines():
@@ -171,7 +173,8 @@ def _run(container: Any, revision: str, files: list[str] | None, limit: int, res
     """Run tests in a sandbox without telling the model or the verification state. Returns the seconds it took."""
     began, name = time.monotonic(), "regression-" + uuid4().hex
     container.request("exec", code=RUN.format(name=name, plugin=PLUGIN, files=files, limit=limit,
-                                               options=results.options, copied=copied),
+                                               options=results.options, copied=copied,
+                                               only=f", k={results.only!r}" if results.only else ""),
                       workspace_rev=revision, timeout_sec=limit + 30)
     if not (container.artifacts / name).is_symlink():
         record = container.artifacts / name / "results.jsonl"
@@ -331,6 +334,22 @@ def _not_reached(session: Any, workspace: Any, revision: str, now: Results) -> l
     return [name for name in dict.fromkeys(names) if name in workspace.before and name not in reached][:3]
 
 
+def _broken_and_left_out(session: Any, workspace: Any, revision: str, limit: int, now: Results) -> list[str]:
+    """The model often excludes a test because it fails. Such a test is run on its own when the comparison did not reach it."""
+    reached = set(re.findall(r"\w+", " ".join(test.partition("::")[2] for test in (*now.passed, *now.failed))))
+    names = [name for name in getattr(getattr(session, "verification", None), "left_out_tests", ()) if name not in reached][-MAX_LEFT_OUT:]
+    if not names:
+        return []
+    defined = re.compile(r"\bdef (?:%s)" % "|".join(names))
+    files = [name for name in sorted(workspace.before) if name.endswith(".py") and _is_test_file(name)
+             and defined.search(_read(Path(workspace.work) / name))][:MAX_FILES]
+    if not files:
+        return []
+    alone = Results(options=now.options, only=" or ".join(names))
+    _run(session.container, revision, files, min(SEEN_LIMIT, limit), alone)
+    return _compare(session, workspace, revision, limit, alone) or []
+
+
 def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | None:
     """Ids of existing tests broken by the change; None when nothing could be compared."""
     limit = _time_limit(session)
@@ -359,10 +378,17 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
         _run(session.container, revision, everything, int(left), now)
     if seen := _not_reached(session, workspace, revision, now):
         _run(session.container, revision, seen, min(SEEN_LIMIT, limit), now)
+    broken = _compare(session, workspace, revision, limit, now)
+    more = _broken_and_left_out(session, workspace, revision, limit, now)
+    return sorted({*(broken or ()), *more}) if more else broken
+
+
+def _compare(session: Any, workspace: Any, revision: str, limit: int, now: Results) -> list[str] | None:
+    """Those failures of `now` that repeat and that the original project does not have."""
     files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before))[:MAX_FILES]
     if not files:
         return [] if now.passed else None
-    before = Results(options=now.options)
+    before = Results(options=now.options, only=now.only)
     _run_before(session, workspace, revision, files, limit + REPEAT_EXTRA, before)
 
     def used_to_pass(test: str) -> bool:
@@ -374,7 +400,7 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
     if not suspects:
         return [] if before.passed or now.passed else None
     # Run them once more in the same way as on the original project: a flaky or order-dependent test proves nothing.
-    again = Results(options=now.options)
+    again = Results(options=now.options, only=now.only)
     _run(session.container, revision, list(dict.fromkeys(suspects.values())), limit + REPEAT_EXTRA, again)
     if not (again.passed or again.failed):
         return None

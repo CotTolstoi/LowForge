@@ -824,6 +824,10 @@ class Session:
             elif (result.get("error") or {}).get("type") == "AssertionError":
                 self.failed_check = (revision, str(result["error"].get("message") or "")[:300])
         digests = result.pop("test_digests", [])
+        for row in digests:
+            printed = repr(TestDigest(**{**row, "failure_groups": [FailureGroup(**group) for group in row["failure_groups"]]}))
+            if printed in str(result.get("stdout") or ""):  # the same follows in full below
+                result["stdout"] = result["stdout"].replace(printed, "[see test_digests]")
         sel_targets, sel_k = ([], "")
         if answer["_repl_tool"] == "py_repl":
             sel_targets, sel_k = _extract_test_run_selector(code)

@@ -66,7 +66,7 @@ def test_the_mark_reaches_the_test_tool(tmp_path) -> None:
     tools._start = lambda args, timeout, folder, **rest: folders.append(folder) or real(args, timeout, folder, **rest)
     lf = SimpleNamespace(test=SimpleNamespace(run_dir=run, run=lambda targets, maxfail, timeout: tools._run(targets, None, maxfail, timeout, "r", "t")),
                          blobs=tools.blobs)
-    exec(regression.RUN.format(name="regression-x", plugin=regression.PLUGIN, files=["test_a.py"], limit=60, options="", copied=True), {"lf": lf})
+    exec(regression.RUN.format(name="regression-x", plugin=regression.PLUGIN, files=["test_a.py"], limit=60, options="", only="", copied=True), {"lf": lf})
     assert len(folders) == 1 and folders[0] != tmp_path / "project"
 
 
