@@ -66,7 +66,7 @@ def test_generated_folders_stay_closed(project, tmp_path, name):
 
 def test_the_last_source_file_of_such_a_folder_can_be_deleted(project, tmp_path):
     ws = Workspace(project, tmp_path / "run")
-    (ws.work / "tests/coverage/test_phase.py").unlink()
+    ws.apply([{"type": "delete", "path": "tests/coverage/test_phase.py"}])
     assert ws.changes() == ["tests/coverage/test_phase.py"]  # and not the data file beside it
     ws.publish()
     assert not (project / "tests/coverage/test_phase.py").exists()
@@ -277,3 +277,36 @@ def test_git_is_asked_even_when_somebody_else_owns_the_project(project, tmp_path
     monkeypatch.setattr(workspace.subprocess, "run", run)
     assert "dist/index.js" in Workspace(project, tmp_path / "run").before
     assert any("ls-files" in command for command in seen)
+
+
+def test_a_rebuild_by_a_check_is_left_out_as_a_whole(drive):  # noqa: F811
+    files = {"dist/index.txt": "load('old.txt')\n", "dist/old.txt": "1\n", "dist/kept.txt": "1\n", "dist/tool.py": "x = 1\n", "make.py":
+             "import pathlib\np = pathlib.Path('dist')\n(p / 'old.txt').unlink(missing_ok=True)\n(p / 'new.txt').write_text('2')\n"
+             "(p / 'index.txt').write_text('new')\n"}
+    result = drive([submit(edit("app.py", "return 1", "return 2"), edit("dist/kept.txt", "1", "3")), SUITE, FINISH], files,
+                   commands="{python} make.py")
+    assert result.run["status"] == "done" and result.run["changed"] == ["app.py", "dist/kept.txt"], result.run["error"]
+    assert sorted(p.name for p in (result.root / "dist").iterdir()) == ["index.txt", "kept.txt", "old.txt", "tool.py"]
+    assert (result.root / "dist/index.txt").read_text(encoding="utf-8") == "load('old.txt')\n"
+    assert any("dist/index.txt" in warning for warning in result.run["publication_warnings"])
+
+
+def test_edits_in_such_a_folder_can_delete_and_be_taken_back(project, tmp_path):
+    commit(project, "app", "dist")
+    (project / ".git/info/exclude").write_text("dist/ignored.js\n", encoding="utf-8")
+    (project / "dist/ignored.js").write_text("x\n", encoding="utf-8")
+    ws = Workspace(project, tmp_path / "run")
+    with pytest.raises(ValueError, match="ignored"):
+        ws.apply([{"type": "write", "path": "app/new.py", "content": "x = 1\n"}, {"type": "write", "path": "dist/ignored.js", "content": "y\n"}])
+    assert ws.changes() == []
+    for step, action in enumerate([{"type": "delete", "path": "dist/index.js"}, {"type": "write", "path": "dist/new.js", "content": "x\n"}], 1):
+        ws.capture_step([action], step)
+        ws.apply([action])
+    assert ws.changes() == ["dist/index.js", "dist/new.js"]
+    (ws.folder / "output_files.json").unlink()
+    ws = Workspace.resume(project, tmp_path / "run")
+    assert ws.changes() == ["dist/index.js", "dist/new.js"]
+    ws.rollback_to_step(2)
+    (ws.work / "dist/new.js").write_text("built by a check\n", encoding="utf-8")
+    assert ws.changes() == ["dist/index.js"] and ws.publish() == ["dist/index.js"]
+    assert not (project / "dist/index.js").exists() and not (project / "dist/new.js").exists()

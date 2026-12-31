@@ -13,12 +13,12 @@ for _env_key in (
     os.environ.setdefault(_env_key, "1")
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
+import _thread
 import argparse
 import ast
 import contextlib
 import ctypes
 import errno
-import fcntl
 import gc
 import importlib
 import io
@@ -30,7 +30,6 @@ import sqlite3
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -177,30 +176,54 @@ def _close_unrelated_fds(keep: set[int]) -> None:
 
 
 class _Capture:
-    """What the code and the programs it starts write to stdout or stderr, as a real file."""
+    """What the code and the programs it starts write to stdout or stderr.
+
+    One pipe for the whole life of the worker, always read by a thread: a program that keeps running after its call can go on
+    writing, and nobody can erase or overwrite what was written before, as in a file."""
+
+    KEEP = 8_000_000  # bytes at each end; what is written between them is only counted
 
     def __init__(self, number: int, name: str) -> None:
-        self.number, self.saved = number, os.dup(number)
-        if hasattr(os, "memfd_create"):
-            self.file = os.fdopen(os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING), "w+b")
-            fcntl.fcntl(self.file, 1033, 2)  # F_ADD_SEALS, F_SEAL_SHRINK: "> /dev/stdout" must not erase what was printed before
-        else:
-            self.file = tempfile.TemporaryFile()
-        fcntl.fcntl(self.file, fcntl.F_SETFL, fcntl.fcntl(self.file, fcntl.F_GETFL) | os.O_APPEND)
-        os.dup2(self.file.fileno(), number)
-        raw = io.FileIO(number, "w", closefd=False)
-        raw.name = name
+        self.number, self.name = number, name
+        reader, self.writer = os.pipe()
+        with contextlib.suppress(ImportError, AttributeError, OSError):
+            import fcntl
+
+            fcntl.fcntl(self.writer, fcntl.F_SETPIPE_SZ, 1 << 20)  # for native code that writes without releasing the GIL
+        self.mark, self.reached = os.urandom(16), threading.Event()  # the mark ends the output of a call
+        self.data, self.dropped = bytearray(), 0
+        _thread.start_new_thread(self._read, (reader,))  # not listed among the threads that the code sees
+
+    def _read(self, reader: int) -> None:
+        while chunk := os.read(reader, 1 << 16):
+            self.data += chunk
+            if self.mark in self.data[-len(chunk) - len(self.mark):]:
+                written, _, later = self.data.partition(self.mark)
+                self.finished = bytes(written), self.dropped
+                self.data, self.dropped = later, 0
+                self.reached.set()
+            elif len(self.data) > 3 * self.KEEP:
+                self.dropped += len(self.data) - 2 * self.KEEP
+                del self.data[self.KEEP:-self.KEEP]
+
+    def start(self) -> io.TextIOWrapper:
+        os.dup2(self.writer, self.number)  # again for every call: the code may have closed it
+        raw = io.FileIO(self.number, "w", closefd=False)
+        raw.name = self.name
         # Without a buffer, as with python -u: the output of programs then appears in the right order.
         self.stream = io.TextIOWrapper(raw, encoding="utf-8", errors="replace", write_through=True)
+        return self.stream
 
     def text(self) -> str:
-        with contextlib.suppress(ValueError, OSError):  # the code may have closed it
+        with contextlib.suppress(ValueError, OSError):
             self.stream.flush()
-        os.dup2(self.saved, self.number)
-        os.close(self.saved)
-        with self.file:
-            self.file.seek(0)
-            return self.file.read().decode("utf-8", "replace")
+        os.write(self.writer, self.mark)
+        self.reached.wait()
+        self.reached.clear()
+        written, dropped = self.finished
+        if dropped:
+            written = written[:self.KEEP] + f"\n[... {dropped} bytes left out ...]\n".encode() + written[self.KEEP:]
+        return written.decode("utf-8", "replace")
 
 
 def _run_repl_child(
@@ -233,6 +256,7 @@ def _run_repl_child(
     namespace["lf"] = sdk
     importlib.invalidate_caches()
 
+    stdout, stderr = _Capture(1, "<stdout>"), _Capture(2, "<stderr>")
     while True:
         req = recv_frame(sock)
         if req is None or req.get("op") == "shutdown":
@@ -268,7 +292,7 @@ def _run_repl_child(
         tests.revision = revision
         ast_tools.set_revision(revision)
         tests.completed.clear()
-        stdout, stderr = _Capture(1, "<stdout>"), _Capture(2, "<stderr>")
+        shown = stdout.start(), stderr.start()
         resp: dict[str, Any] = {
             "status": "ok",
             "job_id": req.get("job_id"),
@@ -282,7 +306,7 @@ def _run_repl_child(
         try:
             sys.modules["lf"] = sdk
             namespace["lf"] = sdk
-            with contextlib.redirect_stdout(stdout.stream), contextlib.redirect_stderr(stderr.stream):
+            with contextlib.redirect_stdout(shown[0]), contextlib.redirect_stderr(shown[1]):
                 code = str(req.get("code", ""))
                 tree = ast.parse(code, filename="<py_repl>")
                 expression = tree.body[-1] if tree.body else None

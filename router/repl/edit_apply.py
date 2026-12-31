@@ -898,6 +898,13 @@ def apply_batch(
                 continue
 
         # Atomic disk commit for this file only.
+        try:
+            if hasattr(workspace, "accept"):
+                workspace.accept(path)
+        except ValueError as err:
+            outcomes.append(FileOutcome(path=path, status="failed", code="E_INVALID", retryable=False, suggestion=f"Cannot write {err}"))
+            failed.append(path)
+            continue
         if working is None:
             if target.exists():
                 target.unlink()
@@ -909,8 +916,6 @@ def apply_batch(
             committed.append(path)
         else:
             try:
-                if hasattr(workspace, "accept"):
-                    workspace.accept(path)
                 atomic(target, encode_like(target, working))
             except UnicodeEncodeError as err:
                 outcomes.append(FileOutcome(path=path, status="failed", code="E_INVALID", retryable=True,

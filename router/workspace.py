@@ -3,6 +3,7 @@ import ast
 import difflib
 import fnmatch
 import hashlib
+import contextlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -174,7 +175,7 @@ def _kept_files(root, folders):
     """Which files in these folders belong to the project: (all of them, only those under version control)."""
     tracked = _git_files(root, folders)
     if tracked is None:
-        return _files_beside_code(root, folders), set()
+        return {name for name in _files_beside_code(root, folders) if name.isprintable()}, set()  # not a name that is no UTF-8
     environments = {}
 
     def usable(name):
@@ -706,9 +707,11 @@ class Workspace:
         except (OSError, RuntimeError):  # it leads nowhere, or in a circle
             return False
 
-    def _remember_code_folders(self, names, added=()):
-        """Only these files of output folders belong to the project, and in the working copy also those that an edit adds."""
-        self._output_files = [name for name in names if _output_parents(name)], [*added]
+    def _remember_code_folders(self, names, edited=()):
+        """Only these files of output folders belong to the project, and in the working copy also those that an edit adds.
+
+        A check may build into such a folder or clean it: only what an edit writes or deletes there is part of the change."""
+        self._output_files = [name for name in names if _output_parents(name)], [*edited]
         _CODE_FOLDERS[str(self.root)] = _CodeFolders(self._output_files[0], only=True)
         _CODE_FOLDERS[str(self.work)] = _CodeFolders(self._output_files[0] + self._output_files[1], only=True)
         if any(self._output_files):
@@ -717,16 +720,27 @@ class Workspace:
     def _recall_code_folders(self, names):
         """The same after an interruption. The saved list also has the files that are too large to be in the index."""
         try:
-            saved, added = json.loads((self.folder / 'output_files.json').read_text(encoding='utf-8'))
+            saved, edited = json.loads((self.folder / 'output_files.json').read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError):
-            saved, added = [], []
-        self._remember_code_folders([*dict.fromkeys([*names, *saved])], added)
+            saved, edited = [], self._names_in_steps()
+        self._remember_code_folders([*dict.fromkeys([*names, *saved])], edited)
+
+    def _names_in_steps(self):
+        """Files of output folders that the recorded steps edited."""
+        names = {}
+        for manifest in (self.folder / 'checkpoints').glob('step-*/manifest.json'):
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+                names |= dict.fromkeys(json.loads(manifest.read_text(encoding='utf-8'))['paths'])
+        return [name for name in names if _output_parents(name)]
 
     def accept(self, name):
-        """An edit writes this file. A file that a check leaves in an output folder is not part of the change."""
-        if _output_parents(name) and name not in _CODE_FOLDERS[str(self.work)].files:
-            project, added = self._output_files
-            self._remember_code_folders(project, [*added, name])
+        """An edit writes or deletes this file."""
+        project, edited = self._output_files
+        if not _output_parents(name) or name in edited:
+            return
+        if name not in project and (self.root / name).exists():
+            raise ValueError(f'{name} is generated or ignored by git and does not belong to the project files')
+        self._remember_code_folders(project, [*edited, name])
 
     def text(self, name):
         p = safe(self.work, name)
@@ -1189,6 +1203,8 @@ class Workspace:
             action_metrics[action_index]['result_chars']=len(reads[f'mcp/{index}'])
         # Encode everything first: a character that a file cannot store must not leave half of the batch applied.
         encoded={name: encode_like(safe(self.work, name), content) for name, content in pending.items() if content is not None}
+        for name in pending:
+            self.accept(name)
         for name, content in pending.items():
             started=time.monotonic()
             path = safe(self.work, name)
@@ -1196,7 +1212,6 @@ class Workspace:
                 if path.exists():
                     path.unlink()
             else:
-                self.accept(name)
                 atomic(path, encoded[name])
             action_index=pending_action.get(name)
             if action_index is not None:
@@ -1375,6 +1390,9 @@ class Workspace:
                     atomic(path,data)
             raise
         for folder in selected:shutil.rmtree(folder)
+        project,edited=self._output_files
+        still=set(self._names_in_steps())
+        self._remember_code_folders(project,[name for name in edited if name not in restore or name in still])
         self.checkpoint(step-1,f'Відновлено стан перед кроком {step}; наступний запуск має повторити його.')
         return [int(folder.name[-4:]) for folder in selected]
 
@@ -1428,6 +1446,10 @@ class Workspace:
         return self
 
     def changes(self):
+        edited = self._output_files[1]
+        return [name for name in self._differences() if not _output_parents(name) or name in edited]
+
+    def _differences(self):
         if not getattr(self, '_lazy_mode', False):
             large = []
             after = files(self.work, skipped=large)
@@ -1449,8 +1471,10 @@ class Workspace:
 
     def publication_warnings(self):
         """Return bounded, value-free warnings about candidate files before publication."""
-        warnings=[]
-        for name in self.changes():
+        changed=self.changes()
+        left=[name for name in self._differences() if name not in changed]
+        warnings=[f'Не перенесено, бо змінила перевірка, а не правка: {name}' for name in left[:10]]
+        for name in changed:
             path=safe(self.work,name)
             if not path.is_file():continue
             size=path.stat().st_size

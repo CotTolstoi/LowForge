@@ -839,8 +839,9 @@ class TestTools:
         near = []
         for name in names[:10]:
             wanted = name.rpartition("/")[2]
-            pieces = {wanted[i:i + 4] for i in range(5, len(wanted) - 6)}  # without "test_" and ".py"
-            alike = (heapq.nlargest(200, files, key=lambda n: sum(piece in n for piece in pieces))  # a comparison is slow
+            stem = wanted.rpartition(".")[0].removeprefix("test_").removesuffix("_test")
+            pieces = {stem[i:i + size] for size in (2, 4) for i in range(len(stem) - size + 1)}
+            alike = (heapq.nlargest(200, files, key=lambda n: sum(len(piece) for piece in pieces if piece in n))  # a comparison is slow
                      if len(files) > 200 else files)
             near += [files[n] for n in difflib.get_close_matches(wanted, alike, n=3, cutoff=0.6)]
         return (f"[{NO_SUCH_TEST_FILE}: {', '.join(names)}. " + ("Only the other targets ran." if others else "No test ran.")

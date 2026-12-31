@@ -105,9 +105,20 @@ def test_a_refusal_names_the_failed_file_and_not_the_full_run():
 
 @LINUX
 def test_a_program_that_opens_dev_stdout_does_not_erase_earlier_output(client):  # noqa: F811
-    code = "import os\nfor i in range(3):\n    print('line', i)\nos.system('echo first > /dev/stdout; echo more >> /dev/stdout; echo last')"
-    shown = run(client, code)["stdout"]
-    assert shown.startswith("line 0\nline 1\nline 2\n") and "more\nlast\n" in shown and "\0" not in shown
+    code = "import os\nfor i in range(3):\n    print('line', i)\n_ = os.system('echo first > /dev/stdout; echo more >> /dev/stdout; echo last')"
+    assert run(client, code)["stdout"] == "line 0\nline 1\nline 2\nfirst\nmore\nlast\n"
+    two = "print('one')\nf = open('/dev/stdout', 'w')\nprint('A', file=f, flush=True)\nprint('two')\nprint('B', file=f, flush=True)"
+    assert run(client, two)["stdout"] == "one\nA\ntwo\nB\n"
+
+
+@LINUX
+def test_a_program_may_write_a_lot_or_go_on_after_its_call(client):  # noqa: F811
+    lots = run(client, "import subprocess\nprint('begin')\nsubprocess.run('head -c 200000000 /dev/zero | tr \\\\0 x', shell=True)\nprint('end')")
+    assert lots["status"] == "ok" and lots["stdout"].startswith("begin") and lots["stdout"].rstrip().endswith("end")
+    late = "import time\np = subprocess.Popen('while sleep 0.05; do echo tick; done', shell=True)\nprint('started')"
+    assert "started" in run(client, late)["stdout"]
+    again = run(client, "time.sleep(0.5)\nprint(p.poll())\np.kill()")
+    assert "tick" in again["stdout"] and "None" in again["stdout"]
 
 
 def test_a_wrong_path_is_answered_quickly_among_many_test_files(tools):
