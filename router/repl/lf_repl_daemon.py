@@ -59,6 +59,19 @@ class ExecutionCancelled(BaseException):
     """The active REPL job was cancelled."""
 
 
+def owns_container() -> bool:
+    """Whether this container was started for this daemon: only then is every other process in it ours.
+
+    LowForge can also run inside a container that somebody uses for other things, for example when its own tests run there.
+    """
+    if not Path("/.dockerenv").exists() or 1 not in (os.getpid(), os.getppid()):
+        return False
+    try:
+        return b"router.repl.lf_repl_daemon" in Path("/proc/1/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+
+
 @dataclass
 class Job:
     request: dict[str, Any]
@@ -120,8 +133,8 @@ class Daemon:
         """Kill what a dead worker left behind: pytest runs in its own session, so killpg does not reach it."""
         assert self.fork_client is not None
         keep = {1, os.getpid(), self.fork_client.proc.pid}
-        if not Path("/.dockerenv").exists():
-            return  # Only inside the sandbox container is every other process ours.
+        if not owns_container():
+            return
         for name in os.listdir("/proc"):
             if name.isdigit() and int(name) not in keep:
                 try:
