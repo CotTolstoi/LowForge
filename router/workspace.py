@@ -95,6 +95,9 @@ def _is_build_bin_dir(bin_dir: Path) -> bool:
     return file_count > 0 and all_binary
 
 
+_COMPILED_SUFFIXES = ('.o', '.obj', '.a', '.lib', '.so', '.dll', '.dylib', '.pyd', '.exe', '.class', '.jar', '.whl')
+
+
 def _is_code_file(name) -> bool:
     return name.lower().endswith(_CODE_SUFFIXES) and not name.lower().endswith('.d.ts')
 
@@ -122,7 +125,7 @@ class _CodeFolders:
         self.files = {name for name in names if _output_parents(name)}
         self.folders = {folder for name in self.files for folder in _output_parents(name)}
         self.only = only  # nothing else in these folders belongs to the project, for example a build beside a script
-        self.inside = {name[:i] for name in self.files for i, char in enumerate(name) if char == '/'} if only else set()
+        self.inside = {name[:i] for name in self.files for i, char in enumerate(name) if char == '/'}
 
 
 def _git_files(root, folders, *options):
@@ -130,7 +133,7 @@ def _git_files(root, folders, *options):
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     paths = ['--', *folders] if len(folders) <= 200 else []
     try:
-        listed = subprocess.run(['git', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-C', str(root), 'ls-files', '-z',
+        listed = subprocess.run(['git', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'safe.directory=*', '-C', str(root), 'ls-files', '-z',
                                  *options, *paths], capture_output=True, timeout=20, shell=False, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -150,7 +153,7 @@ def _files_beside_code(root, folders):
             continue
         with os.scandir(Path(root) / rel) as entries:
             for entry in entries:
-                if entry.is_file(follow_symlinks=False):
+                if entry.is_file(follow_symlinks=False) and not entry.name.lower().endswith(_COMPILED_SUFFIXES):
                     found.add(f'{rel}/{entry.name}')
                 elif entry.is_dir(follow_symlinks=False) and entry.name not in ('node_modules', '__pycache__'):
                     queue.append(f'{rel}/{entry.name}')
@@ -161,7 +164,7 @@ def _data_files(root, rel, limit=200) -> set:
     """The files of a folder without any source file below it; none when it is large or holds a copy of the code."""
     names = set()
     for base, _folders, found in os.walk(Path(root) / rel):
-        if len(names) + len(found) > limit or any(map(_is_code_file, found)):
+        if len(names) + len(found) > limit or any(_is_code_file(name) or name.lower().endswith(_COMPILED_SUFFIXES) for name in found):
             return set()
         names.update((Path(base) / name).relative_to(root).as_posix() for name in found)
     return names
@@ -703,10 +706,27 @@ class Workspace:
         except (OSError, RuntimeError):  # it leads nowhere, or in a circle
             return False
 
-    def _remember_code_folders(self, names):
-        names = list(names)
-        _CODE_FOLDERS[str(self.root)] = _CodeFolders(names, only=True)
-        _CODE_FOLDERS[str(self.work)] = _CodeFolders(names)
+    def _remember_code_folders(self, names, added=()):
+        """Only these files of output folders belong to the project, and in the working copy also those that an edit adds."""
+        self._output_files = [name for name in names if _output_parents(name)], [*added]
+        _CODE_FOLDERS[str(self.root)] = _CodeFolders(self._output_files[0], only=True)
+        _CODE_FOLDERS[str(self.work)] = _CodeFolders(self._output_files[0] + self._output_files[1], only=True)
+        if any(self._output_files):
+            atomic(self.folder / 'output_files.json', json.dumps(self._output_files, ensure_ascii=False).encode())
+
+    def _recall_code_folders(self, names):
+        """The same after an interruption. The saved list also has the files that are too large to be in the index."""
+        try:
+            saved, added = json.loads((self.folder / 'output_files.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            saved, added = [], []
+        self._remember_code_folders([*dict.fromkeys([*names, *saved])], added)
+
+    def accept(self, name):
+        """An edit writes this file. A file that a check leaves in an output folder is not part of the change."""
+        if _output_parents(name) and name not in _CODE_FOLDERS[str(self.work)].files:
+            project, added = self._output_files
+            self._remember_code_folders(project, [*added, name])
 
     def text(self, name):
         p = safe(self.work, name)
@@ -1176,6 +1196,7 @@ class Workspace:
                 if path.exists():
                     path.unlink()
             else:
+                self.accept(name)
                 atomic(path, encoded[name])
             action_index=pending_action.get(name)
             if action_index is not None:
@@ -1389,7 +1410,7 @@ class Workspace:
             self.before = dict(saved.get('before') or {})
             self._root_stats = {k: tuple(v) for k, v in (saved.get('root_stats') or {}).items()}
             self._work_stats = {k: tuple(v) for k, v in (saved.get('work_stats') or {}).items()}
-            self._remember_code_folders(self.before)
+            self._recall_code_folders(self.before)
             root_entries, _ = _scan_entries(self.root, skipped=self.oversized_skipped)
             if set(root_entries) != set(self._root_stats):
                 raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
@@ -1399,7 +1420,7 @@ class Workspace:
         else:
             self.before = saved
             self._baseline_hashes = dict(self.before) if isinstance(self.before, dict) else {}
-            self._remember_code_folders(self._baseline_hashes)
+            self._recall_code_folders(self._baseline_hashes)
             if not isinstance(self.before, dict) or files(self.root, skipped=self.oversized_skipped) != self.before:
                 raise ValueError('Вихідний проєкт змінився після переривання; продовження заблоковане для захисту файлів')
         self._source_oversized = frozenset(self.oversized_skipped)

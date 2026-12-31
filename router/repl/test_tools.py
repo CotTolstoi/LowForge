@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import difflib
+import heapq
 import importlib.util
 import json
 import logging
@@ -835,7 +836,13 @@ class TestTools:
                 path = (Path(folder) / name).relative_to(self.workspace).as_posix()
                 if name.endswith(".py") and _is_actual_test_file(path):
                     files.setdefault(name, path)
-        near = [files[n] for name in names for n in difflib.get_close_matches(name.rpartition("/")[2], files, n=3, cutoff=0.6)]
+        near = []
+        for name in names[:10]:
+            wanted = name.rpartition("/")[2]
+            pieces = {wanted[i:i + 4] for i in range(5, len(wanted) - 6)}  # without "test_" and ".py"
+            alike = (heapq.nlargest(200, files, key=lambda n: sum(piece in n for piece in pieces))  # a comparison is slow
+                     if len(files) > 200 else files)
+            near += [files[n] for n in difflib.get_close_matches(wanted, alike, n=3, cutoff=0.6)]
         return (f"[{NO_SUCH_TEST_FILE}: {', '.join(names)}. " + ("Only the other targets ran." if others else "No test ran.")
                 + (f" Similar files: {', '.join(dict.fromkeys(near))}." if near else "") + "]\n")
 

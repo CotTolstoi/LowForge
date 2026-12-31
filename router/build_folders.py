@@ -51,6 +51,7 @@ def copy(project, workspace, target: Path, owner: tuple[int, int] | None = None)
     if project is None:
         return copies
     try:
+        shutil.rmtree(target, ignore_errors=True)  # left behind by a sandbox that crashed or did not start
         for name in find(project):
             place = target / str(len(copies))
             shutil.copytree(Path(project) / name, place, symlinks=True)  # keeps the times, which decide what is rebuilt

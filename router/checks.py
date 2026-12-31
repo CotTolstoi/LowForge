@@ -307,7 +307,7 @@ def run_checks(root, commands, timeout, stop, log, sandbox=None):
         return False, 'Немає команд перевірки. Додайте команду тестів/збірки в налаштуваннях проєкту.'
     if sandbox and sandbox.get('project') and build_folders.find(sandbox['project']):
         # The sandbox of the checks does not see what the model's own sandbox has built.
-        with tempfile.TemporaryDirectory(prefix='builds-',dir=Path(root).resolve().parent) as folder:
+        with tempfile.TemporaryDirectory(prefix='builds-',dir=Path(root).resolve().parent,ignore_cleanup_errors=True) as folder:
             owner=(1000,1000) if sandbox.get('repl_strict') and os.name=='posix' and not os.getuid() else None
             builds=build_folders.copy(sandbox['project'],root,Path(folder),owner)
             return run_checks(root,commands,timeout,stop,log,{**sandbox,'project':None,'builds':builds})

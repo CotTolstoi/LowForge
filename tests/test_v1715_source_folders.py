@@ -85,6 +85,7 @@ def test_an_interrupted_run_of_an_older_version_can_go_on(project, tmp_path):
     ws = Workspace(project, tmp_path / "run")
     saved = {name: digest for name, digest in ws.before.items() if "/venv/" not in name}  # as v1.7.14 saved it
     (ws.folder / "snapshot.json").write_text(json.dumps(saved), encoding="utf-8")
+    (ws.folder / "output_files.json").unlink()
     assert "app/commands/venv/create.py" not in Workspace.resume(project, tmp_path / "run").before
 
 
@@ -241,3 +242,38 @@ def test_the_result_can_be_committed_after_a_restart(project, tmp_path):
     create_user_commit(ws.root, ws.work, ws.backup, names, "change")
     shown = subprocess.run([*git, "show", "--stat", "--format=%s"], check=True, capture_output=True, text=True).stdout
     assert "dist/index.js" in shown and "venv/new.py" in shown
+
+
+def test_what_a_check_builds_beside_a_script_is_not_delivered(drive, tmp_path):  # noqa: F811
+    files = {"build/release.py": "x = 1\n", ".gitignore": "build/lib\n", "make.py":
+             "import pathlib, shutil\np = pathlib.Path('build/lib/pkg')\np.mkdir(parents=True, exist_ok=True)\nshutil.copy('app.py', p / 'app.py')\n"}
+    new = {"type": "write", "path": "build/new.py", "content": "x = 1\n"}
+    result = drive([submit(edit("app.py", "return 1", "return 2"), new), SUITE, FINISH], files, commands="{python} make.py")
+    assert result.run["status"] == "done" and result.run["changed"] == ["app.py", "build/new.py"]
+    assert not (result.root / "build/lib").exists()
+
+
+def test_an_interrupted_run_goes_on_with_large_and_new_files_in_such_folders(project, tmp_path):
+    (project / "dist/data.json").write_text('"' + "x" * 600_000 + '"', encoding="utf-8")
+    commit(project, "app", "dist")
+    ws = Workspace(project, tmp_path / "run")
+    ws.apply([edit("dist/index.js", "1", "2"), {"type": "write", "path": "dist/new.js", "content": "x\n"}])
+    workspace._CODE_FOLDERS.clear()  # as in a new process
+    again = Workspace.resume(project, tmp_path / "run")
+    assert again.changes() == ["dist/index.js", "dist/new.js"]
+    assert again.publish() == ["dist/index.js", "dist/new.js"]
+
+
+def test_git_is_asked_even_when_somebody_else_owns_the_project(project, tmp_path, monkeypatch):
+    commit(project, "app", "dist", "pkg", "tests")
+    (project / ".git/info/exclude").write_text("*.o\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    real = subprocess.run
+    seen = []
+
+    def run(command, **options):
+        seen.append(command)
+        return real(command, **{**options, "env": {**(options.get("env") or {}), "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}})
+    monkeypatch.setattr(workspace.subprocess, "run", run)
+    assert "dist/index.js" in Workspace(project, tmp_path / "run").before
+    assert any("ls-files" in command for command in seen)

@@ -1037,7 +1037,8 @@ class Session:
     def _full_log(self, row: dict[str, Any]) -> str:
         """The whole log: the one for the model is shortened and may not name every failed test."""
         try:
-            return self.blobs.slice(row["full_log_blob_id"], 1, 1_000_000)
+            log = self.blobs.slice(row["full_log_blob_id"], 1, 1_000_000)
+            return log[max(0, log.rfind("short test summary info")):]  # a tested program may print similar lines
         except Exception:
             return str(row.get("filtered_log") or "")
 

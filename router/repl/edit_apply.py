@@ -909,6 +909,8 @@ def apply_batch(
             committed.append(path)
         else:
             try:
+                if hasattr(workspace, "accept"):
+                    workspace.accept(path)
                 atomic(target, encode_like(target, working))
             except UnicodeEncodeError as err:
                 outcomes.append(FileOutcome(path=path, status="failed", code="E_INVALID", retryable=True,

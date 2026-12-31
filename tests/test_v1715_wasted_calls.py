@@ -101,3 +101,28 @@ def test_a_refusal_names_the_failed_file_and_not_the_full_run():
     state.record_digest(digest("selected", 30, "tests/test_a.py::t1"), targets=["tests/test_a.py", "tests/test_b.py"])
     blocker = state.finish_blocker("r")
     assert "tests/test_a.py" in blocker and "Full pytest suite" not in blocker
+
+
+@LINUX
+def test_a_program_that_opens_dev_stdout_does_not_erase_earlier_output(client):  # noqa: F811
+    code = "import os\nfor i in range(3):\n    print('line', i)\nos.system('echo first > /dev/stdout; echo more >> /dev/stdout; echo last')"
+    shown = run(client, code)["stdout"]
+    assert shown.startswith("line 0\nline 1\nline 2\n") and "more\nlast\n" in shown and "\0" not in shown
+
+
+def test_a_wrong_path_is_answered_quickly_among_many_test_files(tools):
+    import time
+    folder = tools.workspace / "tests"
+    for i in range(6000):
+        (folder / f"test_part_{i}.py").touch()
+    (folder / "test_billing_rules.py").touch()
+    began = time.monotonic()
+    note = tools._missing_note([f"tests/test_biling_rules{i}.py" for i in range(20)], False)
+    assert time.monotonic() - began < 8 and "tests/test_billing_rules.py" in note
+
+
+def test_lines_of_a_tested_program_are_not_failed_tests(drive):  # noqa: F811
+    text = "from app import value\ndef test_ok():\n    print('ERROR other.py')\n    assert value() == 3\n"
+    result = drive([submit(edit("return 1", "return 2")),
+                    py("print(lf.test.run(targets=['tests/test_old.py']))"), FINISH, *[FINISH] * 6], {"tests/test_old.py": text})
+    assert "All of these failures are older than your change" in json.loads(result.requests[2])[-1]["content"]

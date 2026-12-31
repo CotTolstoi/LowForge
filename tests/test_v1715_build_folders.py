@@ -238,3 +238,16 @@ def test_a_plugin_that_cannot_save_its_file_does_not_cost_the_results(tmp_path: 
     (tmp_path / "run2").mkdir()
     tools._copy_workspace = lambda target: pytest.fail("not a crash")
     assert tools._run(["test_a.py"], None, 5, 60, "rev", "t1").failed == 1
+
+
+def test_a_folder_left_by_a_crash_is_replaced(tmp_path):
+    from router import build_folders
+    project, work, target = tmp_path / "project", tmp_path / "work", tmp_path / "builds"
+    (project / "build/cp313/meson-info").mkdir(parents=True)
+    work.mkdir()
+    for mark in build_folders._MARKS:
+        (project / "build/cp313" / mark).write_text("x", encoding="utf-8")
+    first = build_folders.copy(project, work, target)
+    (first["build/cp313"] / "left.txt").write_text("x", encoding="utf-8")
+    second = build_folders.copy(project, work, target)
+    assert second == first and not (second["build/cp313"] / "left.txt").exists()

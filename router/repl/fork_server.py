@@ -18,6 +18,7 @@ import ast
 import contextlib
 import ctypes
 import errno
+import fcntl
 import gc
 import importlib
 import io
@@ -180,7 +181,12 @@ class _Capture:
 
     def __init__(self, number: int, name: str) -> None:
         self.number, self.saved = number, os.dup(number)
-        self.file = tempfile.TemporaryFile() if not hasattr(os, "memfd_create") else os.fdopen(os.memfd_create(name), "w+b")
+        if hasattr(os, "memfd_create"):
+            self.file = os.fdopen(os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING), "w+b")
+            fcntl.fcntl(self.file, 1033, 2)  # F_ADD_SEALS, F_SEAL_SHRINK: "> /dev/stdout" must not erase what was printed before
+        else:
+            self.file = tempfile.TemporaryFile()
+        fcntl.fcntl(self.file, fcntl.F_SETFL, fcntl.fcntl(self.file, fcntl.F_GETFL) | os.O_APPEND)
         os.dup2(self.file.fileno(), number)
         raw = io.FileIO(number, "w", closefd=False)
         raw.name = name
