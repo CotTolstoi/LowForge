@@ -1160,6 +1160,16 @@ class Session:
             cause = "environment"
         return {"failed": full.failed, "errors": full.errors, "cause": cause}
 
+    def contradiction(self, revision: str) -> str:
+        """What was found here against exactly this code and is still open, or an empty string."""
+        state = self.verification
+        if self.own_check_status(revision) == "failed":
+            return "an own check of the required behavior failed"
+        narrowed = state.narrowed_passing_rev == revision and getattr(self, "behavioral_smoke_revision", None) == revision
+        if state.failed_selected_rev == revision and not narrowed:
+            return "tests fail: " + (", ".join(sorted(state.failed_selected_targets)[:5]) or "targeted run")
+        return ""
+
     def failed_check_reminder(self, revision: str) -> str | None:
         """Ask once per revision to resolve a failed own check; a second finish is accepted as unverified."""
         if self.own_check_status(revision) != "failed":

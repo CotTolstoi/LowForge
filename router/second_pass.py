@@ -98,6 +98,15 @@ def keep_first(run: dict, workspace: Workspace, summary: str, signature: str, ca
         run.pop(key, None)
 
 
+def _original(workspace: Workspace, name: str) -> Path:
+    """A file as it was before the run. The project itself may have been edited by the user in the meantime."""
+    for step in sorted((workspace.folder / 'checkpoints').glob('step-*')):  # copies from before the edits of each step
+        copy = safe(step, name, copy=True)
+        if copy.is_file():
+            return copy
+    return safe(workspace.root, name)
+
+
 def restore_first(run: dict, workspace: Workspace) -> None:
     """Put the working copy back to the first result."""
     record, folder = run['second_pass'], workspace.folder / 'first_pass'
@@ -105,7 +114,7 @@ def restore_first(run: dict, workspace: Workspace) -> None:
     for name in sorted(names | set(workspace.changes())):
         target = safe(workspace.work, name)
         source = (folder / name if name in present else
-                  safe(workspace.root, name) if name in workspace.before and name not in names else None)
+                  _original(workspace, name) if name in workspace.before and name not in names else None)
         if source is None:
             target.unlink(missing_ok=True)
         else:
@@ -114,6 +123,22 @@ def restore_first(run: dict, workspace: Workspace) -> None:
     if set(workspace.changes()) != names or any(
             safe(workspace.work, name).read_bytes() != Path(folder / name).read_bytes() for name in present):
         raise ValueError('The first result could not be restored in the working copy')
+
+
+def first_outcome(record: dict) -> dict:
+    """What is known about the first result, together with what the second pass found out about the same code."""
+    first, full, doubt = dict(record['first']), record.get('full_run'), record.get('doubt')
+    evidence = dict(first.get('verification_evidence') or {})
+    if full:
+        evidence['full_run_failed'] = full
+        if full['cause'] == 'change' or evidence.get('test_scope') != 'selected':  # as for a result without a second pass
+            doubt = doubt or f"the full test run failed ({full['failed']} failed, {full['errors']} errors)"
+    if doubt:
+        evidence['second_pass_found'] = doubt
+        first.update(verification_status='unverified', completion_status='unverified', completion_basis='changed_code_unverified')
+    if evidence:
+        first['verification_evidence'] = evidence
+    return first
 
 
 def prefer_first(run: dict, changes: list[str], signature: str, verified: bool, contradicted: bool) -> str:
@@ -125,6 +150,6 @@ def prefer_first(run: dict, changes: list[str], signature: str, verified: bool, 
         return ''
     if signature == record['signature']:
         return '' if contradicted else 'nothing to repair'
-    if record['first'].get('verification_status') == 'verified':
+    if first_outcome(record).get('verification_status') == 'verified':
         return 'the first result passed its checks, the second one did not'
     return ''

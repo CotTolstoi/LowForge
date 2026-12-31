@@ -724,6 +724,17 @@ class Engine:
     def _execute(self, run, models, stop, resume=False):
         try:
             reopened = None
+            if resume and (run.get('second_pass') or {}).get('state')=='first_kept':  # interrupted before it was delivered
+                folder = Path(run['staged_run_dir']) if run.get('staged_run_dir') else self.store.folder/'runs'/run['id']
+                try:
+                    reopened = Workspace.resume(run['project_config']['root'], folder)
+                except (OSError,ValueError) as error:
+                    run.update(status='failed', error=redact(error)[:8000], error_type=type(error).__name__, updated=time.time())
+                    self.log(run['id'], run['error'])
+                    self.store.put('run', run)
+                    return
+                self._end_second_pass(run, reopened, stop)
+                return
             if (run.get('second_pass') or {}).get('state') not in ('pending','running'):  # otherwise it was interrupted later
                 reopened = self._execute_pass(run, models, stop, resume)
                 if (run.get('second_pass') or {}).get('state')!='pending':
@@ -756,7 +767,10 @@ class Engine:
                 second_pass.restore_first(run, workspace)
                 for key in second_pass.OUTCOME + ('termination_kind','error_type','traceback','unpublished_changes'):
                     run.pop(key,None)
-                run.update(record['first'],error='',status='publishing')
+                run.update(second_pass.first_outcome(record),error='',status='publishing')
+                with self.lock:  # an answer about the result of the second pass is none about this one
+                    self.publication_decision=threading.Event()
+                    self.publication_approved=None
                 if stop.is_set():
                     raise Cancelled()
                 if self._publication_allowed(run, workspace, stop, log):
@@ -842,6 +856,14 @@ class Engine:
                     model_metrics=router.metrics,
                 )
 
+        def note_doubt():
+            """Remember what the second pass finds out against the first result, however this pass ends."""
+            if second and repl_session and fingerprint(workspace.snapshot())==second['signature']:
+                from .repl.session import repl_revision
+                revision=repl_revision(workspace.work, workspace=workspace)
+                second['doubt']=repl_session.contradiction(revision)
+                second['full_run']=repl_session.failed_full_run(revision)
+
         def save():
             run.update(updated=time.time())
             sync_model_metrics()
@@ -868,7 +890,7 @@ class Engine:
             self.store.put('run', run)
         try:
             router = self.router_factory(models, stop, log, keys=dict(self.keys))
-            router.limit = project['max_calls'] + (second['calls_before'] if second else 0)
+            router.limit = project['max_calls'] + int((run.get('second_pass') or {}).get('calls_before') or 0)
             guardrails = RunGuardrails.from_dict(project.get('guardrails'))
             if hasattr(router,'configure_adaptive'):
                 complex_goal=(project.get('verification_profile')=='client' or project.get('review') or
@@ -1745,6 +1767,7 @@ class Engine:
                         loop = repl_session.sync_completion(revision)
                         prior_evidence = loop.evidence
                         feedback=repl_session.action(answer,revision)
+                        note_doubt()
                         if (getattr(repl_session, 'profile', None)
                                 and repl_session.profile.mode == 'lite'
                                 and len(getattr(repl_session, 'lite_extra_reads', set())) > 3):
@@ -1936,6 +1959,8 @@ class Engine:
                                                             'escalated_turn': repl_session.profile.escalated_turn}
                                 repl_completion_event('profile_escalated', current_rev, reason=f'tool:{tname}')
                             out = repl_session.action({'_repl_tool': tname, '_repl_args': call['args']}, current_rev)
+                            if tname in ('py_repl', 'py_poll'):
+                                note_doubt()
                             with parallel_lock:
                                 if tname in ('py_repl', 'py_poll') and getattr(repl_session, 'last_output_metrics', None):
                                     parallel_output_events.append(dict(repl_session.last_output_metrics))
@@ -2802,6 +2827,10 @@ class Engine:
                 except (OSError,ValueError) as error:
                     log('Не вдалося перелічити неопубліковані зміни: ' + redact(error))
             if repl_session:
+                try:
+                    note_doubt()
+                except (OSError,ValueError) as error:
+                    log('Second pass evidence could not be read: ' + redact(error))
                 try:
                     repl_session.commit(run.get('feedback') or run.get('report') or run.get('status',''))
                 except (OSError,ValueError) as error:
