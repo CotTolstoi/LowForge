@@ -291,6 +291,19 @@ def test_a_rebuild_by_a_check_is_left_out_as_a_whole(drive):  # noqa: F811
     assert any("dist/index.txt" in warning for warning in result.run["publication_warnings"])
 
 
+def test_what_an_edit_wrote_is_delivered_although_a_check_changes_or_removes_it(drive):  # noqa: F811
+    files = {"dist/index.txt": "old\n", "dist/gone.txt": "1\n", "dist/part.txt": "1\n", "dist/tool.py": "x = 1\n", "make.py":
+             "import pathlib\np = pathlib.Path('dist')\n(p / 'index.txt').write_text('built')\n(p / 'gone.txt').write_text('back')\n"
+             "(p / 'part.txt').unlink(missing_ok=True)\n"}
+    result = drive([submit(edit("app.py", "return 1", "return 2"), edit("dist/index.txt", "old", "new"), edit("dist/part.txt", "1", "2"),
+                           {"type": "delete", "path": "dist/gone.txt"}), SUITE, FINISH, SUITE, FINISH], files, commands="{python} make.py")
+    assert result.run["status"] == "done", result.run["error"]
+    assert result.run["changed"] == ["app.py", "dist/gone.txt", "dist/index.txt", "dist/part.txt"]
+    assert (result.root / "dist/index.txt").read_text(encoding="utf-8") == "new\n" and not (result.root / "dist/gone.txt").exists()
+    assert (result.root / "dist/part.txt").read_text(encoding="utf-8") == "2\n"
+    assert any("dist/index.txt" in warning for warning in result.run["publication_warnings"])
+
+
 def test_edits_in_such_a_folder_can_delete_and_be_taken_back(project, tmp_path):
     commit(project, "app", "dist")
     (project / ".git/info/exclude").write_text("dist/ignored.js\n", encoding="utf-8")

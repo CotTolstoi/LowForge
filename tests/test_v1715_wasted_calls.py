@@ -137,3 +137,15 @@ def test_lines_of_a_tested_program_are_not_failed_tests(drive):  # noqa: F811
     result = drive([submit(edit("return 1", "return 2")),
                     py("print(lf.test.run(targets=['tests/test_old.py']))"), FINISH, *[FINISH] * 6], {"tests/test_old.py": text})
     assert "All of these failures are older than your change" in json.loads(result.requests[2])[-1]["content"]
+
+
+@LINUX
+def test_many_prints_are_quick_and_a_forked_process_ends(client):  # noqa: F811
+    import time
+    began = time.monotonic()
+    shown = run(client, "for i in range(200_000):\n    print(i)")
+    assert shown["status"] == "ok" and shown["stdout"].rstrip().endswith("199999") and time.monotonic() - began < 6
+    for end in ("sys.exit(3)", "print('child')", "raise ValueError"):
+        code = f"import os, sys\npid = os.fork()\nif pid == 0:\n    {end}\nelse:\n    print('ended', os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))"
+        assert "ended " + {"s": "3", "p": "0", "r": "1"}[end[0]] in run(client, code)["stdout"]
+    assert run(client, "print('still here')")["stdout"].strip() == "still here"

@@ -908,6 +908,8 @@ def apply_batch(
         if working is None:
             if target.exists():
                 target.unlink()
+            if hasattr(workspace, "edited"):
+                workspace.edited(path)
             _invalidate_workspace_cache(workspace, path)
             counts[path] = 0
             if registry is not None:
@@ -917,6 +919,8 @@ def apply_batch(
         else:
             try:
                 atomic(target, encode_like(target, working))
+                if hasattr(workspace, "edited"):
+                    workspace.edited(path)
             except UnicodeEncodeError as err:
                 outcomes.append(FileOutcome(path=path, status="failed", code="E_INVALID", retryable=True,
                                             suggestion=f"{path} declares {err.encoding}, which cannot store "

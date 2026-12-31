@@ -707,13 +707,14 @@ class Workspace:
         except (OSError, RuntimeError):  # it leads nowhere, or in a circle
             return False
 
-    def _remember_code_folders(self, names, edited=()):
+    def _remember_code_folders(self, names, edited=None):
         """Only these files of output folders belong to the project, and in the working copy also those that an edit adds.
 
-        A check may build into such a folder or clean it: only what an edit writes or deletes there is part of the change."""
-        self._output_files = [name for name in names if _output_parents(name)], [*edited]
+        A check may build into such a folder or clean it: only what an edit writes or deletes there is part of the change.
+        `edited` tells for each such file whether the edit left it there; None: unknown, after an interruption."""
+        self._output_files = [name for name in names if _output_parents(name)], dict(edited or {})
         _CODE_FOLDERS[str(self.root)] = _CodeFolders(self._output_files[0], only=True)
-        _CODE_FOLDERS[str(self.work)] = _CodeFolders(self._output_files[0] + self._output_files[1], only=True)
+        _CODE_FOLDERS[str(self.work)] = _CodeFolders([*self._output_files[0], *self._output_files[1]], only=True)
         if any(self._output_files):
             atomic(self.folder / 'output_files.json', json.dumps(self._output_files, ensure_ascii=False).encode())
 
@@ -721,8 +722,9 @@ class Workspace:
         """The same after an interruption. The saved list also has the files that are too large to be in the index."""
         try:
             saved, edited = json.loads((self.folder / 'output_files.json').read_text(encoding='utf-8'))
+            edited = dict(edited)
         except (OSError, ValueError, TypeError):
-            saved, edited = [], self._names_in_steps()
+            saved, edited = [], dict.fromkeys(self._names_in_steps())
         self._remember_code_folders([*dict.fromkeys([*names, *saved])], edited)
 
     def _names_in_steps(self):
@@ -740,7 +742,26 @@ class Workspace:
             return
         if name not in project and (self.root / name).exists():
             raise ValueError(f'{name} is generated or ignored by git and does not belong to the project files')
-        self._remember_code_folders(project, [*edited, name])
+        self._remember_code_folders(project, {**edited, name: None})
+
+    def edited(self, name):
+        """The edit of this file is done: keep a copy, because a check may change a file in an output folder afterwards."""
+        project, edited = self._output_files
+        if name not in edited:
+            return
+        source, copy = safe(self.work, name), safe(self.folder / 'edited', name, copy=True)
+        if source.is_file():
+            atomic(copy, source.read_bytes())
+        else:
+            copy.unlink(missing_ok=True)
+        self._remember_code_folders(project, {**edited, name: source.is_file()})
+
+    def delivered(self, name):
+        """The file to publish under this name; it does not exist when the change deletes it. For a file in an output folder
+        that is what the edit left there, whatever a check did to it afterwards."""
+        there = self._output_files[1].get(name)
+        copy = safe(self.folder / 'edited', name, copy=True) if there is not None else None
+        return safe(self.work, name) if copy is None or there and not copy.is_file() else copy
 
     def text(self, name):
         p = safe(self.work, name)
@@ -1213,6 +1234,7 @@ class Workspace:
                     path.unlink()
             else:
                 atomic(path, encoded[name])
+            self.edited(name)
             action_index=pending_action.get(name)
             if action_index is not None:
                 action_metrics[action_index]['seconds']=round(action_metrics[action_index].get('seconds',0)+time.monotonic()-started,4)
@@ -1392,7 +1414,8 @@ class Workspace:
         for folder in selected:shutil.rmtree(folder)
         project,edited=self._output_files
         still=set(self._names_in_steps())
-        self._remember_code_folders(project,[name for name in edited if name not in restore or name in still])
+        self._remember_code_folders(project,{name:there for name,there in edited.items() if name not in restore or name in still})
+        for name in restore:self.edited(name)
         self.checkpoint(step-1,f'Відновлено стан перед кроком {step}; наступний запуск має повторити його.')
         return [int(folder.name[-4:]) for folder in selected]
 
@@ -1446,8 +1469,16 @@ class Workspace:
         return self
 
     def changes(self):
-        edited = self._output_files[1]
-        return [name for name in self._differences() if not _output_parents(name) or name in edited]
+        changed = {name for name in self._differences() if not _output_parents(name)}
+        for name in self._output_files[1]:
+            path = self.delivered(name)
+            if path.is_file():
+                same = name in self.before and _hash_file(path, path.stat().st_size) == self._get_baseline_hash(name)
+            else:
+                same = name not in self._output_files[0]
+            if not same:
+                changed.add(name)
+        return sorted(changed)
 
     def _differences(self):
         if not getattr(self, '_lazy_mode', False):
@@ -1472,10 +1503,11 @@ class Workspace:
     def publication_warnings(self):
         """Return bounded, value-free warnings about candidate files before publication."""
         changed=self.changes()
-        left=[name for name in self._differences() if name not in changed]
-        warnings=[f'Не перенесено, бо змінила перевірка, а не правка: {name}' for name in left[:10]]
+        def content(path):return path.read_bytes() if path.is_file() else None
+        left=[name for name in self._differences() if name not in changed or content(self.delivered(name))!=content(safe(self.work,name))]
+        warnings=[f'Не перенесено те, що перевірка змінила в папці збірки: {name}' for name in left[:10]]
         for name in changed:
-            path=safe(self.work,name)
+            path=self.delivered(name)
             if not path.is_file():continue
             size=path.stat().st_size
             if size>1024*1024:
@@ -1550,7 +1582,7 @@ class Workspace:
         applied = []
         try:
             for name in changed:
-                dest, source = safe(self.root, name), safe(self.work, name)
+                dest, source = safe(self.root, name), self.delivered(name)
                 applied.append(name)
                 if source.exists():
                     atomic(dest, source.read_bytes())
