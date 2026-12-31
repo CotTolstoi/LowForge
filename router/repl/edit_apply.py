@@ -485,7 +485,7 @@ def apply_batch(
                     path=path,
                     status="failed",
                     code="E_PROTECTED",
-                    retryable=False,
+                    retryable=getattr(err, "retryable", False),
                     suggestion=str(err),
                 )
             )

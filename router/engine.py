@@ -21,7 +21,7 @@ from .guardrails import RunGuardrails, validate_guardrails
 from .providers import Cancelled, ProviderError, Router, short_output_limit
 from .store import ident
 from .workspace import Workspace, EditMatchError, file_paths, files, linked, safe
-from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, identifiers_from_goal, task_editable_tests, is_test_runner, changed_tests_evidence
+from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, identifiers_from_goal, task_editable_tests, change_requests_for_tests, is_test_runner, changed_tests_evidence
 from .redaction import redact
 from .context import compact_json, initial_observations, step_context, compact_evidence, fit_context, fits_hard_context_budget, observation_excerpt, merge_observation_ranges
 
@@ -189,6 +189,10 @@ Never return an array of response objects or [actions] tags. Keep finish/verify 
 Use the exact public names from the goal; do not rename requested parameters to synonyms.'''
     if project.get('editable_test_files'):
         prompt+='\nThe host explicitly allows editing these authored tests: '+', '.join(project['editable_test_files'])+'. Other original tests remain protected. Hidden acceptance checks are outside this working copy.'
+    if project.get('protect_tests',True) and change_requests_for_tests(project.get('goal','')):
+        prompt+=('\nThis task may ask for changes to existing tests. They are protected until you show that it does: if the task asks for it, '
+                 'copy the sentence that asks for it word for word into `summary` of the same reply as the first edit of such a test. '
+                 'Change only what that sentence asks for, and do not weaken a test. The user gets the list of the changed tests.')
     if project.get('required_identifiers'):
         prompt+='\nThe host will check these exact required identifiers with the local AST/file validator: '+json.dumps(project['required_identifiers'],ensure_ascii=False)+'. Preserve every spelling exactly.'
     if project.get('require_authored_tests'):
@@ -1198,7 +1202,7 @@ class Engine:
                 more = f' (+{len(broken) - 20} more)' if len(broken) > 20 else ''
                 return ('Regression check: these existing tests pass on the original project and fail with your change: '
                         + ', '.join(broken[:20]) + more + '. Fix the change so that they pass again. Do not give up behavior '
-                        'that the task asks for: if it makes a test outdated, finish again; the change will be reported as unverified and these tests will be listed.')
+                        'that the task asks for: if it makes a test outdated, finish again and say in `summary` which test is outdated and why; the change will be reported as unverified and these tests will be listed.')
 
             def repl_guard(revision, *, plain=False):
                 from .repl.verification_state import VERIFY_WITH_REPL
@@ -1338,6 +1342,15 @@ class Engine:
             verification=Verification(workspace,project,stop,log,
                                       run_checks if repl_session else self.checker,record_check,
                                       final_verifier=self.final_verifier)
+            if resume:
+                verification.unlock(run.get('tests_unlocked_by_task'))
+
+            def guard_edits(summary):
+                def guard(actions):
+                    verification.guard_actions(actions, summary)
+                    if verification.unlocked:
+                        run['tests_unlocked_by_task'] = dict(verification.unlocked)
+                return guard
 
             def escalation_context(supervisor_model):
                 package={'goal':project['goal'],'acceptance_criteria':criteria(project),'plan':run.get('plan',[]),
@@ -1892,7 +1905,7 @@ class Engine:
                                     run['rollback_available'] = bool(checkpoint_created or run.get('rollback_available'))
                                 batch = apply_batch(
                                     workspace, acts,
-                                    guard=verification.guard_actions,
+                                    guard=guard_edits(payload.get('summary')),
                                     registry=getattr(repl_session, 'served', None),
                                     failure_counts=getattr(repl_session, 'edit_failure_counts', None),
                                     workspace_seq=getattr(repl_session, 'workspace_seq', 0),
@@ -2211,7 +2224,7 @@ class Engine:
                             tool_started=time.monotonic()
                             batch=apply_batch(
                                 workspace, actions,
-                                guard=verification.guard_actions,
+                                guard=guard_edits(summary),
                                 registry=getattr(repl_session, 'served', None),
                                 failure_counts=getattr(repl_session, 'edit_failure_counts', None),
                                 workspace_seq=getattr(repl_session, 'workspace_seq', 0),
@@ -2303,7 +2316,7 @@ class Engine:
                             log('Файли: ' + ', '.join(changed or batch.failed))
                             log('Дії: ' + ', '.join(a['type'] + ' ' + str(a.get('path',a.get('query',''))) for a in actions))
                         else:
-                            verification.guard_actions(actions)
+                            guard_edits(summary)(actions)
                             checkpoint_created=workspace.capture_step(actions,step)
                             run['rollback_available']=bool(checkpoint_created or run.get('rollback_available'))
                             tool_started=time.monotonic()
@@ -2684,6 +2697,11 @@ class Engine:
                     evidence_notes['full_run_failed'] = full_run
                     if final_digest is None:
                         has_test_evidence=False  # The latest full suite run on this revision failed.
+                by_request = {name: sentence for name, sentence in verification.unlocked.items() if name in final_changes}
+                if by_request:
+                    evidence_notes['tests_changed_by_request'] = by_request
+                    if self.final_verifier is None and not all(verification.test_requests.get(s) for s in by_request.values()):
+                        has_test_evidence=False  # The task did not say directly that tests change; the user should look at them.
                 if unmet:
                     evidence_notes.update(unmet)
                     if self.final_verifier is None:

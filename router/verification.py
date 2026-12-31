@@ -501,6 +501,59 @@ def task_editable_tests(goal, paths):
     return sorted(result)
 
 
+_CHANGE_WORD_RE = re.compile(
+    r'\b(?:update|modify|adjust|adapt|change|rename|edit|rewrite|fix|repair|correct|replace|make|remove|delete)\b|'
+    r'(?:онов|змін|редаг|виправ|полагод|перепи[сш]|адапт|підправ|заміни|прибер|видал|зроб)\w*', re.I)
+_ANY_TEST_RE = re.compile(r'\btests?\b|\btest_\w+|\w+_test\b|\bтест\w*', re.I)
+_LEAVE_TESTS_RE = re.compile(
+    r"\b(?:do not|don['’]t|never|must not|mustn['’]t|should not|shouldn['’]t|without|cannot|can['’]t|не)\s+(?:\w+\s+){0,2}"
+    r'(?:updat|modif|adjust|adapt|chang|renam|edit|rewrit|touch|remov|delet|fix|'
+    r'онов|змін|міня|редаг|чіпа|торка|перепис|видал|прибир|виправ)\w*', re.I)
+
+
+def change_requests_for_tests(goal):
+    """Sentences of the task that may ask for a change of existing tests, as {sentence: it says so directly}.
+
+    A list of words cannot decide that, so these sentences unlock nothing by themselves: the model has to quote one.
+    Quoted text, code blocks and templates are left out, because they are often pasted from somewhere else.
+    """
+    text = re.sub(r'(?ms)^\s*(```|~~~).*?(?:^\s*\1|\Z)', '\n\n', _HTML_COMMENT_RE.sub('', str(goal)))
+    lines = []
+    for line in text.splitlines():
+        if _TEMPLATE_CHECKBOX_RE.match(line) or re.match(r'\s*>| {4}|\t', line):
+            line = ''
+        elif re.match(r'\s*(?:[-*+]|\d+[.)]|#+)\s', line):
+            lines.append('')
+        lines.append(line)
+    found = {}
+    for paragraph in re.split(r'\n\s*\n', '\n'.join(lines)):
+        previous = ''
+        for sentence in re.split(r'(?<=[.!?;])\s+', ' '.join(paragraph.split())):
+            here = bool(_ANY_TEST_RE.search(sentence))
+            if here and _LEAVE_TESTS_RE.search(sentence):
+                return {}
+            if _CHANGE_WORD_RE.search(sentence) and (here or _ANY_TEST_RE.search(previous)):
+                found[sentence] = here and bool(_EDITABLE_VERB_RE.search(sentence))
+            previous = sentence
+    return found
+
+
+def quoted_request(requests, text):
+    """The sentence of the task that text repeats word for word, or None. Five words in a row are enough."""
+    said = ' ' + ' '.join(re.findall(r'\w+', str(text or '').casefold())) + ' '
+    for sentence in requests:
+        words = re.findall(r'\w+', sentence.casefold())
+        size = min(5, len(words))
+        if words and any(f" {' '.join(words[i:i + size])} " in said for i in range(len(words) - size + 1)):
+            return sentence
+    return None
+
+
+class ProtectedTest(ValueError):
+    """The edit may be sent again, with the sentence of the task that asks for it."""
+    retryable = True
+
+
 class Verification:
     def __init__(self, workspace, project, stop, log, checker=run_checks, record=None, final_verifier=None):
         self.workspace,self.project,self.stop,self.log,self.checker=workspace,project,stop,log,checker
@@ -524,6 +577,9 @@ class Verification:
         editable={p.casefold() for p in project.get('editable_test_files',[])}
         self.pinned={n:h for n,h in workspace.before.items() if project.get('protect_tests',True)
                      and is_test(n) and n.casefold() not in editable}
+        self.test_requests=change_requests_for_tests(goal_text) if self.pinned else {}
+        self.quoted=None  # the sentence of the task that the model quoted
+        self.unlocked={}  # existing tests that were changed because of it
 
     def check(self, root, commands):
         if self.checker is run_checks:
@@ -539,12 +595,32 @@ class Verification:
             ok,report=self.checker(root,commands,self.project['check_timeout'],self.stop,self.log)
         return ok,redact(report)
 
-    def guard_actions(self, actions):
+    def unlock(self, tests):
+        """Existing tests that a resumed run has changed already."""
+        for name,sentence in (tests or {}).items():
+            if self.pinned.pop(name,None) is not None:
+                self.unlocked[name]=sentence;self.quoted=self.quoted or sentence
+
+    def _unlock_requested(self, action):
+        if not self.quoted or action.get('type')=='delete':return False
+        name=next(n for n in self.pinned if n.casefold()==str(action['path']).casefold())
+        del self.pinned[name]
+        self.unlocked[name]=self.quoted
+        self.log(f'Наявний тест {name} змінюється, бо цього просить завдання: {self.quoted[:300]}')
+        return True
+
+    def guard_actions(self, actions, summary=''):
         if not isinstance(actions,list):raise ValueError('actions має бути масивом')
+        self.quoted=self.quoted or quoted_request(self.test_requests,summary)
         allowed = ', '.join(self.project.get('editable_test_files') or []) or 'none'
         for action in actions:
             if isinstance(action,dict) and action.get('type')!='read' and str(action.get('path','')).casefold() in {n.casefold() for n in self.pinned}:
-                if self._unpin_library_module(str(action['path'])):continue
+                if self._unpin_library_module(str(action['path'])) or self._unlock_requested(action):continue
+                if self.test_requests and action.get('type')!='delete':
+                    raise ProtectedTest(
+                        f"{action['path']} existed before the run and is protected. Only if the task itself asks to change "
+                        "existing tests, send the edit again and copy the sentence of the task that asks for it word for word "
+                        "into `summary`. Otherwise leave this file alone.")
                 raise ValueError(
                     f"Зміна початкового тесту заборонена: {action['path']}. "
                     f"Не повторюйте редагування захищеного тесту; перевірте нову поведінку через py_repl assert "

@@ -4,7 +4,11 @@ All notable changes to LowForge are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `lowforge run` prints the agent's closing message as `summary`, and says on stderr which existing tests the change broke or changed.
+
 ### Fixed
+- **Tasks that ask to change existing tests:** LowForge protects existing tests and recognised only a few wordings of such a request, so "update the tests that check the old texts" or "make this test reliable" was refused, and a run could end without any change. Now the agent may change them when it quotes the sentence of your task that asks for it, and LowForge finds that sentence in the task. Quoted text, code blocks and templates in the task do not count. The changed tests are listed in `tests_changed_by_request`.
 - **Projects with their own `router` package did not work:** LowForge's sandbox loaded the project's package instead of its own, so every call restarted the sandbox and no test could run. Both are now kept apart, and the project no longer sees LowForge's package either.
 - **Other processes in a container could be ended:** when LowForge itself ran inside a Docker container, for example when its own tests ran there, the clean-up of leftover test processes ended every process it could, not only its own. It now does this only in the container that was started for the sandbox.
 

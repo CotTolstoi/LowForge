@@ -78,6 +78,7 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
 |---|---|
 | `tests_skipped` | How many tests were skipped in the run that counted |
 | `existing_tests_changed` | Tests you allowed the agent to edit, and that it did edit |
+| `tests_changed_by_request` | Existing tests that the agent changed because your task asks for it, each with the sentence of your task. If that sentence does not directly say to update tests (for example "make this test reliable"), the run is `unverified` |
 | `test_setup_changed` | Changed test settings, such as `conftest.py` or the pytest section of `pyproject.toml` |
 | `tests_may_be_hidden` | Those of them that add a way to skip or filter existing tests. The run is `unverified` |
 | `broken_tests` | Existing tests that pass on your original project and fail with the change (at most 20 names). The run is `unverified` |

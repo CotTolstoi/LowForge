@@ -212,12 +212,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "unpublished_changes": list(run_record.get("unpublished_changes") or []),
         "unpublished_work_dir": outcome.get("unpublished_work_dir"),
         "error": redact(run_record.get("error") or "") or None,
+        "summary": redact(str(run_record.get("summary") or ""))[:3000] or None,
     }
     if args.json_out is not None:
         out_path = Path(args.json_out)
         out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if result["unpublished_work_dir"]:
         print("The project was not changed. The unfinished changes are in " + result["unpublished_work_dir"], file=sys.stderr)
+    evidence = result["verification_evidence"] or {}
+    if result["status"] == "complete" and evidence.get("broken_tests"):
+        print("These existing tests passed before the change and fail now: " + ", ".join(evidence["broken_tests"])
+              + ". The agent's reason, if it gave one, is in `summary`.", file=sys.stderr)
+    if result["status"] == "complete" and evidence.get("tests_changed_by_request"):
+        print("Existing tests were changed because the task asks for it: "
+              + ", ".join(evidence["tests_changed_by_request"]), file=sys.stderr)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return int(result["exit_code"])
 
