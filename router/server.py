@@ -284,11 +284,11 @@ class Handler(BaseHTTPRequestHandler):
                     step=requested
                 checkpoints=workspace.folder/'checkpoints'
                 message=(f'Крок {step} та наступні контрольні точки відкотили.' if requested is not None else f'Крок {step} відкотили.')
+                second_pass.forget(run)
                 run.update(status='failed',error=message+' Можна продовжити роботу з копії.',
                            step=max(0,step-1),next_step=step,changed=workspace.changes(),
                            unpublished_changes=workspace.changes(),
                            rollback_available=any(checkpoints.glob('step-[0-9][0-9][0-9][0-9]')))
-                second_pass.forget(run)
                 run['feedback']=message+' Продовжуй з відновленого стану й повторно перевір вимоги.'
                 store.put('run',run);store.log(run['id'],run['error'])
                 return run

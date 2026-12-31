@@ -302,9 +302,10 @@ def test_a_new_task_after_a_stop_is_done_by_the_model(drive, tmp_path, monkeypat
 
 @pytest.mark.parametrize("state, after", [("running", "ended"), ("pending", "ended"), ("first_kept", "first_kept")])
 def test_another_task_or_a_roll_back_ends_an_interrupted_second_pass(state, after):
-    run = {"second_pass": {"state": state, "calls_before": 5}}
+    run = {"calls": 12, "step": 9, "second_pass": {"state": state, "calls_before": 5, "steps_before": 4}}
     second_pass.forget(run)
-    assert run["second_pass"] == {"state": after, "calls_before": 5}
+    assert run["second_pass"]["state"] == after
+    assert run["second_pass"]["calls_before"] == (7 if after == "ended" else 5)  # the run goes on with what the first pass left
     second_pass.forget({})
 
 

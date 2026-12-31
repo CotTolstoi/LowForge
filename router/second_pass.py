@@ -136,7 +136,7 @@ def close(run: dict, state: str, **fields) -> None:
 def forget(run: dict) -> None:
     """The task or the working copy is no longer the one of the first result, so an interrupted run goes on without it."""
     if (run.get('second_pass') or {}).get('state') in ('pending', 'running'):
-        run['second_pass'] = {**run['second_pass'], 'state': 'ended'}
+        close(run, 'ended')
 
 
 def first_outcome(record: dict) -> dict:
