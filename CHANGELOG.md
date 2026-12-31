@@ -2,7 +2,9 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.16] - 2026-12-31
+
+Release `v1.7.16` fixes cases where a finish was refused although nothing more could be done, and one where broken tests could go unnoticed. We have not shown that LowForge solves more tasks than a very simple agent: see "Known limitations" in the README. Some of the fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
 
 ### Fixed
 - **A finish could be refused without end:** when LowForge asked for a check of the change and did not recognise the model's answer, it asked again at every finish. One of our runs was refused 44 times. Now it asks twice about the same code, then delivers the change as `unverified` with `own_check_missing`. A third version without such a check is delivered in the same way; before, the run ended there and its change was lost.
