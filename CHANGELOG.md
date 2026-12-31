@@ -2,6 +2,11 @@
 
 All notable changes to LowForge are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Other processes in a container could be ended:** when LowForge itself ran inside a Docker container, for example when its own tests ran there, the clean-up of leftover test processes ended every process it could, not only its own. It now does this only in the container that was started for the sandbox.
+
 ## [1.7.16] - 2026-12-31
 
 Release `v1.7.16` fixes cases where a finish was refused although nothing more could be done, and one where broken tests could go unnoticed. We have not shown that LowForge solves more tasks than a very simple agent: see "Known limitations" in the README. Some of the fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
