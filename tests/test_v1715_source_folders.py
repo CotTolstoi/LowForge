@@ -227,7 +227,7 @@ def test_a_project_with_a_large_build_and_a_script_in_it_starts(drive, monkeypat
     assert result.run["status"] == "done" and result.run["changed"] == ["app.py"]
 
 
-def test_the_result_can_be_committed_after_a_restart(project, tmp_path):
+def test_the_result_can_be_committed_after_a_restart(project, tmp_path, monkeypatch):
     from router.gitops import create_user_commit
     commit(project, "app", "dist")
     git = ["git", "-C", str(project), "-c", "user.name=a", "-c", "user.email=a@a"]
@@ -237,8 +237,7 @@ def test_the_result_can_be_committed_after_a_restart(project, tmp_path):
     names = ws.publish()
     workspace._CODE_FOLDERS.clear()  # as in a new process
     for key, value in (("GIT_AUTHOR_NAME", "a"), ("GIT_AUTHOR_EMAIL", "a@a"), ("GIT_COMMITTER_NAME", "a"), ("GIT_COMMITTER_EMAIL", "a@a")):
-        import os
-        os.environ.setdefault(key, value)
+        monkeypatch.setenv(key, value)
     create_user_commit(ws.root, ws.work, ws.backup, names, "change")
     shown = subprocess.run([*git, "show", "--stat", "--format=%s"], check=True, capture_output=True, text=True).stdout
     assert "dist/index.js" in shown and "venv/new.py" in shown

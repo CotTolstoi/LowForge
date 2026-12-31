@@ -7,6 +7,8 @@ All notable changes to LowForge are documented in this file.
 ### Fixed
 - **A finish could be refused without end:** when LowForge asked for a check of the change and did not recognise the model's answer, it asked again at every finish. One of our runs was refused 44 times. Now it asks twice about the same code, then delivers the change as `unverified` with `own_check_missing`. A third version without such a check is delivered in the same way; before, the run ended there and its change was lost.
 - **Broken existing tests that the model had excluded:** a test left out with `-k "not test_x"` could stay unnoticed when the comparison with your original project ran out of time before it. Such tests are now compared on their own.
+- **No finish in projects with a `setup.py`:** when a change was undone, or `setup.py` itself was changed, LowForge ran `setup.py` as if it were a module, it exited with an error, and the finish was refused every time.
+- **Tests that write into the project folder** are repeated in a writable copy. When the time was too short for the repeat, LowForge forgot about the copy, reported only `Read-only file system` errors, and did the same at the next run. Now it says so, and the next run starts in the copy.
 - **Test results were sent to the model twice** when it printed them. Now they are sent once.
 
 ## [1.7.15] - 2026-12-31

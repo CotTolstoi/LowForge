@@ -1,10 +1,15 @@
 """Defects that the recorded runs of v1.7.15 showed: endless refusals, excluded tests, results sent twice."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from router.repl import regression
 from router.repl.verification_state import LowCoverageGuard, left_out
+from test_v1710_retries_and_imports import tools
+from test_v1710_writable_copy import make
+from test_v173_stall_and_verification import _make_session
 from test_v174_run_lifecycle import FINISH, GOOD, PATCH, drive, edit, py, submit  # noqa: F401
 from test_v179_regression_check import BREAK, FILES, SELECTED, checks
 
@@ -85,3 +90,37 @@ def test_printed_results_are_sent_once(drive) -> None:  # noqa: F811
     assert "before [see test_digests] after" in answer and "TestDigest(" not in answer
     assert "test_digests" in answer.replace("[see test_digests]", "")
     assert "a-text-that-names-the-failure" in answer
+
+
+@pytest.mark.parametrize("changes, imported", [([], []), (["setup.py"], []), (["module.py", "setup.py"], ["module"])])
+def test_setup_py_is_not_run_as_an_import(tmp_path, changes, imported) -> None:
+    lf = tools(tmp_path, "X = 1\n")
+    (lf.workspace / "setup.py").write_text("import sys\nsys.exit(2 if len(sys.argv) < 9 else 0)\n", encoding="utf-8")
+    session, seen = _make_session(lf.workspace), []
+
+    def request(op, *, code, workspace_rev):
+        try:
+            seen.append(eval(code, {"lf": SimpleNamespace(test=lf)}))
+        except RuntimeError as error:
+            return {"status": "error", "error": {"type": "RuntimeError", "message": str(error)}}
+        return {"status": "ok"}
+
+    session.container = SimpleNamespace(request=request)
+    session.verification.collected = 0
+    assert "Smoke imports failed" not in (session.finish_blocker("rev1", changes) or "")
+    assert seen == [imported] and session.verification.smoke_revision == "rev1"
+
+
+def test_a_copy_that_ran_out_of_time_is_used_at_once_next_time(tmp_path, monkeypatch) -> None:
+    lf, root, _ = make(tmp_path)
+    folders, real = [], lf._start
+
+    def start(args, timeout, folder, **rest):
+        folders.append(folder)
+        return (124, "", 1.0) if len(folders) == 2 else real(args, timeout, folder, **rest)
+
+    monkeypatch.setattr(lf, "_start", start)
+    digest = lf._run(["test_pkg.py"], None, 5, 60, "rev", "t1")
+    assert digest.errors == 1 and "the next run starts in one" in digest.filtered_log
+    assert lf._run(["test_pkg.py"], None, 5, 60, "rev", "t2").passed == 1
+    assert [folder == root for folder in folders] == [True, False, False]

@@ -66,7 +66,7 @@ def test_a_read_only_failure_near_the_time_limit_is_remembered(tools, monkeypatc
 
     monkeypatch.setattr(tools, "_start", start)
     status, output, _ = tools._execute(["tests/test_rules.py"], 60, pytest=True, cancelled=None)
-    assert status == 1 and "the next test run will use one" in output and started == [tools.workspace]
+    assert status == 1 and "the next run starts in one" in output and started == [tools.workspace]
     status, output, _ = tools._execute(["tests/test_rules.py"], 60, pytest=True, cancelled=None)
     assert status == 0 and len(started) == 2 and started[1] != tools.workspace
 

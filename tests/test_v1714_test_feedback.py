@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import py_compile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -152,3 +153,11 @@ def test_a_new_failure_next_to_an_older_one_still_blocks_it(drive) -> None:  # n
 def test_a_task_about_tests_is_recognised(goal, about) -> None:
     session = SimpleNamespace(goal=goal)
     assert Session._task_names_tests(session, ["tests/test_old.py::test_x[1]"]) is about
+
+
+def test_old_bytecode_of_the_project_is_never_loaded(tools) -> None:
+    tools.write(helper="VALUE = 1\n", test_a="from helper import VALUE\ndef test_a(): assert VALUE == 2\n")
+    helper = tools.workspace / "tests" / "helper.py"
+    py_compile.compile(str(helper), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    helper.write_text("VALUE = 2\n", encoding="utf-8")
+    assert tools.run(ALL[:1]).passed == 1

@@ -1243,11 +1243,11 @@ class Session:
         if (self.verification.collected == 0
                 and not self.verification.has_passing_digest(revision)
                 and self.verification.smoke_revision != revision):
-            paths = smoke_paths or [path.relative_to(self.workspace).as_posix()
-                                    for path in sorted(self.workspace.glob("*.py"))]
-            report = check_syntax(self.workspace, paths)
+            report = check_syntax(self.workspace, smoke_paths)
             if report["ok"]:
                 self.verification.fast_revision = revision
+                # Importing setup.py runs it, and without a command it exits with an error.
+                paths = [path for path in smoke_paths if Path(path).name != "setup.py"]
                 code = f"lf.test.smoke_imports({paths!r})"
                 response = self.container.request("exec", code=code, workspace_rev=revision)
                 if response.get("status") == "ok":

@@ -82,6 +82,8 @@ sys.exit(failed)
 """
 ESCAPES = re.compile(r"\x1b\[[0-9;]*m")  # colours
 READ_ONLY = re.compile(r"Read-only file system|\[Errno 30\]")
+NO_TIME_FOR_COPY = ("\n[Some of these tests write into the project folder, which is read-only. The time was too short to repeat them in "
+                    "a writable copy. Run them again: the next run starts in one.]\n")
 PYTEST_SUMMARY = re.compile(r"\d (?:passed|failed|skipped|deselected|errors?)\b.* in \d|no tests ran")
 MAX_COPY_FILES = 20_000
 MAX_COPY_BYTES = 200 * 1024 * 1024
@@ -576,8 +578,7 @@ class TestTools:
                 return status, output, seconds
             if timeout - seconds < 5:
                 known.touch()  # so that the next run starts in the copy
-                return status, output + "\n[Some of these tests write into the project folder, which is read-only. No time was left to " \
-                    "repeat them in a writable copy; the next test run will use one.]\n", seconds
+                return status, output + NO_TIME_FOR_COPY, seconds
         copy = self.run_dir / f"project-{uuid4().hex}"
         try:
             began = time.monotonic()
@@ -585,8 +586,10 @@ class TestTools:
                 left = max(1, int(timeout - seconds - (time.monotonic() - began)))
                 again, text, _ = self._start(args, left, copy, pytest=pytest, cancelled=cancelled)
                 seconds += time.monotonic() - began
-                if again != 124 or not output:
-                    known.touch()
+                known.touch()
+                if again == 124 and output:
+                    output += NO_TIME_FOR_COPY
+                else:
                     note = "[These tests write into the project folder, so they ran in a temporary copy of it.]\n"
                     status, output = again, note + text.replace(str(copy), str(self.workspace))
             elif not output:
@@ -1014,6 +1017,8 @@ class TestTools:
                 f"If these failures are unrelated to your change, exclude them with k='not ...' or pass maxfail=50.]\n"
                 f"{digest.filtered_log}"
             )
+        if NO_TIME_FOR_COPY.strip() in log:
+            digest.filtered_log = NO_TIME_FOR_COPY.lstrip() + digest.filtered_log
         return digest
 
     def run(self, targets: list[str] | None = None, k: str | None = None,
