@@ -1338,7 +1338,7 @@ class Workspace:
         folder.mkdir(parents=True,exist_ok=True)
         names=[name for name in names if name not in paths]
         for name in names:
-            source=safe(self.work,name)
+            source=self.delivered(name)
             if source.is_file():
                 st=source.stat()
                 if (st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_ino)==self._work_stats.get(name):
@@ -1600,4 +1600,10 @@ class Workspace:
             raise
         journal['state'] = 'committed'
         atomic(self.folder / 'publication.json', json.dumps(journal).encode())
+        for name in changed:  # the diff and the commit of the user compare the project with the working copy
+            source, target = self.delivered(name), safe(self.work, name)
+            if source != target and source.is_file():
+                atomic(target, source.read_bytes())
+            elif source != target:
+                target.unlink(missing_ok=True)
         return changed

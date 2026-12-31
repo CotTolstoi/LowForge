@@ -323,7 +323,9 @@ def _run_repl_child(
                     exec(compile(tree, "<py_repl>", "exec", dont_inherit=True), namespace)
         except BaseException as error:
             if os.getpid() != own_pid:  # the code called os.fork, and this is the new process
-                os._exit(error.code if isinstance(error, SystemExit) and isinstance(error.code, int) else 1)
+                if not isinstance(error, SystemExit):
+                    traceback.print_exc()
+                os._exit(error.code or 0 if isinstance(error, SystemExit) and isinstance(error.code, int | None) else 1)
             resp["status"] = "error"
             trace = admit(traceback.format_exc(), blobs, kind="traceback", turn_id=turn)
             resp["error"] = {"type": type(error).__name__, "message": str(error)[:400], "tb": trace.text}

@@ -145,7 +145,8 @@ def test_many_prints_are_quick_and_a_forked_process_ends(client):  # noqa: F811
     began = time.monotonic()
     shown = run(client, "for i in range(200_000):\n    print(i)")
     assert shown["status"] == "ok" and shown["stdout"].rstrip().endswith("199999") and time.monotonic() - began < 6
-    for end in ("sys.exit(3)", "print('child')", "raise ValueError"):
+    for end, status in (("sys.exit(3)", 3), ("sys.exit()", 0), ("print('child')", 0), ("raise ValueError('why')", 1)):
         code = f"import os, sys\npid = os.fork()\nif pid == 0:\n    {end}\nelse:\n    print('ended', os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))"
-        assert "ended " + {"s": "3", "p": "0", "r": "1"}[end[0]] in run(client, code)["stdout"]
+        ended = run(client, code)
+        assert f"ended {status}" in ended["stdout"] and ("why" in ended["stderr"]) == ("why" in end)
     assert run(client, "print('still here')")["stdout"].strip() == "still here"

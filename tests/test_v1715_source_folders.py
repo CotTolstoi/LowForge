@@ -323,3 +323,19 @@ def test_edits_in_such_a_folder_can_delete_and_be_taken_back(project, tmp_path):
     (ws.work / "dist/new.js").write_text("built by a check\n", encoding="utf-8")
     assert ws.changes() == ["dist/index.js"] and ws.publish() == ["dist/index.js"]
     assert not (project / "dist/index.js").exists() and not (project / "dist/new.js").exists()
+
+
+def test_a_roll_back_and_a_commit_see_the_edit_and_not_the_build(project, tmp_path):
+    commit(project, "app", "dist")
+    (project / ".gitignore").write_text("other\n", encoding="utf-8")
+    ws, results = Workspace(project, tmp_path / "run"), []
+    for step, (old, new) in enumerate((("1", "2"), ("built", "3")), 1):
+        ws.capture_step([edit("dist/index.js", old, new)], step)
+        ws.apply([edit("dist/index.js", old, new)])
+        results.append((ws.work / "dist/index.js").read_text(encoding="utf-8"))
+        (ws.work / "dist/index.js").write_text("built\n", encoding="utf-8")  # by a check
+    ws.rollback_to_step(2)
+    assert ws.delivered("dist/index.js").read_text(encoding="utf-8") == results[0]
+    (ws.work / "dist/index.js").write_text("built\n", encoding="utf-8")
+    assert ws.publish() == ["dist/index.js"]
+    assert (project / "dist/index.js").read_text(encoding="utf-8") == results[0] == (ws.work / "dist/index.js").read_text(encoding="utf-8")
