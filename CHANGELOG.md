@@ -2,10 +2,12 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.15] - 2026-12-31
+
+Release `v1.7.15` loses fewer finished changes and can run the tests of more projects. We have not shown that it solves more tasks than `v1.7.14`. Some of the fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.
 
 ### Added
-- **Optional second pass** (`--second-pass`, or `second_pass = true` under `[defaults]`; off by default): when the change is ready, a fresh conversation that sees only the task and the change checks it sentence by sentence and repairs what is missing. The first result is kept and delivered whenever the second pass fails, runs out of time or calls, or ends with weaker evidence. A run costs about twice as much and takes about twice as long. We have only tested the idea outside the program and with one model.
+- **Optional second pass** (`--second-pass`, or `second_pass = true` under `[defaults]`; off by default): when the change is ready, a fresh conversation that sees only the task and the change checks it sentence by sentence and repairs what is missing. The first result is kept and delivered whenever the second pass fails, runs out of time or calls, or ends with weaker evidence. A run costs about twice as much and takes about twice as long. In our tests with two GPT models it repaired 5 of 71 wrong changes and spoiled none, so for most runs it is not worth the cost.
 
 ### Fixed
 - **Code in folders named `dist`, `build`, `venv`, `target`, `obj` or `coverage`:** LowForge took every folder with such a name for generated files and left it out, so the agent worked on a project with missing files. Files of such a folder now belong to the project when they are kept in git, or when they are not ignored and lie beside source files. Python environments and copies made by a build stay out. If a project would become too large with them, only the files in git count, and then none.
