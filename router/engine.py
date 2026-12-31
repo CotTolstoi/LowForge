@@ -746,10 +746,10 @@ class Engine:
         if run.get('status')=='done':
             record['state']='delivered'
         elif self.publication_approved is False:
-            record['state']='rejected'  # the user saw this result and refused it
+            second_pass.close(run,'rejected')  # the user saw this result and refused it
         else:
             reason = record.pop('reason','') or redact(run.get('error') or '')[:500] or 'the second pass did not finish'
-            record.update(state='first_kept',reason=reason)
+            second_pass.close(run,'first_kept',reason=reason)
             log('Другий прохід не дав кращого результату, лишаю перший: '+reason)
             try:
                 if workspace is None:

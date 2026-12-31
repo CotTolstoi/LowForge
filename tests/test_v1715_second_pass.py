@@ -264,7 +264,7 @@ def stop_and_go_on(drive, tmp_path, monkeypatch, turns, prepare=lambda store, ru
         return answer
     monkeypatch.setattr(Router, "complete", complete)
     before = [PATCH, SUITE, READ, READ, FINISH, submit(edit("return 2", "return 3")), READ, READ, READ]
-    stopped = drive(before, second_pass=True, max_calls=8, max_steps=8)
+    stopped = drive(before, second_pass=True, max_calls=12, max_steps=12)
     assert stopped.run["status"] == "stopped" and stopped.app == APP
     assert (Path(stopped.run["staged_run_dir"]) if stopped.run.get("staged_run_dir")
             else tmp_path / "data/runs" / stopped.run["id"]).joinpath("work/app.py").read_text() == "def value():\n    return 2\n"
@@ -306,3 +306,18 @@ def test_another_task_or_a_roll_back_ends_an_interrupted_second_pass(state, afte
     second_pass.forget(run)
     assert run["second_pass"] == {"state": after, "calls_before": 5}
     second_pass.forget({})
+
+
+def test_a_check_that_builds_does_not_lose_the_first_result(drive):  # noqa: F811
+    files = {"dist/index.txt": "old\n", "dist/tool.py": "x = 1\n", "make.py": "import pathlib\npathlib.Path('dist/index.txt').write_text('built')\n"}
+    second = submit(edit("built", "mine", "dist/index.txt"))
+    result = drive([PATCH, SUITE, FINISH, SUITE, FINISH, second, BLOCKED, BLOCKED], files, second_pass=True, commands="{python} make.py")
+    assert result.run["status"] == "done" and result.run["changed"] == ["app.py"], result.run["error"]
+    assert result.run["second_pass"]["state"] == "first_kept"
+    assert (result.root / "dist/index.txt").read_text(encoding="utf-8") == "old\n"
+
+
+def test_after_the_second_pass_a_run_has_the_calls_that_the_first_one_left():
+    run = {"calls": 17, "step": 12, "second_pass": {"state": "running", "calls_before": 10, "steps_before": 9}}
+    second_pass.close(run, "first_kept", reason="r")
+    assert run["second_pass"] == {"state": "first_kept", "calls_before": 7, "steps_before": 3, "reason": "r"}

@@ -10,7 +10,7 @@ import threading
 import time
 
 from .audit import build_clean_diff
-from .workspace import Workspace, linked, safe
+from .workspace import Workspace, _hash_file, linked, safe
 
 MAX_DIFF_CHARS = 60_000
 MIN_SECONDS = 90  # a shorter rest of the run is not enough to check anything
@@ -85,7 +85,7 @@ def keep_first(run: dict, workspace: Workspace, summary: str, signature: str, ca
     shutil.rmtree(folder, ignore_errors=True)
     names, present = workspace.changes(), []
     for name in names:
-        source = safe(workspace.work, name)
+        source = workspace.delivered(name)
         if source.is_file() and not linked(source):
             target = folder / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -100,11 +100,10 @@ def keep_first(run: dict, workspace: Workspace, summary: str, signature: str, ca
 
 def _original(workspace: Workspace, name: str) -> Path:
     """A file as it was before the run. The project itself may have been edited by the user in the meantime."""
-    for step in sorted((workspace.folder / 'checkpoints').glob('step-*')):  # copies from before the edits of each step
-        copy = safe(step, name, copy=True)
-        if copy.is_file():
-            return copy
-    return safe(workspace.root, name)
+    copies = [safe(step, name, copy=True) for step in sorted((workspace.folder / 'checkpoints').glob('step-*'))]
+    copies = [path for path in [*copies, workspace.root / name] if path.is_file()]  # from before the edits of each step
+    wanted = workspace._baseline_hashes.get(name) or workspace.before.get(name)
+    return next((path for path in copies if _hash_file(path, path.stat().st_size) == wanted), copies[0] if copies else workspace.root / name)
 
 
 def restore_first(run: dict, workspace: Workspace) -> None:
@@ -120,9 +119,18 @@ def restore_first(run: dict, workspace: Workspace) -> None:
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
+        workspace.edited(name)
     if set(workspace.changes()) != names or any(
-            safe(workspace.work, name).read_bytes() != Path(folder / name).read_bytes() for name in present):
+            workspace.delivered(name).read_bytes() != Path(folder / name).read_bytes() for name in present):
         raise ValueError('The first result could not be restored in the working copy')
+
+
+def close(run: dict, state: str, **fields) -> None:
+    """The second pass is over. If the run goes on, it may use what the first pass left of its calls and steps."""
+    record = run['second_pass']
+    for key, total in (('calls_before', run.get('calls')), ('steps_before', run.get('step'))):
+        record[key] = max(0, int(total or 0) - int(record.get(key) or 0))
+    record.update(state=state, **fields)
 
 
 def forget(run: dict) -> None:
