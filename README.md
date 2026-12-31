@@ -202,6 +202,7 @@ Results for earlier versions are in the [changelog](CHANGELOG.md).
 ## Known limitations
 
 - **Wrong changes can be marked `verified`.** This happened in 3 of the 17 runs with v1.7.3, in 4 of the 16 runs with v1.7.4, in 5 of 15 later runs on DeepSWE tasks, in 4 of 21 DeepSWE runs with pre-release builds of v1.7.10, in 6 of 12 DeepSWE runs with a pre-release build of v1.7.11, and in 2 of 12 SWE-rebench runs with the code of v1.7.12.
+- **LowForge has not been shown to solve more tasks than a very simple agent.** On December 31, 2026, we gave Claude Haiku 5.5 the tools and instructions of a pre-release build of v1.7.16, and compared it with the same model that had only one shell command. On 20 SWE-rebench tasks, two runs each, LowForge solved 20 of 40 and the simple agent 23 of 40, at the same price. LowForge had been developed with these tasks in view. It took about half the time, but the machine was busy, so that is only a hint.
 - **LowForge can use more reasoning tokens than OpenCode** on the same model. It did on the SWE-bench Verified tasks, but not on the DeepSWE tasks.
 - **Some interface and error messages are in Ukrainian.**
 

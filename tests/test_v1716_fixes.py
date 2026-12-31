@@ -9,6 +9,7 @@ from router.repl import regression
 from router.repl.verification_state import LowCoverageGuard, left_out
 from test_v1710_retries_and_imports import tools
 from test_v1710_writable_copy import make
+from test_v1711_failed_targets import digest, state
 from test_v173_stall_and_verification import _make_session
 from test_v174_run_lifecycle import FINISH, GOOD, PATCH, drive, edit, py, submit  # noqa: F401
 from test_v179_regression_check import BREAK, FILES, SELECTED, checks
@@ -124,3 +125,21 @@ def test_a_copy_that_ran_out_of_time_is_used_at_once_next_time(tmp_path, monkeyp
     assert digest.errors == 1 and "the next run starts in one" in digest.filtered_log
     assert lf._run(["test_pkg.py"], None, 5, 60, "rev", "t2").passed == 1
     assert [folder == root for folder in folders] == [True, False, False]
+
+
+@pytest.mark.parametrize("runs, covered", [
+    ([("t/a.py", "not test_x"), ("t/b.py", "not test_y")], True),
+    ([("t/a.py", ""), ("t/b.py", "not test_y")], True),
+    ([("t/a.py", "not test_x")], False),
+    ([("t/a.py", "not test_x"), ("t/b.py", "test_y")], False),  # only one chosen test of the second file
+    ([("t/a.py", "not test_x"), ("t/b.py", "fails"), ("t/b.py", "not test_y")], False),  # the first may be broken by now
+])
+def test_files_that_pass_one_by_one_with_excluded_tests_add_up(runs, covered) -> None:
+    result = state("t/a.py", "t/b.py")
+    for target, k in runs:
+        result.record_digest(digest(1, int(k == "fails")), targets=[target], k_expr="" if k == "fails" else k)
+    assert (result.narrowed_passing_rev == "r") is covered
+    result = state("t/a.py", "t/b.py")
+    for target, k in runs:  # with an own check of the change the failure is settled
+        result.record_digest(digest(1, int(k == "fails")), targets=[target], k_expr="" if k == "fails" else k, behavioral_smoke_rev="r")
+    assert (result.failed_selected_rev is None) is covered

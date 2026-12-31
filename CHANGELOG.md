@@ -9,6 +9,7 @@ All notable changes to LowForge are documented in this file.
 - **Broken existing tests that the model had excluded:** a test left out with `-k "not test_x"` could stay unnoticed when the comparison with your original project ran out of time before it. Such tests are now compared on their own.
 - **No finish in projects with a `setup.py`:** when a change was undone, or `setup.py` itself was changed, LowForge ran `setup.py` as if it were a module, it exited with an error, and the finish was refused every time.
 - **Tests that write into the project folder** are repeated in a writable copy. When the time was too short for the repeat, LowForge forgot about the copy, reported only `Read-only file system` errors, and did the same at the next run. Now it says so, and the next run starts in the copy.
+- **Failing tests in several files:** when the model excluded tests that cannot work in the sandbox, LowForge accepted only one run of all these files together, which is often too long for the time limit. Files that pass one after another now count too.
 - **Test results were sent to the model twice** when it printed them. Now they are sent once.
 
 ## [1.7.15] - 2026-12-31

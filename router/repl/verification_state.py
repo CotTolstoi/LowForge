@@ -413,6 +413,7 @@ class VerificationState:
     failed_selected_nodeids: set[str] = field(default_factory=set)
     failed_selected_digest: TestDigest | None = None
     narrowed_passing_rev: str | None = None
+    narrowed_targets: set[str] = field(default_factory=set)  # passed since the last failure, with tests excluded
     narrowed_passing_digest: TestDigest | None = None
     _unrelated_selected_rejected_rev: str | None = None
     passed_after_failure: bool = False
@@ -427,6 +428,7 @@ class VerificationState:
         self.nothing_left_rev = None
         self.failed_selected_rev = None
         self.failed_selected_targets.clear()
+        self.narrowed_targets.clear()
         self.failed_selected_nodeids.clear()
         self.failed_selected_digest = None
         self.narrowed_passing_rev = None
@@ -507,6 +509,7 @@ class VerificationState:
                     self.failed_selected_rev = rev
                     self.failed_selected_digest = digest
                     self.nothing_left_rev = None
+                    self.narrowed_targets.clear()
                     self.passed_after_failure = False
                     self.narrowed_passing_rev = None
                     self.narrowed_passing_digest = None
@@ -547,6 +550,9 @@ class VerificationState:
                         self.clear_revision_failures()
                         self.selected_digest = digest
                         return True
+                    if _is_not_k_filter(k_expr) and not node_targets:
+                        self.narrowed_targets.update(str(t) for t in targets or [])  # the files may pass one by one
+                        targets_ok = targets_ok or self._targets_cover_failures(list(self.narrowed_targets))
                     if ((_is_not_k_filter(k_expr) or (node_targets and not _is_narrowing_k(k_expr)))
                             and (targets_ok or not self.failed_selected_targets)):
                         if behavioral_smoke_rev == rev:
