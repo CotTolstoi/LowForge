@@ -51,14 +51,15 @@ def test_a_third_version_without_the_check_does_not_lose_the_change(drive) -> No
 
 @pytest.mark.parametrize("k_expr, names", [
     ("not test_a", ["test_a"]), ("not (test_a or test_b)", ["test_a", "test_b"]), ("not test_a and not test_b", ["test_a", "test_b"]),
-    ("test_a", []), ("test_a and not test_b", ["test_b"]), ("not slow", []), ("", []), (None, []),
+    ("test_a", []), ("test_a and not test_b", ["test_b"]), ("not slow", []), ("not part_of_b", ["part_of_b"]), ("not (test_a or part_of_b)", ["test_a", "part_of_b"]), ("", []), (None, []),
 ])
 def test_names_of_excluded_tests(k_expr, names) -> None:
     assert left_out(k_expr) == names
 
 
+@pytest.mark.parametrize("name", ["test_b", "st_b"])  # pytest's -k also takes a part of the name
 @pytest.mark.parametrize("change, broken", [(BREAK, ["tests/test_b.py::test_b"]), (PATCH, [])])
-def test_an_excluded_test_is_compared_when_the_time_was_too_short_for_it(drive, monkeypatch, change, broken) -> None:  # noqa: F811
+def test_an_excluded_test_is_compared_when_the_time_was_too_short_for_it(drive, monkeypatch, change, broken, name) -> None:  # noqa: F811
     real, alone = regression._run, []
 
     def run(container, revision, files, limit, results, copied=False):
@@ -71,10 +72,10 @@ def test_an_excluded_test_is_compared_when_the_time_was_too_short_for_it(drive, 
         return seconds
 
     monkeypatch.setattr(regression, "_run", run)
-    excluding = py("lf.test.run(targets=['tests/test_b.py'], k='not test_b')")
+    excluding = py(f"lf.test.run(targets=['tests/test_b.py'], k='not {name}')")
     result = drive([change, excluding, SELECTED, GOOD, FINISH, FINISH][:6 if broken else 5], FILES)
     assert checks(result) == [broken]
-    assert alone == [(["tests/test_b.py"], "test_b")] * (3 if broken else 1)  # now, on the original project, and once more
+    assert alone == [(["tests/test_b.py"], name)] * (3 if broken else 1)  # now, on the original project, and once more
 
 
 def test_excluded_tests_cost_nothing_when_the_comparison_reached_them(drive, monkeypatch) -> None:  # noqa: F811

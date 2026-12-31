@@ -886,7 +886,7 @@ class Session:
                     synthetic_error=synthetic_no_targets,
                 )
                 if digest.only_missing_files:
-                    pass  # a wrong path says nothing about the code, neither good nor bad
+                    pass  # it says nothing about the code, neither good nor bad
                 elif digest.scope == "all":
                     if hasattr(self.verification, "record_digest"):
                         self.verification.record_digest(

@@ -43,7 +43,8 @@ class TestDigest:
     filtered_log: str = ""
     targets: list[str] | None = None  # selector of this run; None when the runtime image predates it
     k_expr: str = ""
-    only_missing_files: bool = False  # every target was a wrong path: an error for the model to see, but it says nothing about the code
+    # An error for the model to see that says nothing about the code: every target was a wrong path, or only the read-only project was in the way.
+    only_missing_files: bool = False
     unfinished: list[str] = field(default_factory=list)  # test files that a time limit kept from running, or from running to the end
 
     def __repr__(self) -> str:

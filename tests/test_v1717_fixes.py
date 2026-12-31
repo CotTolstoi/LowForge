@@ -8,6 +8,8 @@ import sys
 import pytest
 
 from router.repl import lf_repl_daemon as daemon
+from router.repl import test_tools
+from router.repl.blob_store import BlobStore
 
 SANDBOX = b"/sbin/docker-init\0--\0python\0-m\0router.repl.lf_repl_daemon\0"
 
@@ -79,3 +81,66 @@ def test_the_project_does_not_see_the_package_of_lowforge(sandbox):
     code = "import subprocess, sys\nprint(subprocess.run([sys.executable, '-c', 'import router'], cwd='/', capture_output=True, text=True).stderr)\nimport router"
     result = run(code)
     assert result["error"]["type"] == "ModuleNotFoundError", result
+
+
+WRITES_AT_IMPORT = '''import os
+if os.path.realpath(os.getcwd()) == {root!r}:
+    raise OSError(30, "Read-only file system", "work")
+os.mkdir("work")
+{more}
+'''
+
+
+def import_check(tmp_path, more: str = "") -> test_tools.TestTools:
+    root, run = tmp_path / "project", tmp_path / "run"
+    root.mkdir()
+    run.mkdir()
+    (root / "test_a.py").write_text(WRITES_AT_IMPORT.format(root=os.path.realpath(root), more=more), encoding="utf-8")
+    return test_tools.TestTools(root, run, BlobStore(run / "blobs"))
+
+
+def test_a_file_that_writes_into_the_project_at_import_is_checked_in_a_copy(tmp_path):
+    tools = import_check(tmp_path)
+    assert tools.smoke_imports(["test_a.py"]) == ["test_a"]
+    assert not list((tmp_path / "run").glob("project-*")) and not (tmp_path / "project/work").exists()
+    assert not (tmp_path / "run/tests-write-into-project").exists()
+
+
+def test_the_copy_does_not_hide_a_real_import_error(tmp_path):
+    with pytest.raises(RuntimeError, match="bad table"):
+        import_check(tmp_path, "raise ValueError('bad table')").smoke_imports(["test_a.py"])
+
+
+def test_a_read_only_project_that_is_too_large_to_copy_does_not_refuse_the_change(tmp_path, monkeypatch):
+    tools = import_check(tmp_path)
+    monkeypatch.setattr(tools, "_copy_workspace", lambda target: False)
+    assert tools.smoke_imports(["test_a.py"]) == ["test_a"]
+    (tmp_path / "project/bad.py").write_text("raise ValueError('bad table')\n", encoding="utf-8")
+    for names in (["bad.py", "test_a.py"], ["test_a.py", "bad.py"]):
+        with pytest.raises(RuntimeError, match="Smoke imports failed"):
+            tools.smoke_imports(names)
+
+
+READ_ONLY_TEST = "def test_a():\n    raise OSError(30, 'Read-only file system', 'work')\n"
+
+
+@pytest.mark.parametrize("more, nothing", [
+    ("", True), ("def test_b():\n    pass\n", True), ("def test_b():\n    assert 1 == 2\n", False),
+])
+def test_a_run_that_only_the_read_only_project_stopped_says_nothing(tmp_path, monkeypatch, more, nothing):
+    tools = import_check(tmp_path)
+    (tmp_path / "project/test_b.py").write_text(READ_ONLY_TEST + more, encoding="utf-8")
+    real, folders = tools._start, []
+
+    def start(args, timeout, folder, **options):
+        folders.append(folder)
+        status, output, seconds = real(args, 60, folder, **options)
+        return status, output, seconds + 60 * (len(folders) == 1)  # no time is left for the copy
+
+    monkeypatch.setattr(tools, "_start", start)
+    first = tools.run(targets=["test_b.py"], scope="selected")
+    assert first.only_missing_files is nothing and first.failed == 1 + (not nothing)  # the model still sees the failures
+    assert "The time was too short to repeat them" in first.filtered_log
+    second = tools.run(targets=["test_b.py"], scope="selected")  # in the copy: now the result counts, whatever it is
+    assert second.failed == first.failed and not second.only_missing_files
+    assert folders[0] == tools.workspace and folders[1] != tools.workspace

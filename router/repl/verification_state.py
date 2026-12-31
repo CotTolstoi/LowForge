@@ -367,9 +367,12 @@ def _test_file_from_nodeid(nodeid: str) -> str:
 
 
 def left_out(k_expr: str) -> list[str]:
-    """Names of single tests that a pytest -k expression such as "not (test_a or test_b)" excludes."""
+    """Names, or parts of names, of single tests that a pytest -k expression such as "not (test_a or part_of_b)" excludes.
+
+    A word without an underscore, as in "not slow", is more likely a marker or a whole group of tests.
+    """
     excluded = re.findall(r"\bnot\s+(\([^()]*\)|\w+)", k_expr or "")
-    return list(dict.fromkeys(name for part in excluded for name in re.findall(r"\btest\w+", part)))
+    return list(dict.fromkeys(name for part in excluded for name in re.findall(r"\btest\w+|\b\w+_\w+", part)))
 
 
 def _is_not_k_filter(k_expr: str) -> bool:

@@ -12,6 +12,10 @@ All notable changes to LowForge are documented in this file.
 - **Projects with their own `router` package did not work:** LowForge's sandbox loaded the project's package instead of its own, so every call restarted the sandbox and no test could run. Both are now kept apart, and the project no longer sees LowForge's package either.
 - **Other processes in a container could be ended:** when LowForge itself ran inside a Docker container, for example when its own tests ran there, the clean-up of leftover test processes ended every process it could, not only its own. It now does this only in the container that was started for the sandbox.
 
+- **A finish was refused when importing a changed file writes into the project:** for example a test file that creates its own folder there. The sandbox keeps the project read-only, so the import check failed again and again, and the agent gave up. The check is now repeated in a temporary writable copy, as test runs already are.
+- **A broken existing test could go unnoticed when the model excluded it by a part of its name**, for example with `-k "not fresh_conversation"`. Such a test is now compared with the original project on its own, as one excluded by its full name already is.
+- **A finish was refused because of tests that only the read-only project had stopped:** when no time was left to repeat them in a writable copy, they counted as failed, and a long test file could not clear this record in several shorter runs. The model still sees such a run, but it no longer counts for or against the change.
+
 ## [1.7.16] - 2026-12-31
 
 Release `v1.7.16` fixes cases where a finish was refused although nothing more could be done, and one where broken tests could go unnoticed. We have not shown that LowForge solves more tasks than a very simple agent: see "Known limitations" in the README. Some of the fixes are in the sandbox, so they need a new image: run the `docker build` command from the README again.

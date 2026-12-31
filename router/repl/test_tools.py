@@ -77,7 +77,7 @@ for name in sys.argv[1:]:
         if package and not own and re.search(r'(?i)(?<![\\w-])' + words + r'(?![\\w-])', declared):
             continue
         traceback.print_exc()
-        failed = 1
+        failed = 3 if failed != 1 and getattr(error, 'errno', None) == 30 else 1  # 3: only the read-only project is in the way
 sys.exit(failed)
 """
 ESCAPES = re.compile(r"\x1b\[[0-9;]*m")  # colours
@@ -569,15 +569,16 @@ class TestTools:
         """Run tests in the read-only workspace, or in a temporary writable copy when they write into the project."""
         known = self.run_dir / "tests-write-into-project"
         status, output, seconds = 1, "", 0.0
-        suite = pytest or args[0] != "-c"  # unittest and Django's runner too, but not the import check
+        suite = pytest or args[0] != "-c"  # unittest and Django's runner too; the import check never starts in the copy
         if not (suite and known.exists()):
             status, output, seconds = self._start(args, timeout, self.workspace, pytest=pytest, cancelled=cancelled)
             # A plugin may ignore the read-only error for its folder, and then crash pytest when it saves its file there.
             crashed = pytest and f"No such file or directory: '{self.workspace}/" in output and not PYTEST_SUMMARY.search(output)
-            if not suite or status in (0, 124, 130) or not (crashed or READ_ONLY.search(output)):
+            if status in (0, 124, 130) or not (crashed or READ_ONLY.search(output)):
                 return status, output, seconds
             if timeout - seconds < 5:
-                known.touch()  # so that the next run starts in the copy
+                if suite:
+                    known.touch()  # so that the next run starts in the copy
                 return status, output + NO_TIME_FOR_COPY, seconds
         copy = self.run_dir / f"project-{uuid4().hex}"
         try:
@@ -586,7 +587,8 @@ class TestTools:
                 left = max(1, int(timeout - seconds - (time.monotonic() - began)))
                 again, text, _ = self._start(args, left, copy, pytest=pytest, cancelled=cancelled)
                 seconds += time.monotonic() - began
-                known.touch()
+                if suite:
+                    known.touch()
                 if again == 124 and output:
                     output += NO_TIME_FOR_COPY
                 else:
@@ -702,7 +704,7 @@ class TestTools:
             return []
         driver = SMOKE_DRIVER
         status, output, _ = self._command(["-c", driver, *modules], 25, pytest=False)
-        if status:
+        if status and status != 3:  # 3: the project is read-only here and too large for a copy, so nothing is known against the change
             blob = self.blobs.put(output, kind="smoke", turn_id=self.turn_id)
             reason = next((line for line in reversed(output.splitlines()) if line.strip()), "")[:300]
             raise RuntimeError(f"Smoke imports failed (exit {status}, log {blob}): {reason}")
@@ -1018,6 +1020,7 @@ class TestTools:
                 f"{digest.filtered_log}"
             )
         if NO_TIME_FOR_COPY.strip() in log:
+            digest.only_missing_files = bool(digest.failure_groups) and all(READ_ONLY.search(group.traceback) for group in digest.failure_groups)
             digest.filtered_log = NO_TIME_FOR_COPY.lstrip() + digest.filtered_log
         return digest
 

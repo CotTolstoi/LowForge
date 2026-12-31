@@ -337,10 +337,11 @@ def _not_reached(session: Any, workspace: Any, revision: str, now: Results) -> l
 def _broken_and_left_out(session: Any, workspace: Any, revision: str, limit: int, now: Results) -> list[str]:
     """The model often excludes a test because it fails. Such a test is run on its own when the comparison did not reach it."""
     reached = set(re.findall(r"\w+", " ".join(test.partition("::")[2] for test in (*now.passed, *now.failed))))
-    names = [name for name in getattr(getattr(session, "verification", None), "left_out_tests", ()) if name not in reached][-MAX_LEFT_OUT:]
+    names = [name for name in getattr(getattr(session, "verification", None), "left_out_tests", ())
+             if name not in reached and (name.startswith("test") or not any(name in test for test in reached))][-MAX_LEFT_OUT:]
     if not names:
         return []
-    defined = re.compile(r"\bdef (?:%s)" % "|".join(names))
+    defined = re.compile(r"\bdef (?:%s)" % "|".join(name if name.startswith("test") else r"(?=test)\w*" + name for name in names))
     files = [name for name in sorted(workspace.before) if name.endswith(".py") and _is_test_file(name)
              and defined.search(_read(Path(workspace.work) / name))][:MAX_FILES]
     if not files:
