@@ -125,9 +125,16 @@ def restore_first(run: dict, workspace: Workspace) -> None:
         raise ValueError('The first result could not be restored in the working copy')
 
 
+def forget(run: dict) -> None:
+    """The task or the working copy is no longer the one of the first result, so an interrupted run goes on without it."""
+    if (run.get('second_pass') or {}).get('state') in ('pending', 'running'):
+        run['second_pass'] = {**run['second_pass'], 'state': 'ended'}
+
+
 def first_outcome(record: dict) -> dict:
     """What is known about the first result, together with what the second pass found out about the same code."""
-    first, full, doubt = dict(record['first']), record.get('full_run'), record.get('doubt')
+    first, found = dict(record['first']), record.get('found') or {}
+    full, doubt = found.get('full_run'), '; '.join(found[key] for key in ('own_check', 'tests') if key in found)
     evidence = dict(first.get('verification_evidence') or {})
     if full:
         evidence['full_run_failed'] = full

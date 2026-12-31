@@ -174,6 +174,8 @@ TEST_A, TEST_B = (py(f"print(lf.test.run(targets=['tests/test_{x}.py']))") for x
     ([TEST_B, *[FINISH] * 5], {}),
     ([TEST_B, *[READ] * 5], {"max_calls": 5, "max_steps": 5}),
     ([[TEST_B, READ], submit(edit("return 2", "return 4")), BLOCKED, BLOCKED], {}),
+    ([TEST_B, submit(edit("return 2", "return 4")), submit(edit("return 4", "return 2")), *[FINISH] * 4], {}),
+    ([WRONG, submit(edit("return 2", "return 4")), submit(edit("return 4", "return 2")), BLOCKED, BLOCKED], {}),
 ])
 def test_what_the_second_pass_finds_out_about_the_first_result_counts(drive, found, options):  # noqa: F811
     first = [PATCH, TEST_A, GOOD, FINISH]
@@ -192,7 +194,7 @@ def test_a_failed_full_run_is_reported_with_the_first_result(drive):  # noqa: F8
                                                   ("all", "unknown", "unverified")])
 def test_a_failed_full_run_counts_as_without_a_second_pass(scope, cause, status):
     first = {"verification_status": "verified", "verification_evidence": {"test_scope": scope}}
-    outcome = second_pass.first_outcome({"first": first, "full_run": {"failed": 1, "errors": 0, "cause": cause}})
+    outcome = second_pass.first_outcome({"first": first, "found": {"full_run": {"failed": 1, "errors": 0, "cause": cause}}})
     assert outcome["verification_status"] == status and outcome["verification_evidence"]["full_run_failed"]
     assert first["verification_evidence"] == {"test_scope": scope}
 
@@ -248,7 +250,8 @@ def test_an_answer_about_the_second_result_is_none_about_the_first(drive, monkey
     assert result.run["status"] == "stopped" and result.app == APP
 
 
-def test_a_run_stopped_in_the_second_pass_delivers_the_first_result_when_it_goes_on(drive, tmp_path, monkeypatch):  # noqa: F811
+def stop_and_go_on(drive, tmp_path, monkeypatch, turns, prepare=lambda store, run: None):  # noqa: F811
+    """Stop a run in its second pass, let the user do something, and go on."""
     from router.providers import Router
     from router.store import Store
     real, calls = Router.complete, []
@@ -260,18 +263,46 @@ def test_a_run_stopped_in_the_second_pass_delivers_the_first_result_when_it_goes
             self.stop.outer.set()
         return answer
     monkeypatch.setattr(Router, "complete", complete)
-    turns = [PATCH, SUITE, READ, READ, FINISH, submit(edit("return 2", "return 3")), READ, READ, READ]
-    stopped = drive(turns, second_pass=True, max_calls=8, max_steps=8)
+    before = [PATCH, SUITE, READ, READ, FINISH, submit(edit("return 2", "return 3")), READ, READ, READ]
+    stopped = drive(before, second_pass=True, max_calls=8, max_steps=8)
     assert stopped.run["status"] == "stopped" and stopped.app == APP
-    store = Store(tmp_path / "data")
+    assert (Path(stopped.run["staged_run_dir"]) if stopped.run.get("staged_run_dir")
+            else tmp_path / "data/runs" / stopped.run["id"]).joinpath("work/app.py").read_text() == "def value():\n    return 2\n"
+    store, script, sent = Store(tmp_path / "data"), iter(turns), []
+    prepare(store, stopped.run)
 
-    def transport(*_args):
-        raise AssertionError("no model is needed to deliver the first result")
+    def transport(base, route, key, body, timeout):
+        name, args = next(script)
+        sent.append(json.dumps(body, ensure_ascii=False))
+        call = {"id": f"r{len(sent)}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+        return {"usage": {"prompt_tokens": 100, "completion_tokens": 10},
+                "choices": [{"finish_reason": "tool_calls", "message": {"content": None, "tool_calls": [call]}}]}
     engine = Engine(store, lambda models, stop, log, keys: Router(models, stop, log, transport))
     engine.start(stopped.run["project"], stopped.run["id"])
     engine.thread.join(60)
     run = store.get("run", stopped.run["id"])
     engine.close()
     store.close()
+    return run, sent, (stopped.root / "app.py").read_text(encoding="utf-8")
+
+
+def test_a_run_stopped_in_the_second_pass_goes_on_with_the_first_result(drive, tmp_path, monkeypatch):  # noqa: F811
+    run, sent, app = stop_and_go_on(drive, tmp_path, monkeypatch, [SUITE, FINISH, READ, FINISH])
     assert run["status"] == "done" and run["verification_status"] == "verified", run["error"]
-    assert (stopped.root / "app.py").read_text(encoding="utf-8") == "def value():\n    return 2\n"
+    assert app == "def value():\n    return 2\n" and len(sent) == 4  # and a new second pass with calls of its own
+
+
+def test_a_new_task_after_a_stop_is_done_by_the_model(drive, tmp_path, monkeypatch):  # noqa: F811
+    def change_goal(store, run):
+        store.put("project", {**store.get("project", run["project"]), "goal": "value() returns 5"})
+    turns = [submit(edit("return 2", "return 5")), py("import app\nassert app.value() == 5"), SUITE, FINISH, FINISH, FINISH, FINISH]
+    run, sent, app = stop_and_go_on(drive, tmp_path, monkeypatch, turns, change_goal)
+    assert app.endswith("return 5\n") and "value() returns 5" in sent[0], run["error"]
+
+
+@pytest.mark.parametrize("state, after", [("running", "ended"), ("pending", "ended"), ("first_kept", "first_kept")])
+def test_another_task_or_a_roll_back_ends_an_interrupted_second_pass(state, after):
+    run = {"second_pass": {"state": state, "calls_before": 5}}
+    second_pass.forget(run)
+    assert run["second_pass"] == {"state": after, "calls_before": 5}
+    second_pass.forget({})

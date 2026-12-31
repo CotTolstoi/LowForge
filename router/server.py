@@ -13,7 +13,7 @@ import socket
 import time
 import urllib.parse
 
-from . import VERSION
+from . import VERSION, second_pass
 from .checks import detect
 from .engine import RESUMABLE_STATUSES, validate_project
 from .providers import normalize_base, request, profile_request, validate_model, ProviderError
@@ -288,6 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                            step=max(0,step-1),next_step=step,changed=workspace.changes(),
                            unpublished_changes=workspace.changes(),
                            rollback_available=any(checkpoints.glob('step-[0-9][0-9][0-9][0-9]')))
+                second_pass.forget(run)
                 run['feedback']=message+' Продовжуй з відновленого стану й повторно перевір вимоги.'
                 store.put('run',run);store.log(run['id'],run['error'])
                 return run

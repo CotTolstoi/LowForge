@@ -1160,15 +1160,28 @@ class Session:
             cause = "environment"
         return {"failed": full.failed, "errors": full.errors, "cause": cause}
 
-    def contradiction(self, revision: str) -> str:
-        """What was found here against exactly this code and is still open, or an empty string."""
-        state = self.verification
-        if self.own_check_status(revision) == "failed":
-            return "an own check of the required behavior failed"
-        narrowed = state.narrowed_passing_rev == revision and getattr(self, "behavioral_smoke_revision", None) == revision
+    def open_failures(self, revision: str, known: dict[str, Any]) -> dict[str, Any]:
+        """What failed on exactly this code and is still open: an own check, chosen tests, a full test run.
+
+        A new session, or one that has edited the code and taken the edit back, knows nothing about it. Therefore
+        only a check or a run that passes closes a failure that is already known.
+        """
+        state, own, found = self.verification, self.own_check_status(revision), dict(known)
+        if own == "failed":
+            found["own_check"] = "an own check of the required behavior failed"
+        elif own == "passed":
+            found.pop("own_check", None)
+        narrowed = state.narrowed_passing_rev == revision and own == "passed"
         if state.failed_selected_rev == revision and not narrowed:
-            return "tests fail: " + (", ".join(sorted(state.failed_selected_targets)[:5]) or "targeted run")
-        return ""
+            found["tests"] = "tests fail: " + (", ".join(sorted(state.failed_selected_targets)[:5]) or "targeted run")
+        elif narrowed or state.passing_digest(revision) is not None:
+            found.pop("tests", None)
+        full = self.failed_full_run(revision)
+        if full:
+            found["full_run"] = full
+        elif state.digest is not None and state.digest.scope == "all" and state.digest.workspace_rev == revision:
+            found.pop("full_run", None)
+        return found
 
     def failed_check_reminder(self, revision: str) -> str | None:
         """Ask once per revision to resolve a failed own check; a second finish is accepted as unverified."""

@@ -663,6 +663,7 @@ class Engine:
                     run.pop(key,None)  # they describe how the previous attempt ended
                 if run.get('project_config',{}).get('goal') != project['goal']:
                     run['plan']=[]
+                    second_pass.forget(run)
                 run.update(project_config=project, status='queued', error='', updated=time.time(),
                            queued_at=time.time(),next_step=max(1, int(run.get('next_step', run.get('step', 0) or 1))))
                 self.store.log(run['id'], 'Продовження збереженої робочої копії')
@@ -724,17 +725,6 @@ class Engine:
     def _execute(self, run, models, stop, resume=False):
         try:
             reopened = None
-            if resume and (run.get('second_pass') or {}).get('state')=='first_kept':  # interrupted before it was delivered
-                folder = Path(run['staged_run_dir']) if run.get('staged_run_dir') else self.store.folder/'runs'/run['id']
-                try:
-                    reopened = Workspace.resume(run['project_config']['root'], folder)
-                except (OSError,ValueError) as error:
-                    run.update(status='failed', error=redact(error)[:8000], error_type=type(error).__name__, updated=time.time())
-                    self.log(run['id'], run['error'])
-                    self.store.put('run', run)
-                    return
-                self._end_second_pass(run, reopened, stop)
-                return
             if (run.get('second_pass') or {}).get('state') not in ('pending','running'):  # otherwise it was interrupted later
                 reopened = self._execute_pass(run, models, stop, resume)
                 if (run.get('second_pass') or {}).get('state')!='pending':
@@ -765,6 +755,8 @@ class Engine:
                 if workspace is None:
                     raise ValueError('Немає робочої копії')
                 second_pass.restore_first(run, workspace)
+                for key in second_pass.CONVERSATION:  # it may be about code that is no longer there
+                    run.pop(key,None)
                 for key in second_pass.OUTCOME + ('termination_kind','error_type','traceback','unpublished_changes'):
                     run.pop(key,None)
                 run.update(second_pass.first_outcome(record),error='',status='publishing')
@@ -857,12 +849,11 @@ class Engine:
                 )
 
         def note_doubt():
-            """Remember what the second pass finds out against the first result, however this pass ends."""
+            """Remember what the second pass finds out about the first result, however this pass ends."""
             if second and repl_session and fingerprint(workspace.snapshot())==second['signature']:
                 from .repl.session import repl_revision
                 revision=repl_revision(workspace.work, workspace=workspace)
-                second['doubt']=repl_session.contradiction(revision)
-                second['full_run']=repl_session.failed_full_run(revision)
+                second['found']=repl_session.open_failures(revision, second.get('found') or {})
 
         def save():
             run.update(updated=time.time())
@@ -890,7 +881,9 @@ class Engine:
             self.store.put('run', run)
         try:
             router = self.router_factory(models, stop, log, keys=dict(self.keys))
-            router.limit = project['max_calls'] + int((run.get('second_pass') or {}).get('calls_before') or 0)
+            # The calls and steps before a second pass do not count in it, nor when the run goes on after it.
+            passed = run.get('second_pass') or {}
+            router.limit = project['max_calls'] + int(passed.get('calls_before') or 0)
             guardrails = RunGuardrails.from_dict(project.get('guardrails'))
             if hasattr(router,'configure_adaptive'):
                 complex_goal=(project.get('verification_profile')=='client' or project.get('review') or
@@ -1648,7 +1641,7 @@ class Engine:
                 feedback = advance_checked_entries()
                 run['feedback'] = feedback
                 save()
-            step_limit=1 if project.get('fast_path') else project['max_steps'] + (second['steps_before'] if second else 0)
+            step_limit=1 if project.get('fast_path') else project['max_steps'] + int(passed.get('steps_before') or 0)
             deferred_steps=0
             failure_kinds=[]  # of the failed replies since the last good one
             cut_notes=''  # reasoning of replies that ran out of output tokens
