@@ -42,3 +42,40 @@ def test_a_foreign_process_survives_the_cleanup(monkeypatch):
     finally:
         other.kill()
         other.wait()
+
+
+@pytest.fixture
+def sandbox(tmp_path):
+    from router.repl.fork_server import ForkServerClient
+
+    project = tmp_path / "ws"
+    for name in ("ws", "skills", "run"):
+        (tmp_path / name).mkdir()
+    worker = ForkServerClient(project, tmp_path / "skills", tmp_path / "run", tmp_path / "host.sock")
+
+    def run(code):
+        return worker.request({"op": "exec", "code": code, "workspace_rev": "r1", "req_id": "t1", "timeout": 60})
+    yield project, run
+    worker.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the sandbox worker forks")
+def test_a_project_with_its_own_package_router_gets_its_own_code(sandbox):
+    project, run = sandbox
+    (project / "router").mkdir()
+    (project / "router/__init__.py").write_text("NAME = 'of the project'\n")
+    (project / "test_own.py").write_text("import router\n\n\ndef test_name():\n    assert router.NAME == 'of the project'\n")
+    first = run("import router\nprint(router.NAME)")
+    assert first["error"] is None, first
+    assert first["stdout"].strip() == "of the project"
+    tests = run("lf.test.run()")
+    assert tests["error"] is None, tests
+    assert [(d["passed"], d["failed"], d["errors"]) for d in tests["test_digests"]] == [(1, 0, 0)]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the sandbox worker forks")
+def test_the_project_does_not_see_the_package_of_lowforge(sandbox):
+    project, run = sandbox
+    code = "import subprocess, sys\nprint(subprocess.run([sys.executable, '-c', 'import router'], cwd='/', capture_output=True, text=True).stderr)\nimport router"
+    result = run(code)
+    assert result["error"]["type"] == "ModuleNotFoundError", result

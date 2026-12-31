@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 
+from .compaction import archive_observation
+
 
 MISSING_FIXTURE = "MissingFixture"  # usually its pytest plugin is not installed
 
@@ -260,8 +262,6 @@ def filter_pytest_log(
 
     archive_note = ""
     if obs_archive_dir is not None:
-        from .compaction import archive_observation
-
         safe_tid = re.sub(r"[^A-Za-z0-9._-]+", "_", turn_id or "latest").strip("._-") or "latest"
         filename = f"pytest_{safe_tid}"[:120] + ".log"
         vpath = archive_observation(obs_archive_dir, filename, raw_log)

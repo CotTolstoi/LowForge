@@ -52,6 +52,8 @@ from .mcp_tools import McpTools
 from .skills import Skills
 from .test_tools import TestTools
 
+_CODE_ROOT = str(Path(__file__).resolve().parents[2])
+
 sys.dont_write_bytecode = True
 
 MAX_FRAME_BYTES = 16 * 1024 * 1024
@@ -226,6 +228,18 @@ class _Capture:
         if dropped:
             written = written[:self.KEEP] + f"\n[... {dropped} bytes left out ...]\n".encode() + written[self.KEEP:]
         return written.decode("utf-8", "replace")
+
+
+def _hide_own_package() -> None:
+    """Code of the project must get its own package `router`, or an ImportError, never the one of LowForge.
+
+    LowForge's modules stay alive through the names that this module imported, so nothing below may import them late.
+    """
+    for name in [name for name in sys.modules if name == "router" or name.startswith("router.")]:
+        del sys.modules[name]
+    if Path(_CODE_ROOT).name not in ("site-packages", "dist-packages"):
+        sys.path[:] = [path for path in sys.path if path != _CODE_ROOT]
+    importlib.invalidate_caches()
 
 
 def _run_repl_child(
@@ -581,6 +595,7 @@ class ForkServer:
                         if sp in sys.path:
                             sys.path.remove(sp)
                         sys.path.insert(0, sp)
+                _hide_own_package()
 
                 if kind == "repl":
                     _run_repl_child(child_end, self.workspace, self.skills, self.run_dir, self.host_socket, revision)
@@ -831,32 +846,31 @@ class ForkServerClient:
         self.ctrl_parent, ctrl_child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self.cancel_parent, cancel_child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self._lock = threading.Lock()
+        # Started from the folder of LowForge: from the project's folder, a package `router` of the project would be loaded instead.
         cmd = [
             sys.executable,
             "-m",
             "router.repl.fork_server",
+            "--cwd",
+            os.getcwd(),
             "--ctrl-fd",
             str(ctrl_child.fileno()),
             "--cancel-fd",
             str(cancel_child.fileno()),
             "--workspace",
-            str(workspace),
+            os.path.abspath(workspace),
             "--skills",
-            str(skills),
+            os.path.abspath(skills),
             "--run-dir",
-            str(run_dir),
+            os.path.abspath(run_dir),
             "--host-socket",
-            str(host_socket),
+            os.path.abspath(host_socket),
         ]
-        repo_root = str(Path(__file__).resolve().parents[2])
-        env = dict(os.environ)
-        existing_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
         self.proc = subprocess.Popen(
             cmd,
             pass_fds=(ctrl_child.fileno(), cancel_child.fileno()),
             close_fds=True,
-            env=env,
+            cwd=_CODE_ROOT,
         )
         ctrl_child.close()
         cancel_child.close()
@@ -899,11 +913,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ctrl-fd", type=int, required=True)
     parser.add_argument("--cancel-fd", type=int, default=-1)
+    parser.add_argument("--cwd", type=Path)
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--skills", type=Path, required=True)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--host-socket", type=Path, required=True)
     args = parser.parse_args()
+    if args.cwd is not None:
+        os.chdir(args.cwd)
 
     _enable_child_subreaper()
     gc.collect()

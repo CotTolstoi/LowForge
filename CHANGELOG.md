@@ -5,6 +5,7 @@ All notable changes to LowForge are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Projects with their own `router` package did not work:** LowForge's sandbox loaded the project's package instead of its own, so every call restarted the sandbox and no test could run. Both are now kept apart, and the project no longer sees LowForge's package either.
 - **Other processes in a container could be ended:** when LowForge itself ran inside a Docker container, for example when its own tests ran there, the clean-up of leftover test processes ended every process it could, not only its own. It now does this only in the container that was started for the sandbox.
 
 ## [1.7.16] - 2026-12-31
