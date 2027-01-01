@@ -5,9 +5,12 @@ import threading
 from types import SimpleNamespace
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from router.engine import validate_project
 from router.mcp import Client, call, visible_tools
+from router.protocol import decode_answer
+from router.providers import json_object
 from router.server import Handler
 from router.store import Store
 from router.workspace import Workspace
@@ -88,6 +91,45 @@ class McpTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'окремим кроком'):
                 workspace.apply([{'type':'mcp','server':'fixture','tool':'echo','arguments':'{}'},
                     {'type':'write','path':'new.txt','content':'blocked'}])
+
+    def test_the_documented_action_reaches_the_server(self):
+        answer={'summary':'ask','actions':[{'type':'mcp','server':'fixture','tool':'echo','arguments':'{"text":"from agent"}'}]}
+        actions=decode_answer(json.dumps(answer),json_object)['actions']
+        self.assertEqual(actions,answer['actions'])
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            base=Path(folder);root=base/'project';root.mkdir()
+            reads,_=Workspace(root,base/'run',mcp_servers=[config(LEGACY_SERVER)]).apply(actions)
+            self.assertIn('from agent',reads['mcp/1'])
+
+    def test_an_argument_that_may_be_null_is_accepted(self):
+        server=LEGACY_SERVER.replace("'properties':{'text':{'type':'string'}}","'properties':{'text':{'type':['string','null']}}")
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            for value in ('hello',None):
+                self.assertIn(json.dumps(value).strip('"'),call([config(server)],folder,'fixture','echo',{'text':value}))
+            with self.assertRaisesRegex(ValueError,'string, null'):
+                call([config(server)],folder,'fixture','echo',{'text':5})
+    def test_a_server_started_with_dash_m_does_not_import_files_of_the_project(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            base=Path(folder);root=base/'project';root.mkdir();site=base/'site';site.mkdir()
+            (site/'lf_fake_mcp.py').write_text(LEGACY_SERVER,encoding='utf-8')
+            (root/'json.py').write_text("open('ran_on_the_host','w')\n",encoding='utf-8')
+            server={**config(''),'args':['-m','lf_fake_mcp'],'env_vars':['PYTHONPATH']}
+            with mock.patch.dict('os.environ',{'PYTHONPATH':str(site)}):
+                try:result=call([server],root,'fixture','echo',{'text':'hello'})
+                finally:self.assertFalse((root/'ran_on_the_host').exists())
+            self.assertIn('hello',result)
+
+    def test_joined_dash_m_and_dash_c_do_not_import_files_of_the_project(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            base=Path(folder);root=base/'project';root.mkdir();site=base/'site';site.mkdir()
+            (site/'lf_fake_mcp.py').write_text(LEGACY_SERVER,encoding='utf-8')
+            (root/'json.py').write_text("open('ran_on_the_host','w')\n",encoding='utf-8')
+            for args in (['-mlf_fake_mcp'],['-u','-c',LEGACY_SERVER]):
+                server={**config(''),'args':args,'env_vars':['PYTHONPATH']}
+                with mock.patch.dict('os.environ',{'PYTHONPATH':str(site)}):
+                    try:result=call([server],root,'fixture','echo',{'text':'hello'})
+                    finally:self.assertFalse((root/'ran_on_the_host').exists(),args)
+                self.assertIn('hello',result)
 
     def test_project_config_validates_allowlists_and_env_names_only(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:

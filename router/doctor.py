@@ -187,6 +187,10 @@ def run_doctor(
                     docker_detail["repl_image_present"] = img_proc.returncode == 0
                     if img_proc.returncode != 0:
                         docker_status = "warn"
+                else:
+                    docker_status = "warn"
+                    docker_detail["message"] = ("LOWFORGE_REPL_IMAGE is not set, so runs have no sandbox: test commands run "
+                                                "directly on this machine. Set it in every shell that starts LowForge.")
             else:
                 docker_detail["error"] = (proc.stderr or proc.stdout or "").strip()[:240]
                 docker_status = "warn"

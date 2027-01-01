@@ -282,7 +282,7 @@ class Progress:
                 "to reduce round trips."
             )
         waiting = not self.reviewing or self.patches_applied > 0
-        if waiting and self.repl_turns_since_patch >= self.exploration_limit and not self.passing_test_since_patch:
+        if waiting and self.patches_applied == 0 and self.repl_turns_since_patch >= self.exploration_limit:
             notices.append(f"{self.repl_turns_since_patch} exploration turns without a patch. "
                            "Synthesize findings and submit your next patch batch or report the blocker.")
         if waiting and self.patches_applied == 0:

@@ -33,6 +33,7 @@ def main() -> None:
         responses = {}
         try:
             session.start()
+            session.sandbox_ready()
             commands = [
                 "lf.skills.list()",
                 'len(lf.skills.load("monolith_refactor"))',

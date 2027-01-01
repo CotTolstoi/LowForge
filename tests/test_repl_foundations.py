@@ -477,6 +477,7 @@ def test_repl_prompt_prunes_unused_optional_sdk_docs():
     assert "Batch related source reads" in prompt
     assert "3–4 files per submit_actions call" in prompt
     assert "Never call pytest.main(...) or run pytest through subprocess" in prompt
+    assert "Auto Fast Gate already passed" not in prompt  # it checks syntax only and never runs a test
     assert "lf.lsp:" in code_prompt({}, repl=True, repl_capabilities={"lsp": True})
     assert "lf.mcp:" in code_prompt({}, repl=True, repl_capabilities={"mcp": True})
     assert "lf.skills:" in code_prompt({}, repl=True, repl_capabilities={"skills": True})
@@ -896,6 +897,7 @@ def test_live_daemon_namespace_timeout_and_cancel(tmp_path: Path) -> None:
         assert blob in client.request("exec", code="lf.blobs.list()")["stdout"]
         (tmp_path / "test_background.py").write_text("def test_value():\n    assert 42 == 42\n", encoding="utf-8")
         start = client.request("exec", code="print(lf.test.start())", workspace_rev="r2")
+        assert start["stdout"].strip() in client.request("poll", job_id=start["job_id"] or "f" * 32)["error"]["message"]
         digest = client.request("poll", job_id=start["stdout"].strip())
         assert digest["test_digests"][0]["workspace_rev"] == "r2"
         assert digest["test_digests"][0]["passed"] == 1

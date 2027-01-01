@@ -10,6 +10,8 @@ import tempfile
 import time
 import warnings
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -35,8 +37,10 @@ PLUGIN = '''import json, os
 _out = open(os.environ["LF_RESULTS"], "a", buffering=1, encoding="utf-8")
 _start = os.getcwd()  # a test may change the folder later
 _root = [_start]
+_collect_failed = [False]
 def pytest_configure(config):
     _root[0] = str(config.rootpath)
+    config.option.maxfail = 0  # many older failures must not keep the run from reaching a new one
 def _write(kind, nodeid):
     name, sep, test = nodeid.partition("::")
     try:
@@ -55,7 +59,11 @@ def pytest_runtest_logreport(report):
         _write("passed", report.nodeid)
 def pytest_collectreport(report):
     if report.failed:
+        _collect_failed[0] = True
         _write("failed", report.nodeid)
+def pytest_sessionfinish(session, exitstatus):
+    if exitstatus in (0, 1) and not (session.shouldfail or session.shouldstop or _collect_failed[0]):
+        open(_out.name + ".ended", "w").close()
 '''
 
 RUN = '''import os as _lf_os
@@ -95,25 +103,36 @@ class Results:
     passed: set[str] = field(default_factory=set)
     failed: dict[str, str] = field(default_factory=dict)  # test id -> its file
     running: dict[str, str] = field(default_factory=dict)  # started, but not finished
+    ended: bool = False  # the last run reached all of its tests
     options: str = ""  # more pytest options for these runs
     only: str = ""  # the tests to run, as pytest's -k expects them
 
     def add(self, lines: str) -> None:
+        attempt_failed: set[str] = set()
+        attempt_passed: set[str] = set()
         for line in lines.splitlines():
             try:
                 kind, name, test = json.loads(line)
             except (TypeError, ValueError):
                 continue  # The last line may be cut off.
             if isinstance(name, str) and isinstance(test, str):
-                if kind == "passed":
-                    self.passed.add(name + test)
-                    self.failed.pop(name + test, None)  # The tests were repeated in a writable copy of the project.
+                key = name + test
+                if kind == "passed":  # a running test may still have failed, in another of its subtests
+                    self.passed.add(key)
+                    attempt_passed.add(key)
+                    if key not in self.running:
+                        self.failed.pop(key, None)  # Unittest log or older record without started/finished.
                 elif kind == "failed":
-                    self.failed[name + test] = name
+                    self.failed[key] = name
+                    attempt_failed.add(key)
                 elif kind == "started":
-                    self.running[name + test] = name
+                    self.running[key] = name
+                    attempt_failed.discard(key)
+                    attempt_passed.discard(key)
                 elif kind == "finished":
-                    self.running.pop(name + test, None)
+                    self.running.pop(key, None)
+                    if key in attempt_passed and key not in attempt_failed:
+                        self.failed.pop(key, None)  # Repeated in a writable copy and passed without subtest failures.
 
 
 _UNITTEST_NAME = re.compile(r"^\s*(?:(?:FAIL|ERROR): )?(\S+) \(([\w.]+)\)")
@@ -179,6 +198,7 @@ def _run(container: Any, revision: str, files: list[str] | None, limit: int, res
     if not (container.artifacts / name).is_symlink():
         record = container.artifacts / name / "results.jsonl"
         results.running.clear()
+        results.ended = record.with_name(record.name + ".ended").is_file()
         results.add(_read(record))
         # The run was stopped inside a test. It hangs if it had enough time; the original project decides whether it always did.
         if results.running and time.time() - record.lstat().st_mtime >= HANGING:
@@ -198,8 +218,18 @@ def _related_tests(workspace: Any) -> list[str]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # e.g. invalid escape sequences in the project's own code
         tests = ImportGraph(Path(workspace.work)).dependent_tests(changed, nearest_first=True)
-    return [name for name in tests if name in workspace.before
-            and (name.rsplit("/", 1)[-1].startswith("test") or name.endswith("_test.py"))][:MAX_RELATED]
+    tests = [name for name in tests if name in workspace.before
+             and (name.rsplit("/", 1)[-1].startswith("test") or name.endswith("_test.py"))]
+    # Often all tests import the whole package. Those named like a changed file tell the most in the short time.
+    stems = {_stem(name) for name in changed}
+    return sorted(tests, key=lambda test: not any(stem == _stem(test) or len(stem) > 3 and stem in _stem(test)
+                                                  or len(_stem(test)) > 3 and _stem(test) in stem for stem in stems))[:MAX_RELATED]
+
+
+def _stem(name: str) -> str:
+    """"users" for app/users.py, app/users/__init__.py and tests/test_users.py."""
+    path = PurePosixPath(name)
+    return (path.parent.name if path.stem == "__init__" else path.stem).lower().removeprefix("test_").removesuffix("_test")
 
 
 def _documented(workspace: Any) -> list[str]:
@@ -240,8 +270,9 @@ def _overlays(workspace: Any, folder: Path) -> dict[str, Path] | None:
         if name not in workspace.before or not (Path(workspace.work) / name).is_file():
             return None
         copy = folder / str(index)
-        copy.write_bytes((Path(workspace.root) / name).read_bytes())
-        copy.chmod(0o644)
+        source = Path(workspace.root) / name
+        copy.write_bytes(source.read_bytes())
+        copy.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
         result[name] = copy
     return result
 
@@ -273,12 +304,13 @@ def _time_limit(session: Any) -> int:
     return TIME_LIMIT
 
 
-def _run_before(session: Any, workspace: Any, revision: str, files: list[str], limit: int, results: Results) -> None:
-    """Run test files on the original project, in a sandbox of its own."""
+@contextmanager
+def _own_sandbox(session: Any, workspace: Any, original: bool = True) -> Iterator[Any]:
+    """A new sandbox with the original project, or with the changed one."""
     with tempfile.TemporaryDirectory(dir=session.container.session, prefix="baseline-") as name:
         folder = Path(name)
         folder.chmod(0o755)
-        overlays = _overlays(workspace, folder)
+        overlays = _overlays(workspace, folder) if original else {}
         project = session.container.workspace if overlays is not None else _original_copy(workspace, folder)
         baseline = type(session.container)(project, session.container.skills, folder / "run",
                                            session.container.image, overlays=overlays)
@@ -288,9 +320,7 @@ def _run_before(session: Any, workspace: Any, revision: str, files: list[str], l
             baseline.client.check_stop = client.check_stop  # so that cancelling the run also stops this check
         try:
             baseline.start()
-            # Tests known to write into the project start in a writable copy at once. Trying the read-only one first
-            # doubles their time, and slow tests then gave no result before the time limit.
-            _run(baseline, revision, files, limit, results, (session.container.artifacts / "tests-write-into-project").is_file())
+            yield baseline
         finally:
             try:
                 baseline.close()
@@ -298,7 +328,50 @@ def _run_before(session: Any, workspace: Any, revision: str, files: list[str], l
                 baseline.release_sockets()
 
 
-FAILED_LINE = re.compile(r"(?m)^(?:FAILED|ERROR) ([^\s:]+\.py)(::\S+)?")
+def _run_before(session: Any, workspace: Any, revision: str, files: list[str], limit: int, results: Results,
+                original: bool = True) -> None:
+    """Run test files on the original project, or on the changed one in the same way."""
+    with _own_sandbox(session, workspace, original) as baseline:
+        # Tests known to write into the project start in a writable copy at once. Trying the read-only one first
+        # doubles their time, and slow tests then gave no result before the time limit.
+        _run(baseline, revision, files, limit, results, (session.container.artifacts / "tests-write-into-project").is_file())
+
+
+IMPORTS = """import json as _lf_json
+_lf_errors = {{}}
+for _lf_name in {paths!r}:
+    try:
+        lf.test.smoke_imports([_lf_name])
+    except RuntimeError as _lf_error:
+        _lf_text = str(_lf_error)
+        _lf_errors[_lf_name] = "timeout" if "(exit 124," in _lf_text else (_lf_text.partition("): ")[2] or "no message")
+print(_lf_json.dumps(_lf_errors))
+"""
+
+
+def imports_failed_before(session: Any, workspace: Any, revision: str, paths: list[str]) -> bool:
+    """Whether every failing changed file cannot be imported for the same reason as on the original project."""
+    def errors(container: Any, names: list[str]) -> dict[str, str] | None:
+        response = container.request("exec", code=IMPORTS.format(paths=names), workspace_rev=revision, timeout_sec=120)
+        if response.get("status") != "ok":
+            return None
+        lines = str(response.get("stdout", "")).splitlines()
+        try:
+            data = json.loads(lines[-1] if lines else "{}")
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    now = errors(session.container, paths)
+    if not now or any(name not in workspace.before or reason == "timeout" for name, reason in now.items()):
+        return False
+    with _own_sandbox(session, workspace) as baseline:
+        before = errors(baseline, list(now))
+    return before is not None and all(before.get(name) == reason for name, reason in now.items())
+
+
+# The parameters of a test, as in "test_x[a - b]", may contain spaces.
+FAILED_LINE = re.compile(r"(?m)^(?:FAILED|ERROR) ([^\s:]+\.py)(::(?:[^\s\[]+\[.*?\](?= - |$)|\S+))?")
 
 
 def failed_before(session: Any, workspace: Any, revision: str, log: str, known: dict[str, Results]) -> tuple[list[str], bool]:
@@ -352,7 +425,10 @@ def _broken_and_left_out(session: Any, workspace: Any, revision: str, limit: int
 
 
 def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | None:
-    """Ids of existing tests broken by the change; None when nothing could be compared."""
+    """Ids of existing tests broken by the change; None when nothing could be compared.
+
+    session.old_tests gets the revision, how many unchanged existing tests pass, and whether all of them were reached.
+    """
     limit = _time_limit(session)
     if limit < 10:
         return None
@@ -375,10 +451,16 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
     if now.failed and not now.passed and not any("::" in test for test in now.failed):  # no file could be loaded
         now = Results(options=KEEP_WARNINGS)
         left = limit - _run(session.container, revision, related or everything, limit, now)
+    whole = not related and not project
     if related and left >= 10 and not django:
         _run(session.container, revision, everything, int(left), now)
+        whole = not project
+    whole = whole and now.ended
     if seen := _not_reached(session, workspace, revision, now):
         _run(session.container, revision, seen, min(SEEN_LIMIT, limit), now)
+        whole = whole and now.ended
+    unchanged = workspace.before.keys() - set(workspace.changes())
+    session.old_tests = revision, sum(test.partition("::")[0] in unchanged for test in now.passed), whole
     broken = _compare(session, workspace, revision, limit, now)
     more = _broken_and_left_out(session, workspace, revision, limit, now)
     return sorted({*(broken or ()), *more}) if more else broken
@@ -400,9 +482,10 @@ def _compare(session: Any, workspace: Any, revision: str, limit: int, now: Resul
     suspects = {test: name for test, name in now.failed.items() if name in files and used_to_pass(test)}
     if not suspects:
         return [] if before.passed or now.passed else None
-    # Run them once more in the same way as on the original project: a flaky or order-dependent test proves nothing.
+    # Run them once more in the same way as on the original project: a flaky or order-dependent test proves nothing,
+    # and the model's own checks may have left variables, files or a server behind in its sandbox.
     again = Results(options=now.options, only=now.only)
-    _run(session.container, revision, list(dict.fromkeys(suspects.values())), limit + REPEAT_EXTRA, again)
+    _run_before(session, workspace, revision, list(dict.fromkeys(suspects.values())), limit + REPEAT_EXTRA, again, original=False)
     if not (again.passed or again.failed):
         return None
     return sorted(suspects.keys() & again.failed.keys())

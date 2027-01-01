@@ -113,4 +113,5 @@
 - Інші tests/test_*.py — offline перевірки API, router, workspace, context, verification, budgets, MCP/LSP, streaming і benchmark tooling; tests/ui_e2e.js — UI E2E.
 - tools/dev/build_beta.py — пакує application-файли з Git і генерує START.bat, README та build manifest; вимагає чистого checkout.
 - tools/dev/lowforge-dev.ps1 — команди status/start/check для локальної розробницької Git-гілки.
+- tools/dev/run_tests.py — запускає кожен tests/test_*.py окремим процесом pytest, кілька одночасно (`-j N`); решта аргументів іде до pytest.
 - tools/dev/run_offline_container.ps1 — запуск контейнерної offline перевірки.

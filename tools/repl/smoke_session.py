@@ -92,6 +92,7 @@ def main() -> None:
                           {"python": [sys.executable, "-u", "-c", RICH_SERVER]}, 10)
         try:
             session.start()
+            session.sandbox_ready()
             session.enter_phase(0, "a")
             assert session.verification.collected == 1
             result = session.container.request("exec", code=(

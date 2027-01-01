@@ -60,6 +60,20 @@ def test_a_real_failure_in_the_copy_is_still_a_failure(tmp_path):
     assert digest.failure_groups[0].location.startswith("test_pkg.py")
 
 
+def test_the_time_limit_does_not_discard_what_passed_in_the_copy(tmp_path):
+    slow = "import time\ndef test_value(): pass\ndef test_other(): assert 0\ndef test_slow(): time.sleep(99)\n"
+    tools, _, _ = make(tmp_path, slow)
+    digest = tools._run(["test_pkg.py"], None, 5, 20, "rev", "t1")
+    assert (digest.passed, digest.failed) == (1, 1) and "Until then 1 passed and 1 failed" in digest.filtered_log
+    assert "Run them again" not in digest.filtered_log
+
+
+def test_a_copy_that_did_not_get_further_is_not_used(tmp_path):
+    tools, _, _ = make(tmp_path, "import time\ndef test_value(): time.sleep(99)\n")
+    digest = tools._run(["test_pkg.py"], None, 5, 15, "rev", "t1")
+    assert digest.passed == 0 and digest.only_missing_files and "the next run starts in one" in digest.filtered_log
+
+
 def test_a_project_that_is_too_large_is_not_copied(tmp_path, monkeypatch):
     tools, _, run = make(tmp_path)
     monkeypatch.setattr(test_tools, "MAX_COPY_FILES", 1)

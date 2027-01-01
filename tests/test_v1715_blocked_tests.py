@@ -27,7 +27,6 @@ def test_a_change_that_was_called_finished_is_delivered(drive):  # noqa: F811
     [PATCH, RUN, FINISH, submit(edit("return 2", "return 3")), BLOCKED, BLOCKED],  # changed since
     [BLOCKED, BLOCKED],
     [PATCH, FINISH, py("print(lf.test.run(targets=['tests/test_a.py']))"), BLOCKED, BLOCKED],  # the tests are not what is in the way
-    [PATCH, FINISH, BLOCKED, BLOCKED],  # nothing was ever tested
 ])
 def test_other_blockers_still_end_the_run_without_a_delivery(drive, steps):  # noqa: F811
     result = drive(steps, FILES)

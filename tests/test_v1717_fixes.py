@@ -4,12 +4,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
 from router.repl import lf_repl_daemon as daemon
 from router.repl import test_tools
 from router.repl.blob_store import BlobStore
+from tests.test_v174_run_lifecycle import FINISH, GOOD, SUITE, submit
+from tests.test_v174_web_server import APP, edit, web  # noqa: F401
 
 SANDBOX = b"/sbin/docker-init\0--\0python\0-m\0router.repl.lf_repl_daemon\0"
 
@@ -144,3 +148,29 @@ def test_a_run_that_only_the_read_only_project_stopped_says_nothing(tmp_path, mo
     second = tools.run(targets=["test_b.py"], scope="selected")  # in the copy: now the result counts, whatever it is
     assert second.failed == first.failed and not second.only_missing_files
     assert folders[0] == tools.workspace and folders[1] != tools.workspace
+
+
+@pytest.mark.parametrize("sandbox", [True, False])
+@pytest.mark.parametrize("approve", [True, False])
+def test_the_user_decides_about_a_change_whose_final_checks_fail(web, monkeypatch, sandbox, approve):  # noqa: F811
+    asked, real = [], web.engine._publication_allowed
+
+    def allowed(run, workspace, stop, log):
+        def user():
+            while web.store.get("run", run["id"])["status"] != "awaiting_approval":
+                time.sleep(0.02)
+            asked.append(web.get("/api/run?id=" + run["id"])["run"]["verification_status"])
+            web.post("/api/publication", {"id": run["id"], "approve": approve})
+        threading.Thread(target=user, daemon=True).start()
+        return real(run, workspace, stop, log)
+
+    monkeypatch.setattr(web.engine, "_publication_allowed", allowed)
+    options = {}
+    if not sandbox:
+        monkeypatch.delenv("LOWFORGE_REPL_IMAGE")
+        options["model_options"] = {"code_protocol": "json", "response_protocol": "native"}
+    web.project(commands="{python} no_such_script.py", publish_approval=True, **options)
+    run = web.run(submit(edit("return 1", "return 2")), *([SUITE, GOOD] if sandbox else []), *[FINISH] * 5)
+    assert asked == ["unverified"], run.get("error")
+    assert run["status"] == ("done" if approve else "stopped") and run["verification_status"] == "unverified"
+    assert (web.app() != APP) is approve

@@ -122,11 +122,12 @@ def _output_parents(name):
 class _CodeFolders:
     """Folders with the name of an output folder that belong to a project, given all of its files."""
 
-    def __init__(self, names=(), only=False):
+    def __init__(self, names=(), only=False, skip_envs=True):
         self.files = {name for name in names if _output_parents(name)}
         self.folders = {folder for name in self.files for folder in _output_parents(name)}
         self.only = only  # nothing else in these folders belongs to the project, for example a build beside a script
         self.inside = {name[:i] for name in self.files for i, char in enumerate(name) if char == '/'}
+        self.skip_envs = skip_envs
 
 
 def _git_files(root, folders, *options):
@@ -355,7 +356,7 @@ def _too_large(name: str, size: int) -> bool:
     return size > _size_limit(name) and name.lower().endswith(_SOURCE_SUFFIXES)
 
 
-def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=None, links=None):
+def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=None, links=None, unreadable=None):
     """Single-pass os.scandir traversal returning (entries, oversized_assets).
 
     entries maps relative POSIX path -> (abs_path_str, size, mtime_ns, ctime_ns, ino).
@@ -384,10 +385,26 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=
                 raw = list(it)
         except OSError:
             return
+        if rel_prefix and code.skip_envs:
+            names = {entry.name.lower() for entry in raw}
+            if names & {'pyvenv.cfg', 'bin', 'scripts', 'conda-meta'}:
+                has_lib = False
+                for entry in raw:
+                    if entry.name.lower() == 'lib':
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                has_lib = True
+                                break
+                        except OSError:
+                            pass
+                if has_lib and is_environment(abs_dir):
+                    return  # a Python environment, whatever its name: its packages are not files of the project
         dirs = []
         file_items = []
         for entry in raw:
             name = entry.name
+            if not name.isascii() and name != name.encode('utf-8', 'replace').decode():
+                continue  # the bytes of this name are no UTF-8, so no report or message could hold it
             if _is_entry_linked(entry):
                 if links is not None:
                     links.add(f'{rel_prefix}/{name}' if rel_prefix else name)
@@ -434,6 +451,12 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=
                 st = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
+            if not stat.S_ISREG(st.st_mode):
+                continue  # a socket, a pipe, or a device
+            if not os.access(entry.path, os.R_OK):
+                if unreadable is not None:
+                    unreadable.append(rel)
+                continue
             size = st.st_size
             if _too_large(name, size):
                 if strict_limits:
@@ -474,7 +497,11 @@ def file_paths(root, *, skipped=None, strict_limits=False):
 
 def files(root, *, skipped=None, strict_limits=False):
     entries, _ = _scan_entries(root, skipped=skipped, strict_limits=strict_limits)
-    return {rel: _hash_file(Path(src_path), size) for rel, (src_path, size, _mt, _ct, _ino) in entries.items()}
+    hashes = {}
+    for rel, (src_path, size, _mt, _ct, _ino) in entries.items():
+        with contextlib.suppress(FileNotFoundError):  # deleted since the scan
+            hashes[rel] = _hash_file(Path(src_path), size)
+    return hashes
 
 
 def encode_like(path, text):
@@ -610,6 +637,19 @@ def atomic(path, data):
             os.unlink(tmp)
 
 
+def _prune_empty_parents(path: Path, root: Path, needed_cf: set[str]) -> None:
+    parent = path.parent
+    while parent != root and parent.is_dir() and not linked(parent):
+        rel_cf = parent.relative_to(root).as_posix().casefold()
+        if rel_cf not in needed_cf and not any(rel_cf.startswith(name + '/') for name in needed_cf):
+            break
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+
 class Workspace:
     def __init__(self, root, folder, language_servers=None, mcp_servers=None):
         self.root = Path(root).resolve()
@@ -621,7 +661,11 @@ class Workspace:
         if self.folder.is_relative_to(self.root) or self.root.is_relative_to(self.folder):
             raise ValueError('Папка даних роутера має бути поза проєктом')
         links = set()
-        entries, oversized_assets, self.oversized_skipped = _open_project(self.root, links=links)
+        unreadable = []
+        entries, oversized_assets, self.oversized_skipped = _open_project(self.root, links=links, unreadable=unreadable)
+        self.unreadable_skipped = sorted(set(unreadable))
+        if unreadable:
+            atomic(self.folder / 'unreadable.json', json.dumps(self.unreadable_skipped, ensure_ascii=False).encode())
         self._remember_code_folders([*entries, *(rel for rel, _ in oversized_assets)])
         self._source_oversized = frozenset(self.oversized_skipped)
         self._index_cache_key=None
@@ -639,13 +683,17 @@ class Workspace:
         work_str = str(self.work)
         created_dirs = {work_str}
         work_stats = {}
-        for rel, (src_str, _sz, _mt, _ct, _ino) in entries.items():
+        for rel, (src_str, _sz, _mt, _ct, _ino) in list(entries.items()):
             dst_str = os.path.join(work_str, *rel.split('/'))
             parent_str = os.path.dirname(dst_str)
             if parent_str not in created_dirs:
                 os.makedirs(parent_str, exist_ok=True)
                 created_dirs.add(parent_str)
-            shutil.copy2(src_str, dst_str)
+            try:
+                shutil.copy2(src_str, dst_str)
+            except FileNotFoundError:  # a temporary file that is already gone
+                del entries[rel]
+                continue
             wst = os.lstat(dst_str)
             work_stats[rel] = (wst.st_size, wst.st_mtime_ns, wst.st_ctime_ns, wst.st_ino)
         for rel, src_str in oversized_assets:
@@ -654,11 +702,15 @@ class Workspace:
             if parent_str not in created_dirs:
                 os.makedirs(parent_str, exist_ok=True)
                 created_dirs.add(parent_str)
-            shutil.copy2(src_str, dst_str)
+            try:
+                shutil.copy2(src_str, dst_str)
+            except FileNotFoundError:
+                continue
         self._copy_links(links)
         if len(entries) <= LAZY_HASH_THRESHOLD:
             self._lazy_mode = False
-            self.before = {rel: _hash_file(Path(src_str), sz) for rel, (src_str, sz, _mt, _ct, _ino) in entries.items()}
+            # Of the copies: a file that the user saves while the project is copied must not count as changed by the run.
+            self.before = {rel: _hash_file(self.work / rel, work_stats[rel][0]) for rel in entries}
             self._root_stats = {}
             self._work_stats = {}
             self._baseline_hashes = dict(self.before)
@@ -713,8 +765,8 @@ class Workspace:
         A check may build into such a folder or clean it: only what an edit writes or deletes there is part of the change.
         `edited` tells for each such file whether the edit left it there; None: unknown, after an interruption."""
         self._output_files = [name for name in names if _output_parents(name)], dict(edited or {})
-        _CODE_FOLDERS[str(self.root)] = _CodeFolders(self._output_files[0], only=True)
-        _CODE_FOLDERS[str(self.work)] = _CodeFolders([*self._output_files[0], *self._output_files[1]], only=True)
+        _CODE_FOLDERS[str(self.root)] = _CodeFolders(self._output_files[0], only=True, skip_envs=True)
+        _CODE_FOLDERS[str(self.work)] = _CodeFolders([*self._output_files[0], *self._output_files[1]], only=True, skip_envs=False)
         if any(self._output_files):
             atomic(self.folder / 'output_files.json', json.dumps(self._output_files, ensure_ascii=False).encode())
 
@@ -1226,12 +1278,15 @@ class Workspace:
         encoded={name: encode_like(safe(self.work, name), content) for name, content in pending.items() if content is not None}
         for name in pending:
             self.accept(name)
-        for name, content in pending.items():
+        needed_work_cf = {name.casefold() for name, content in pending.items() if content is not None}
+        ordered = [item for item in pending.items() if item[1] is None] + [item for item in pending.items() if item[1] is not None]
+        for name, content in ordered:
             started=time.monotonic()
             path = safe(self.work, name)
             if content is None:
                 if path.exists():
                     path.unlink()
+                    _prune_empty_parents(path, self.work, needed_work_cf)
             else:
                 atomic(path, encoded[name])
             self.edited(name)
@@ -1436,6 +1491,8 @@ class Workspace:
         self.mcp_servers=list(mcp_servers or [])
         self._mcp_catalog_cache={}
         self.oversized_skipped=[]
+        skipped=self.folder / 'unreadable.json'
+        self.unreadable_skipped=json.loads(skipped.read_text(encoding='utf-8')) if skipped.is_file() else []
         self._lazy_mode=False
         self._root_stats={}
         self._work_stats={}
@@ -1506,6 +1563,7 @@ class Workspace:
         def content(path):return path.read_bytes() if path.is_file() else None
         left=[name for name in self._differences() if name not in changed or content(self.delivered(name))!=content(safe(self.work,name))]
         warnings=[f'Не перенесено те, що перевірка змінила в папці збірки: {name}' for name in left[:10]]
+        warnings.extend(f'Unreadable project file skipped: {name}' for name in getattr(self, 'unreadable_skipped', ())[:20])
         for name in changed:
             path=self.delivered(name)
             if not path.is_file():continue
@@ -1554,12 +1612,18 @@ class Workspace:
                 st = copy.lstat() if copy.is_file() and not linked(copy) else None
                 if st and (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino) == self._work_stats[rel]:
                     cached = _hash_file(copy, st.st_size)
-            if cached is None or _hash_file(Path(path_str), sz) != cached:
+            try:
+                same = cached is not None and _hash_file(Path(path_str), sz) == cached
+            except FileNotFoundError:
+                same = False
+            if not same:
                 drift.add(rel)
         return drift
 
     def publish(self):
         changed = self.changes()
+        # Deleted files go first, because a new one may need their place: a folder, or the same name in other letter case.
+        removed = [name for name in changed if not self.delivered(name).is_file()]
         drift = self._source_drift()
         conflicts = sorted(drift.intersection(changed))
         if conflicts:
@@ -1567,34 +1631,53 @@ class Workspace:
                              '. Робочу копію збережено.')
         # Other files that changed are left alone, but the checks ran without them, so the caller reports the change as unverified.
         self.source_drift = sorted(drift)
+        removed_cf = {old.casefold() for old in removed}
+        needed_cf = {name.casefold() for name in changed if name not in removed}
         for name in changed:
             path = safe(self.root, name)
-            if path.exists() and name not in self.before:
+            replaced_dir = path.is_dir() and all(
+                item.relative_to(self.root).as_posix().casefold() in removed_cf
+                for item in path.rglob('*') if not item.is_dir())
+            if path.exists() and name not in self.before and not replaced_dir and not any(
+                    name.casefold() == old.casefold() and path.samefile(safe(self.root, old)) for old in removed):
                 raise ValueError('Конфлікт із наявним файлом: ' + name)
         self.backup.mkdir(parents=True, exist_ok=True)
         journal = {'state': 'prepared', 'root': str(self.root), 'changed': changed,
-                   'existed': [n for n in changed if safe(self.root, n).exists()]}
+                   'existed': [n for n in changed if n in self.before and safe(self.root, n).exists()]}
         for name in journal['existed']:
             dest = safe(self.backup, name, copy=True)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(safe(self.root, name), dest)
         atomic(self.folder / 'publication.json', json.dumps(journal, ensure_ascii=False).encode())
         applied = []
+        created_dirs = set()
         try:
-            for name in changed:
+            for name in removed + [name for name in changed if name not in removed]:
                 dest, source = safe(self.root, name), self.delivered(name)
                 applied.append(name)
-                if source.exists():
+                if source.is_file():
+                    parent = dest.parent
+                    while parent != self.root and not parent.exists():
+                        created_dirs.add(parent)
+                        parent = parent.parent
                     atomic(dest, source.read_bytes())
                 elif dest.exists():
                     dest.unlink()
+                    _prune_empty_parents(dest, self.root, needed_cf)
         except Exception:
             for name in reversed(applied):
                 dest = safe(self.root, name)
                 if name in journal['existed']:
                     atomic(dest, safe(self.backup, name, copy=True).read_bytes())
-                elif dest.exists():
+                elif dest.is_file():
                     dest.unlink()
+                    parent = dest.parent
+                    while parent in created_dirs and parent.is_dir() and not linked(parent):
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            break
+                        parent = parent.parent
             journal['state'] = 'rolled_back'
             atomic(self.folder / 'publication.json', json.dumps(journal).encode())
             raise

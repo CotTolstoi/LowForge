@@ -32,6 +32,32 @@ def child_environment(extra=None):
     return env
 
 
+def uses_cwd_on_sys_path(args):
+    """True when Python argv runs a module (-m), inline code (-c), or stdin (-)."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg in ('-W', '-X', '--check-hash-based-pycs'):
+            skip = True
+            continue
+        if arg == '--':
+            return False
+        if arg == '-':
+            return True
+        if not arg.startswith('-'):
+            return False
+        if arg.startswith('--'):
+            continue
+        for flag in arg[1:]:
+            if flag in ('m', 'c'):
+                return True
+            if flag in ('W', 'X'):
+                break
+    return False
+
+
 def excerpt(text,limit):
     if len(text)<=limit:return text
     marker='\n[Середину виводу скорочено; збережено початок і кінець]\n'

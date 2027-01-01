@@ -8,7 +8,7 @@ New atomic-write temporaries are created with `os.open(..., 0o666)`, then POSIX 
 
 ## AST guard
 
-Only backtick-delimited identifier and path tokens in the task text become inferred requirements. Fenced examples and unmarked `def`/`class` mentions do not. Structured `required_identifiers` remain available to the task envelope. The host records rule, explicit token, candidate/search paths, tree fingerprint, attempt and disposition. At most three final-verification attempts are blocked by a missing declared identifier; later findings are warnings and do not change the independent behavioral-test result.
+Requirements come only from the structured `required_identifiers` setting. Names in the task text are not requirements: a task also names files and functions that it wants removed or renamed, or that belong to an example. The host records rule, explicit token, candidate/search paths, tree fingerprint, attempt and disposition. At most three final-verification attempts are blocked by a missing declared identifier; later findings are warnings and do not change the independent behavioral-test result.
 
 ## Behavioral verification gate
 

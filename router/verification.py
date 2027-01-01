@@ -9,7 +9,6 @@ from pathlib import Path
 import posixpath
 import re
 import shlex
-import shutil
 import tempfile
 import time
 import tomllib
@@ -130,40 +129,6 @@ def lines(text):
 
 def criteria(project):
     return {f'R{i}':text for i,text in enumerate(lines(project.get('criteria','')),1)}
-
-
-def identifiers_from_goal(goal, project_files=()):
-    """Extract identifiers only from explicit inline-code tokens in the task text."""
-    result=[];seen=set()
-    def add(item):
-        key=(item['kind'],item.get('path'),item.get('name'))
-        if key not in seen:seen.add(key);result.append(item)
-    # Fenced examples are contextual code, not declared API requirements.
-    text=re.sub(r'(?ms)^\s*```[^\n]*\n.*?^\s*```\s*$', '', goal)
-    suffixes=r'(?:pyw?|pyi|js|jsx|mjs|cjs|ts|tsx|html|css|json|ya?ml|go|rs|cs|java|c|cc|cpp|h|hpp|sql)'
-    for match in re.finditer(r'(?<!`)`([^`\n]{1,200})`(?!`)',text):
-        token=match.group(1).strip()
-        if re.fullmatch(r'(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.'+suffixes,token):
-            if token not in project_files:
-                # The task may shorten the path of a file the project already has.
-                candidates = [name for name in project_files if name.endswith('/' + token)]
-                if len(candidates) == 1:
-                    token = candidates[0]
-                elif candidates or ('/' not in token and is_test(token)) or token.endswith(('.json', '.yaml', '.yml')):
-                    # Unclear which file is meant; a new data file is often one that the program writes when it runs.
-                    continue
-            add({'kind':'file','path':token})
-            continue
-        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',token):continue
-        context=text[max(0,match.start()-45):match.start()].casefold()
-        kind=('parameter' if re.search(r'\b(?:parameter|argument)\s*$',context) else
-              'function' if re.search(r'\b(?:function|method)\s*$',context) else
-              'class' if re.search(r'\bclass\s*$',context) else 'identifier')
-        if kind == 'identifier' and not re.search(
-                r'\b(?:identifier|symbol|constant|variable|keep|rename|implement|define|preserve)\s*$', context):
-            continue
-        add({'kind':kind,'name':token})
-    return result
 
 
 def stages(project):
@@ -331,6 +296,24 @@ def changed_tests_evidence(workspace, changed):
     return {key:names[:20] for key,names in facts.items() if names}
 
 
+_JSON_COMMENT_RE=re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',re.S)
+_JSON_LAST_COMMA_RE=re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
+
+
+def _check_json(text, original):
+    """Raise ValueError for broken JSON. A file that already held comments or a last comma, such as tsconfig.json, may keep them."""
+    try:
+        json.loads(text)
+    except ValueError:
+        try:
+            json.loads(original)
+        except ValueError:
+            for pattern in (_JSON_COMMENT_RE,_JSON_LAST_COMMA_RE):text=pattern.sub(lambda match:match[1] or '',text)
+            json.loads(text)
+        else:
+            raise
+
+
 def _workspace_snapshot(workspace):
     snap_fn=getattr(workspace,'snapshot',None)
     return snap_fn() if callable(snap_fn) else files(workspace.work)
@@ -459,9 +442,14 @@ _EDITABLE_NEGATION_RE = re.compile(
 )
 _EDITABLE_VERB_RE = re.compile(r'\b(?:update|modify|adjust|change|rename|edit)\b|онов\w*|змін\w*|редаг\w*', re.I)
 _EDITABLE_TEST_WORD_RE = re.compile(r'\btests?\b|тест\w*', re.I)
-_EDITABLE_EXISTING_TESTS_RE = re.compile(r'\b(?:existing|project|current)\s+tests\b|наявн\w*\s+тест\w*', re.I)
+# The verb has to govern the tests: "update the existing tests", not "update the parser; the existing tests must pass".
+_CHANGE_TESTS = (
+    r'(?:\b(?:update|modify|adjust|change|rename|edit)\b|(?:онов|змін|редаг)\w*)'
+    r'(?>[\s`,]+(?:the|all|any|our|these|those|both|and|or|in|of|from|inside|unit|existing|project|current|old|outdated|'
+    r'cases?|files?|assertions?|expectations?|[\w./-]*tests?[\w./-]*|у|в|із|з|та|і|й|усі|всі|ці|наявн\w*|стар\w*|файл\w*|тест\w*)(?![\w./-]))*'
+    r'[\s`,]+')
+_EDITABLE_EXISTING_TESTS_RE = re.compile(_CHANGE_TESTS + r'(?:(?:existing|project|current)\s+tests\b|наявн\w*\s+тест\w*)', re.I)
 _EDITABLE_WRITE_VERB_RE = re.compile(r'\b(?:write|author|populate)\b', re.I)
-_BACKTICK_SPAN_RE = re.compile(r'`([^`\n]+)`')
 # Goals are often pasted issues. Their templates talk about tests in general, in checklists and hidden comments.
 _TEMPLATE_CHECKBOX_RE = re.compile(r'\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]')
 _HTML_COMMENT_RE = re.compile(r'<!--.*?(?:-->|\Z)', re.S)
@@ -479,14 +467,9 @@ def task_editable_tests(goal, paths):
         line_norm = line.replace('\\', '/')
         line_cf = line_norm.casefold()
         if _EDITABLE_VERB_RE.search(line) and _EDITABLE_TEST_WORD_RE.search(line):
-            named = {p.replace('\\', '/') for p in _BACKTICK_SPAN_RE.findall(line)}
-            named_cf = {p.casefold() for p in named}
             named_tests = {
                 p for p, p_norm, p_cf in test_paths
-                if p_norm in named or p_cf in named_cf or (
-                    p_cf in line_cf
-                    and re.search(rf'(?<![A-Za-z0-9_./-]){re.escape(p_norm)}(?![A-Za-z0-9_./-])', line_norm, re.I)
-                )
+                if p_cf in line_cf and re.search(rf'{_CHANGE_TESTS}{re.escape(p_norm)}(?![A-Za-z0-9_/-]|\.\w)', line_norm, re.I)
             }
             if named_tests:
                 result.update(named_tests)
@@ -505,6 +488,13 @@ _CHANGE_WORD_RE = re.compile(
     r'\b(?:update|modify|adjust|adapt|change|rename|edit|rewrite|fix|repair|correct|replace|make|remove|delete)\b|'
     r'(?:онов|змін|редаг|виправ|полагод|перепи[сш]|адапт|підправ|заміни|прибер|видал|зроб)\w*', re.I)
 _ANY_TEST_RE = re.compile(r'\btests?\b|\btest_\w+|\w+_test\b|\bтест\w*', re.I)
+_DIRECT_CHANGE_TEST_RE = re.compile(
+    _CHANGE_TESTS + r'(?:(?:existing|project|current|old)\s+)?(?:tests?\b|тест\w*)', re.I)
+_KEEP_TESTS_PASSING_RE = re.compile(
+    r'(?:\b(?:so(?:\s+that)?|to|make\s+sure|ensur(?:e|ing)|must|should|without)\b|щоб|аби)[^;\n]*'
+    r'(?:\b(?:pass(?:es|ing)?|green|keep\s+(?:passing|working)|still\s+(?:pass|work)|break(?:s|ing)?)\b|про(?:ход|йд)\w*|лама\w*)'
+    r'|\b(?:existing|project|current|all)\s+tests?\s+(?:must|should)\s+(?:pass|stay\s+green|keep\s+working)'
+    r'|\b(?:must|should)\s+not\s+break\b', re.I)
 _LEAVE_TESTS_RE = re.compile(
     r"\b(?:do not|don['’]t|never|must not|mustn['’]t|should not|shouldn['’]t|without|cannot|can['’]t|не)\s+(?:\w+\s+){0,2}"
     r'(?:updat|modif|adjust|adapt|chang|renam|edit|rewrit|touch|remov|delet|fix|'
@@ -532,7 +522,8 @@ def change_requests_for_tests(goal):
             here = bool(_ANY_TEST_RE.search(sentence))
             if here and _LEAVE_TESTS_RE.search(sentence):
                 return {}
-            if _CHANGE_WORD_RE.search(sentence) and (here or _ANY_TEST_RE.search(previous)):
+            pass_only = here and bool(_KEEP_TESTS_PASSING_RE.search(sentence)) and not _DIRECT_CHANGE_TEST_RE.search(sentence)
+            if _CHANGE_WORD_RE.search(sentence) and (here or _ANY_TEST_RE.search(previous)) and not pass_only:
                 found[sentence] = here and bool(_EDITABLE_VERB_RE.search(sentence))
             previous = sentence
     return found
@@ -547,6 +538,37 @@ def quoted_request(requests, text):
         if words and any(f" {' '.join(words[i:i + size])} " in said for i in range(len(words) - size + 1)):
             return sentence
     return None
+
+
+_UNFINISHED_RE = re.compile(
+    r"\b(?:remains?|is|are|has been|have been)(?: (?:still|yet|currently|largely))* "
+    r"(?:incomplete|unfinished|unimplemented|not(?: (?:yet|fully|currently|entirely))* (?:complete|completed|finished|implemented))\b"
+    r"|\b(?:isn't|aren't|(?:has|have)(?: not|n't)(?: yet)? been)(?: (?:yet|fully))* (?:complete|completed|finished|implemented)\b"
+    r"|\b(?:did|have|has|could)(?: not|n't)(?: (?:yet|fully))* implement(?:ed)?\b"
+    r"|\bI (?:did|have|could)(?: not|n't)(?: (?:yet|fully))* (?:finish|complete)(?:ed)?\b"
+    r"|\bleft\b[^.!?\n]{0,80}\bas (?:a )?TODO\b", re.I)
+# Words that make the clause about what the program does, or about the checks, and not about the work.
+_NOT_THE_WORK_RE = re.compile(
+    r"\b(?:if|when|whenever|while|until|unless|that|which|whose|whether|where|raises?|tests?|suites?|checks?|verification|"
+    r"no|nothing|none|never|neither|previously|formerly|originally)\b", re.I)
+_CLAUSE_BREAK_RE = re.compile(r'[,;:]|\b(?:but|however|note\s+that|while|and)\b', re.I)
+_PRIOR_STATE_RE = re.compile(r'^\s*(?:previously|formerly|originally)\b', re.I)
+
+
+def admitted_gap(summary):
+    """The first sentence of a finish summary in which the agent itself says that the work is not complete, or ''."""
+    text = re.sub(r'`[^`\n]*`|"[^"\n]*"|(?<!\w)\'[^\'\n]*\'(?!\w)', 'x', str(summary or '').replace('\u2019', "'"))
+    for sentence in re.split(r'(?<=[.!?])\s+|\n+', re.sub(r'[*_]{2,}|(?<!\w)[*_]|[*_](?!\w)', '', text)):
+        found = _UNFINISHED_RE.search(sentence)
+        if not found:
+            continue
+        before = sentence[:found.start()]
+        clause = _CLAUSE_BREAK_RE.split(before)[-1]
+        if _PRIOR_STATE_RE.match(before) and not re.search(r'\b(?:but|however|while|yet)\b', before, re.I):
+            continue
+        if not _NOT_THE_WORK_RE.search(clause):
+            return sentence.strip()[:300]
+    return ''
 
 
 class ProtectedTest(ValueError):
@@ -655,7 +677,6 @@ class Verification:
             names=[n for n in full_names if n in changed_set] if len(full_names)>200 else full_names
         else:
             names=self.workspace.changes()
-        skip_untouched_js=(self.project.get('command_sandbox','none')=='none' and shutil.which('node') is None)
         scripts=[]
         for name in names:
             try:path=safe(root,name)
@@ -667,14 +688,17 @@ class Verification:
             if suffix in ('.py','.pyw','.json'):
                 try:
                     text=self.workspace.text(name)
-                    if suffix=='.json':json.loads(text)
+                    if suffix=='.json':
+                        source=safe(self.workspace.root,name)
+                        _check_json(text,source.read_text(encoding='utf-8-sig',errors='replace') if source.is_file() else '{}')
                     else:ast.parse(text,filename=name)
                 except UnicodeError as error:
                     if name in changed_set:problems.append(name+': '+str(error))  # else it was like that before the run
                 except (ValueError,SyntaxError) as error:
                     # An untouched file was like that before the run, for example a tsconfig.json with comments.
                     if name in changed_set:problems.append(name+': '+str(error))
-            if suffix in ('.js','.mjs','.cjs') and not (skip_untouched_js and name not in changed_set):scripts.append(['node','--check',name])
+            # Like above, an untouched script was like that before the run, for example a template.
+            if suffix in ('.js','.mjs','.cjs') and name in changed_set:scripts.append(['node','--check',name])
             if suffix=='.html':
                 parser=Assets();parser.feed(path.read_text(encoding='utf-8',errors='replace'))  # in any encoding: only the links matter
                 original=Assets();source=Path(self.workspace.root)/name
@@ -742,9 +766,6 @@ class Verification:
         if problems:return False,'Структурні помилки:\n'+'\n'.join(problems)
         if scripts:
             ok,report=self.check(root,scripts)
-            if (not ok and re.search(r'node\\*": executable file not found|node: (?:command )?not found',report)
-                    and not any(command[-1] in changed_set for command in scripts)):
-                ok,report=True,'JavaScript не перевірено: у пісочниці немає node, а ці файли не змінено.'
             return ok,report+('\n'+warning_report if warning_report else '')
         return True,'Синтаксис і локальні ресурси: OK'+('\n'+warning_report if warning_report else '')
 

@@ -295,9 +295,11 @@ def _run_repl_child(
                         "error": None, "duration_ms": 0, "repl_restarted": False,
                     })
             else:
+                known = tests.jobs()  # models also poll the id of the call that started the tests
                 send_frame(sock, {
                     "status": "error", "job_id": job_id, "stdout": "", "stderr": "",
-                    "error": {"type": "ValueError", "message": "Unknown background job", "tb": ""},
+                    "error": {"type": "ValueError", "tb": "", "message": "Unknown background job" + (
+                        f". Started by lf.test.start() and not collected yet: {', '.join(known)}" if known else "")},
                     "blobs_created": [], "duration_ms": 0, "repl_restarted": False,
                 })
             continue
@@ -390,7 +392,7 @@ def _run_pytest_child(
         digest = tests.run(
             targets=req.get("targets"),
             k=req.get("k"),
-            maxfail=int(req.get("maxfail", 5)),
+            maxfail=int(req.get("maxfail", 50)),
             timeout=int(req.get("timeout", 45)),
             scope=str(req.get("scope", "all")),
             modified=req.get("modified"),

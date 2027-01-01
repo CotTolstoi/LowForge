@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from .checks import kill, child_environment
+from .checks import kill, child_environment, uses_cwd_on_sys_path
 
 MAX_MESSAGE=4*1024*1024
 
@@ -20,9 +20,11 @@ class Client:
         self.process=None;self.incoming=queue.Queue();self.next_id=0;self.diagnostics={}
 
     def __enter__(self):
+        env=child_environment({'PYTHONUTF8':'1','CI':'1'})
+        if uses_cwd_on_sys_path(self.command[1:]):env['PYTHONSAFEPATH']='1'  # avoid importing project files outside the sandbox
         try:
             self.process=subprocess.Popen(self.command,cwd=self.root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,env=child_environment({'PYTHONUTF8':'1','CI':'1'}),
+                stderr=subprocess.DEVNULL,env=env,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
                 start_new_session=os.name!='nt')
         except OSError as error:

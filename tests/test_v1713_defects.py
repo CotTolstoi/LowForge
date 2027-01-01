@@ -85,6 +85,17 @@ def test_untouched_file_that_does_not_parse_is_not_a_failure(drive, name, text) 
     assert result.app == FIXED and result.run["verification_status"] == "verified" and not result.left
 
 
+JSONC = '{\n  // strict "mode"\n  "a": "http://x/*", /* b */\n  "b": [1, 2,],\n}\n'
+
+
+@pytest.mark.parametrize("old, new, verified", [("[1, 2,]", "[1, 3,]", True), ("[1, 2,]", "[1, 2,", False)])
+def test_a_json_file_with_comments_can_be_changed(drive, old, new, verified) -> None:  # noqa: F811
+    both = submit(edit("return 1", "return 2"), edit(old, new, "tsconfig.json"))
+    result = drive([both, SUITE, GOOD] + [FINISH] * 8, {"tsconfig.json": JSONC})
+    assert (result.run["verification_status"] == "verified") is verified
+    assert "tsconfig.json: " not in "".join(result.requests) if verified else "tsconfig.json: " in result.requests[1]
+
+
 def test_broken_json_written_by_the_agent_is_still_a_failure(drive) -> None:  # noqa: F811
     bad = submit(edit("return 1", "return 2"), {"type": "write", "path": "data.json", "content": "{not json"})
     result = drive([bad, SUITE, GOOD] + [FINISH] * 8)
@@ -179,6 +190,20 @@ def test_missing_node_matters_only_for_changed_scripts(tmp_path, changed, passed
     assert check.static(final=True)[0] is passed
 
 
+@pytest.mark.parametrize("changed, checked", [("app.py", []), ("menu.js", ["menu.js"])])
+def test_only_changed_scripts_are_checked(tmp_path, changed, checked) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    for name, text in {"app.py": "x = 1\n", "menu.js": "let x = 1\n", "page.js": 'let home = "{{ url_for("home") }}";\n'}.items():
+        (root / name).write_text(text)
+    work = Workspace(root, tmp_path / "run")
+    (work.work / changed).write_text("x = 2\n")
+    seen = []
+    check = Verification(work, {"commands": "", "check_timeout": 5}, threading.Event(), lambda _: None,
+                         checker=lambda root, commands, *_: (seen.extend(command[-1] for command in commands), (True, ""))[1])
+    assert check.static(final=True)[0] and seen == checked
+
+
 class Stop:
     def __init__(self):
         self.waits = []
@@ -217,3 +242,39 @@ def test_stopped_streams_can_be_retried(text, cap, kind) -> None:
     with pytest.raises(ProviderError) as error:
         ChatStream({}, time.monotonic(), cap).add("content", text)
     assert error.value.kind == kind and error.value.retryable
+
+
+@pytest.mark.parametrize("key_env, pricing, limit, warned", [
+    ("SOME_KEY", "", "0.5", True),
+    ("SOME_KEY", "", "0", False),  # no limit was asked for
+    ("SOME_KEY", "[providers.p.pricing]\noutput_per_1m_usd = 1.0\n", "0.5", False),
+    ("", "", "0.5", False),  # a local server
+    ("SOME_KEY", "[providers.p.pricing]\ninput_per_1m_usd = 0.0\noutput_per_1m_usd = 0.0\n", "0.5", True),
+])
+def test_a_cost_limit_that_cannot_work_is_reported(tmp_path, monkeypatch, capsys, key_env, pricing, limit, warned) -> None:
+    def stop(*_args, **_kwargs):
+        raise ValueError("stop")
+
+    monkeypatch.setattr("router.cli.run_headless", stop)
+    config = tmp_path / "c.toml"
+    config.write_text(f'[providers.p]\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\nkey_env = "{key_env}"\n{pricing}', encoding="utf-8")
+    assert main(["run", str(tmp_path), "--goal", "t", "--config", str(config), "--max-cost-usd", limit]) == 2
+    assert ("max_cost_usd cannot stop" in capsys.readouterr().err) is warned
+
+
+def test_audit_provider_without_pricing_is_reported(tmp_path, monkeypatch, capsys) -> None:
+    def stop(*_args, **_kwargs):
+        raise ValueError("stop")
+
+    monkeypatch.setattr("router.cli.run_headless", stop)
+    config = tmp_path / "c.toml"
+    config.write_text(
+        '[defaults]\nprovider = "p"\naudit_provider = "a"\n'
+        '[providers.p]\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\nkey_env = "K1"\n'
+        '[providers.p.pricing]\noutput_per_1m_usd = 1.0\n'
+        '[providers.a]\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\nkey_env = "K2"\n',
+        encoding="utf-8",
+    )
+    assert main(["run", str(tmp_path), "--goal", "t", "--config", str(config), "--max-cost-usd", "0.5"]) == 2
+    err = capsys.readouterr().err
+    assert "provider 'a'" in err and "max_cost_usd cannot stop" in err

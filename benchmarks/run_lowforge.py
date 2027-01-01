@@ -396,6 +396,8 @@ def main(argv=None):
                         help='optional API protocol for role=audit')
     parser.add_argument('--max-input-tokens', type=int, default=16000)
     parser.add_argument('--max-output-tokens', type=int, default=4096)
+    parser.add_argument('--compact-at-tokens', type=int, default=None,
+                        help='shorten a longer history, as in the provider template (DeepSeek: 160000 with --max-input-tokens 256000)')
     parser.add_argument('--strata-chat-bridge',action='store_true',help='route requests through a loopback Strata budget proxy')
     parser.add_argument('--bypass-gateway',action='store_true',
                         help='send requests to --direct-base-url instead of the configured --base-url gateway')
@@ -426,6 +428,8 @@ def main(argv=None):
         cli_model_options['api_protocol'] = args.api_protocol
     if args.reasoning_effort:
         cli_model_options['reasoning_effort'] = args.reasoning_effort
+    if args.compact_at_tokens is not None:
+        cli_model_options['compact_at_tokens'] = args.compact_at_tokens
     try:
         result = run(args.task_id, args.workspace, args.base_url, args.model,
                      args.timeout, args.max_calls, args.max_steps, effective_cli_key_env,

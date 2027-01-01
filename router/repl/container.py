@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -74,6 +75,7 @@ class ReplContainer:
                 os.chown(directory, *self.sandbox_ids)
         self.client = ReplClient(self.sockets / "repl.sock")
         self.started = False
+        self._close_lock = threading.Lock()
 
     @staticmethod
     def _mount(source: Path, target: str, readonly: bool = False) -> str:
@@ -81,7 +83,12 @@ class ReplContainer:
             raise ValueError("Unsupported Docker bind mount path")
         return f"type=bind,source={source},target={target}" + (",readonly" if readonly else "")
 
+    def _check_stop(self) -> None:
+        if self.client.check_stop is not None:
+            self.client.check_stop()
+
     def start(self) -> None:
+        self._check_stop()
         uid, gid = self.sandbox_ids
         builds = build_folders.copy(self.project_root, self.workspace, self.session / "builds",
                                     self.sandbox_ids if os.name == "posix" and os.getuid() == 0 else None)
@@ -106,6 +113,7 @@ class ReplContainer:
                 "--mount", self._mount(self.sockets, "/run/lf"),
                 "--mount", self._mount(self.artifacts, "/tmp/lf_run"),
                 self.image]
+        self._check_stop()
         try:
             launch = _docker(*args, timeout=30)
         except subprocess.TimeoutExpired:
@@ -114,7 +122,8 @@ class ReplContainer:
         if launch.returncode:
             _docker("rm", "--force", self.name, timeout=10)
             raise RuntimeError("Could not start REPL container: " + launch.stderr.strip()[-1500:])
-        self.started = True
+        with self._close_lock:
+            self.started = True
         try:
             self._ready()
             self._precompile()
@@ -154,6 +163,7 @@ class ReplContainer:
                                   f"The sandbox did not answer in time ({type(error).__name__}). Another job is "
                                   "probably still running; poll or cancel it, then retry."},
                         "blobs_created": [], "duration_ms": 0, "repl_restarted": False}
+            self._check_stop()
             _docker("start", self.name, timeout=30, check=True)
             self._ready()
             return {"status": "error", "job_id": None, "stdout": "", "stderr": "",
@@ -161,9 +171,10 @@ class ReplContainer:
                               "tb": ""}, "blobs_created": [], "duration_ms": 0, "repl_restarted": True}
 
     def close(self) -> None:
-        if self.started:
-            _docker("rm", "--force", self.name, timeout=20, check=True)
-            self.started = False
+        with self._close_lock:
+            if self.started:
+                _docker("rm", "--force", self.name, timeout=20, check=True)
+                self.started = False
 
     def release_sockets(self) -> None:
         self._socket_dir.cleanup()

@@ -83,14 +83,13 @@ def test_the_model_is_told_when_the_run_is_nearly_over() -> None:
     assert not told()
 
 
-@pytest.mark.parametrize("limit, status", [(4, "done"), (5, "failed")])
-def test_a_refused_finish_on_the_last_calls_still_delivers_the_change(drive, monkeypatch, limit, status) -> None:  # noqa: F811
+@pytest.mark.parametrize("limit, calls", [(4, 3), (5, 5)])
+def test_a_refused_finish_on_the_last_calls_still_delivers_the_change(drive, monkeypatch, limit, calls) -> None:  # noqa: F811
     monkeypatch.setattr(Session, "_older_failures", lambda *_: ("", False))
     result = drive([PATCH, run("test_a.py", "test_env.py"), FINISH, py("print(1)"), py("print(2)")], FILES, max_calls=limit)
-    assert result.run["status"] == status  # with two calls left the model still gets the chance to fix it
-    if status == "done":
-        assert result.run["verification_status"] == "unverified" and "return 2" in result.app
-        assert "test_env.py" in result.run["verification_evidence"]["finish_refusal"]
+    assert len(result.requests) == calls  # with two calls left the model still gets the chance to fix it
+    assert result.run["status"] == "done" and result.run["verification_status"] == "unverified" and "return 2" in result.app
+    assert "test_env.py" in result.run["verification_evidence"]["finish_refusal"]
 
 
 def test_a_finish_repeated_against_failing_tests_delivers_the_change(drive, monkeypatch) -> None:  # noqa: F811

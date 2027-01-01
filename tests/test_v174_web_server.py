@@ -215,6 +215,23 @@ def test_a_run_that_made_no_progress_gets_a_new_chance_when_resumed(web, monkeyp
     assert run["status"] == "done", run.get("error")
 
 
+def test_going_on_after_the_call_or_step_limit_gives_a_new_budget(web, monkeypatch) -> None:
+    web.project(max_calls=3)
+    run = web.run(PATCH, py("print(1)"), py("print(2)"))
+    assert (run["status"], run["termination_kind"], run["calls"]) == ("failed", "call_budget", 3)
+    run = web.run(SUITE, GOOD, FINISH, resume=run["id"])
+    assert (run["status"], run["calls"]) == ("done", 6), run["error"]
+    assert web.app() == FIXED
+
+    (web.root / "app.py").write_text(APP, encoding="utf-8")
+    monkeypatch.delenv("LOWFORGE_REPL_IMAGE")
+    web.project(commands=PYTEST, max_steps=1, model_options={"code_protocol": "json", "response_protocol": "native"})
+    run = web.run(submit({"type": "read", "path": "app.py"}))
+    assert (run["status"], run["termination_kind"]) == ("failed", "step_budget")
+    run = web.run(submit(edit("return 1", "return 2"), finish=True), resume=run["id"])
+    assert run["status"] == "done", run["error"]
+
+
 def test_a_missing_working_copy_is_not_shown_as_deleted_files(web) -> None:
     web.project(max_calls=1)
     run = web.run(PATCH)
@@ -222,6 +239,118 @@ def test_a_missing_working_copy_is_not_shown_as_deleted_files(web) -> None:
     with pytest.raises(urllib.error.HTTPError) as caught:
         web.diff(run)
     assert caught.value.code == 400
+
+
+@pytest.mark.parametrize("ending", ["stopped", "killed", "edited", "new goal"])
+def test_a_change_that_waited_for_approval_is_offered_again_without_the_model(web, ending) -> None:
+    def waiting(**resume):
+        started = web.post("/api/start", {"id": "p", **resume})["id"]
+        while web.get("/api/run?id=" + started)["run"]["status"] != "awaiting_approval":
+            assert web.get("/api/state")["active"]
+            time.sleep(0.02)
+        return started
+
+    def ended():
+        while web.get("/api/state")["active"]:
+            time.sleep(0.02)
+
+    web.project(publish_approval=True)
+    web.script[:] = [PATCH, SUITE, GOOD, FINISH]
+    sys.modules.pop("app", None)
+    run_id = waiting()
+    record = web.store.get("run", run_id)
+    web.post("/api/stop", {})
+    ended()
+    if ending == "killed":  # the process died, so the record still says that the run waits
+        web.store.put("run", record)
+        web.store.recover()
+    elif ending == "edited":
+        (Path(record["work_dir"]) / "app.py").write_text(FIXED + "# more\n", encoding="utf-8")
+    elif ending == "new goal":
+        web.project(publish_approval=True, goal="Fix app.py and more")
+    fresh = ending in ("edited", "new goal")
+    web.script[:] = [SUITE, GOOD, FINISH] if fresh else []
+    waiting(resume_id=run_id)
+    assert web.calls == (7 if fresh else 4)
+    web.post("/api/publication", {"id": run_id, "approve": True})
+    ended()
+    run = web.get("/api/run?id=" + run_id)["run"]
+    assert (run["status"], run["verification_status"], run["changed"]) == ("done", "verified", ["app.py"]), run["error"]
+    assert web.app().startswith(FIXED) and "unpublished_changes" not in run
+
+
+@pytest.mark.parametrize("change", [{"commands": COMPILE + "\n{python} -c \"pass\""}, {"publish_approval": False},
+                                    {"editable_test_files": ["tests/test_a.py"]}])
+def test_changed_verification_settings_do_not_reuse_pending_approval(web, change) -> None:
+    def ended():
+        while web.get("/api/state")["active"]:
+            time.sleep(0.02)
+
+    web.project(publish_approval=True)
+    web.script[:] = [PATCH, SUITE, GOOD, FINISH]
+    sys.modules.pop("app", None)
+    run_id = web.post("/api/start", {"id": "p"})["id"]
+    while web.get("/api/run?id=" + run_id)["run"]["status"] != "awaiting_approval":
+        assert web.get("/api/state")["active"]
+        time.sleep(0.02)
+    web.post("/api/stop", {})
+    ended()
+    web.project(**{"publish_approval": True, **change})
+    web.script[:] = [SUITE, GOOD, FINISH]
+    sys.modules.pop("app", None)
+    web.post("/api/start", {"id": "p", "resume_id": run_id})
+    while web.get("/api/state")["active"]:
+        if web.get("/api/run?id=" + run_id)["run"]["status"] == "awaiting_approval":
+            web.post("/api/publication", {"id": run_id, "approve": True})
+        time.sleep(0.02)
+    assert web.calls == 7
+
+
+def test_rollback_and_resume_failure_clear_pending_approval(web) -> None:
+    def ended():
+        while web.get("/api/state")["active"]:
+            time.sleep(0.02)
+
+    web.project(publish_approval=True)
+    web.script[:] = [PATCH, SUITE, GOOD, FINISH]
+    sys.modules.pop("app", None)
+    run_id = web.post("/api/start", {"id": "p"})["id"]
+    while web.get("/api/run?id=" + run_id)["run"]["status"] != "awaiting_approval":
+        assert web.get("/api/state")["active"]
+        time.sleep(0.02)
+    web.post("/api/stop", {})
+    ended()
+    run = web.get("/api/run?id=" + run_id)["run"]
+    web.post("/api/rollback", {"id": run_id, "step": run["checkpoint_steps"][0]})
+    assert not web.store.get("run", run_id).get("publication_pending")
+
+
+def test_offer_again_keeps_first_pass_summary_and_clears_on_missing_work(web, monkeypatch) -> None:
+    import threading
+    from router import second_pass
+    from router.workspace import Workspace
+    run_id = "r" * 32
+    ws = Workspace(web.root, web.store.folder / "runs" / run_id)
+    ws.apply([{"type": "write", "path": "app.py", "content": FIXED}])
+    record = {
+        "id": run_id, "project": "p", "status": "stopped", "step": 1, "next_step": 2, "calls": 1,
+        "created": time.time(), "project_config": {"root": str(web.root), "publish_approval": True},
+        "verification_status": "verified", "completion_status": "verified",
+    }
+    second_pass.keep_first(record, ws, "first summary", "sig", 1, 1.0)
+    record["second_pass"]["state"] = "running"
+    record["summary"] = "stale second summary"
+    monkeypatch.setattr(second_pass, "restore_first", lambda *_a: None)
+    monkeypatch.setattr(web.engine, "_publication_allowed", lambda *_a: False)
+    web.engine.store.put("run", record)
+    web.engine._end_second_pass(record, ws, threading.Event())
+    assert record["summary"] == "first summary"
+    broken = {
+        **record, "id": "b" * 32, "second_pass": None, "publication_pending": True,
+        "staged_run_dir": str(web.store.folder / "missing"),
+    }
+    web.engine._offer_again(broken, threading.Event())
+    assert broken["status"] == "failed" and not broken.get("publication_pending")
 
 
 def test_dashboard_knows_every_final_status() -> None:

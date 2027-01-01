@@ -51,7 +51,8 @@ def test_a_fixture_in_a_new_conftest_stays_verified_and_is_named(drive) -> None:
     result = drive([submit(edit("return 1", "return 2"), write("conftest.py", fixture)), SUITE, FINISH])
     assert result.run["verification_status"] == "verified"
     assert result.run["verification_evidence"] == {
-        "tests_passed": 1, "test_scope": "all", "own_check": "none", "test_setup_changed": ["conftest.py"]}
+        "tests_passed": 1, "test_scope": "all", "own_check": "none", "old_tests_passed": 1,
+        "test_setup_changed": ["conftest.py"]}
 
 
 def test_only_skipped_tests_are_not_counted_as_passed(drive) -> None:  # noqa: F811

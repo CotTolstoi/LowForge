@@ -200,6 +200,7 @@ class FileOutcome:
     suggestion: str = ""
     fresh_window: str = ""
     diff: str = ""
+    note: str = ""
     file_rev: str = ""
     ruff: dict[str, Any] | None = None
     caused_by: str | None = None
@@ -210,6 +211,8 @@ class FileOutcome:
             payload["file_rev"] = self.file_rev
             if self.diff:
                 payload["diff"] = self.diff
+            if self.note:
+                payload["note"] = self.note
             if self.ruff is not None:
                 payload["ruff"] = self.ruff
             if self.caused_by:
@@ -527,10 +530,33 @@ def apply_batch(
                 failed.append(path)
                 continue
 
+        indexed = list(enumerate(file_actions, 1))
+        by_line = [item for item in indexed if item[1].get("type") == "edit_lines"]
+        named = {
+            act["file_rev"].strip()
+            for _, act in by_line
+            if isinstance(act.get("file_rev"), str) and act["file_rev"].strip()
+        }
+        if (
+            by_line
+            and len(named) <= 1
+            and all(isinstance(act.get("edits"), list) and act["edits"] for _, act in by_line)
+            and all(act.get("type") in ("edit_lines", "edit") for _, act in indexed)
+        ):
+            # Line numbers mean the file that the model read: use them together, before edits that move lines.
+            hunks = [hunk for _, act in by_line for hunk in act["edits"]]
+            first_pos, first_act = by_line[0]
+            indexed = [
+                (first_pos, {**first_act, "file_rev": next(iter(named), None), "edits": hunks}),
+                *((pos, act) for pos, act in indexed if act.get("type") != "edit_lines"),
+            ]
+
         working: str | None = old_text if existed else None
         file_failed: FileOutcome | None = None
+        empty_edits = []
 
-        for position, act in enumerate(file_actions, 1):
+        for position, act in indexed:
+            before_action = working
             kind = act.get("type")
             if (old_text and working is old_text and not is_spec_smoke and registry is not None and registry.lookup(path) is None
                     and (kind == "write" or (kind == "write_chunk" and act.get("offset_bytes") == 0))):
@@ -844,6 +870,28 @@ def apply_batch(
                     was_edit_op=False,
                 )
                 break
+            if before_action is not None and working == before_action:
+                empty_edits.append(str(position))
+
+        if file_failed is None and existed and working is not None and working == old_text:
+            # Reported as applied, it would look like a finished change and void the tests that ran on this same code.
+            anchor = file_actions[0].get("old")
+            position = old_text.find(anchor) if isinstance(anchor, str) else -1
+            file_failed = _fail_outcome(
+                path=path,
+                code="E_NO_CHANGE",
+                retryable=True,
+                suggestion=(f"Nothing was changed: what you sent for {path} is the same as the text that is already there. "
+                            "Send the changed text, or leave this file out."),
+                current_text=old_text,
+                center_line=old_text.count("\n", 0, max(position, 0)) + 1,
+                failure_counts=counts,
+                was_edit_op=False,
+                registry=registry,
+                workspace_rev=workspace_rev,
+                turn=turn,
+                epoch=epoch,
+            )
 
         if file_failed is not None:
             if len(file_actions) > 1:
@@ -950,7 +998,10 @@ def apply_batch(
                     epoch,
                     working,
                 )
-            outcomes.append(FileOutcome(path=path, status="ok", diff=diff_text, file_rev=rev))
+            note = ""
+            if empty_edits:
+                note = f"Change {', '.join(empty_edits)} of {len(file_actions)} to this file did nothing."
+            outcomes.append(FileOutcome(path=path, status="ok", diff=diff_text, note=note, file_rev=rev))
             committed.append(path)
             committed_texts[path] = working
 

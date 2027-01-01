@@ -483,7 +483,7 @@ class EngineBudgetTests(Base):
             return completion({'summary':'Read','actions':[{'type':'read','path':'z.py'}]})
         engine=Engine(store,lambda models,stop,log,keys:Router(models,stop,log,transport));self.addCleanup(engine.close)
         run=engine.start('p');engine.thread.join(20)
-        result=store.get('run',run['id']);self.assertEqual(result['status'],'failed')
+        result=store.get('run',run['id']);self.assertEqual(result['status'],'loop_detected')
         self.assertLessEqual(len(calls),4)
 
     def test_cached_but_not_fully_visible_read_gets_bounded_recovery(self):

@@ -240,6 +240,9 @@ def test_engine_repl_circuit_breaker_in_single_and_parallel_branches(
         def commit_batch(self, ordered_results):
             pass
 
+        def sandbox_ready(self, wait=True):
+            pass
+
         def enter_phase(self, phase, rev, rem):
             pass
 

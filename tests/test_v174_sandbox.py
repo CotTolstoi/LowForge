@@ -169,3 +169,21 @@ def test_sandbox_ends_after_its_host_died_but_not_while_the_host_is_only_silent(
         for process in (sandbox, other):
             process.kill()
             process.wait()
+
+
+def test_a_search_in_a_missing_file_says_so(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    alone = read_files(tmp_path, paths=["cases/a.yml"], grep_pattern="x = ")
+    assert "(not searched, no such file or directory: cases/a.yml)" in alone
+    mixed = read_files(tmp_path, paths=["a.py", "cases/a.yml"], grep_pattern="x = ")
+    assert "a.py:1|x = 1" in mixed and "no such file or directory: cases/a.yml)" in mixed
+    assert "not searched" not in read_files(tmp_path, paths=["a.py"], grep_pattern="y = ")
+
+
+def test_invalid_regex_falls_back_to_literal_and_says_so(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("class Ref(Base):\n    pass\n\nT_ref = Ref(1)\nother = 2\n(foo\nbar)\n", encoding="utf-8")
+    assert RepoGraph(tmp_path).grep("a || b(") == []
+    assert RepoGraph(tmp_path).grep("(foo|bar)|baz[") == []
+    assert [hit["line"] for hit in RepoGraph(tmp_path).grep("Ref(")] == [1, 4]
+    out = read_files(tmp_path, grep_pattern=r"class Ref|T_\w+|Ref(")
+    assert "(no grep matches)" in out and "(invalid regex; searched as literal text)" in out

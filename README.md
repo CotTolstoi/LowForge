@@ -4,13 +4,13 @@
 [![Latest release](https://img.shields.io/github/v/release/CotTolstoi/LowForge)](https://github.com/CotTolstoi/LowForge/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-LowForge is a coding agent for low-cost and local models. You give it a repository and a goal; it works on a private copy, checks its changes, and copies them back with a clear `verified` or `unverified` status. It works with any OpenAI-compatible API and needs only **Python 3.11+**, with no third-party runtime packages.
+LowForge is a coding agent for low-cost and local models. You give it a repository and a goal; it works on a private copy, checks its changes, copies them back, and tells you which checks passed and which did not. It works with any OpenAI-compatible API and needs only **Python 3.11+**, with no third-party runtime packages.
 
 - **Isolated execution:** in Docker mode, the model's code and tests run in a container with no network and a read-only view of the source.
 - **Small tool set:** the model gets exactly four tools: `read_files`, `py_repl`, `py_poll`, and `submit_actions`.
 - **Protected tests:** existing test files cannot be edited unless the task explicitly allows it, so the agent cannot pass by weakening them.
 - **Limits that hold:** cost, step time, call count, and repeated-call limits stop a run that is going nowhere. A model that keeps researching without a patch is told to submit one.
-- **Readable results:** each run returns JSON with its status, cost, changed files, and whether the change was verified.
+- **Readable results:** each run returns JSON with its status, cost, changed files, and what was checked.
 
 ## Quickstart
 
@@ -38,6 +38,16 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
 
 `lowforge serve` starts the local web interface at `http://127.0.0.1:8876`.
 
+### Check another agent
+
+`lowforge guard` runs any coding agent on a private copy of your git project and checks its change before copying it back:
+
+```bash
+lowforge guard -- claude
+```
+
+It runs old Python tests in their original version inside the sandbox and flags broken tests, edited or deleted old tests, new or changed test config (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py`), CI/git/agent files, symlinks, possible secrets, large/binary files, files outside `--allow`, and changes the agent made directly to the project (including `.git/config` and `.git/hooks`). Files ignored by git are listed and kept aside, not silently dropped. Exit `0`: clean or delivered after your yes (also clean with `--deliver never`); `1`: problems; `2`: incomplete check. The agent runs on your machine with your rights, so this catches mistakes, not attacks.
+
 ### Useful `run` options
 
 | Option | Purpose |
@@ -60,7 +70,8 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
   "exit_code": 0,
   "termination_kind": null,
   "verification_status": "verified",
-  "verification_evidence": {"tests_passed": 45, "test_scope": "selected", "own_check": "passed"},
+  "verification_evidence": {"tests_passed": 45, "test_scope": "selected", "own_check": "passed", "old_tests_passed": 812},
+  "verification_notes": ["The change passed LowForge's checks (`verified`). This does not show that it does what you asked for: ...", "..."],
   "calls": 4,
   "steps": 2,
   "duration_seconds": 7.205,
@@ -70,22 +81,38 @@ lowforge run /path/to/repo --goal "Fix failing edge case in parser.py" --json-ou
 }
 ```
 
-**Check `verification_status`, not only the exit code.** `verified` means that LowForge's own checks passed; `unverified` means that no test confirmed the change, or that the agent's own last check failed. The change is still copied back, and the exit code is `0`. In Docker mode, `verification_evidence` shows how many tests passed and whether the agent's own check of the change `passed`, `failed`, or was not run (`none`). Neither guarantees that the change is correct, so review it before you merge.
+After the JSON, `lowforge run` says in plain sentences on stderr what was checked and what was not. The same sentences are in `verification_notes`; their wording can change, so scripts should read the other fields.
 
-`verification_evidence` gets more fields when there is something to look at:
+**`verified` does not mean correct.** It means that tests passed on the final code and that LowForge found nothing against the change. Most of these tests existed before, so they cannot show that the change does what you asked. `unverified` is a warning: no test confirmed the change, or something speaks against it, for example a broken test.
+
+For scripts:
+
+- The exit code is `0` for `unverified` changes too, and they are copied into your project. Check `verification_status`.
+- A run can complete without a change. Then `changed` is empty and the status is `unverified`.
+- Do not merge automatically because of `verified`. Use it to decide what to review first.
+
+In Docker mode, `verification_evidence` shows how many tests passed in the agent's own runs (`tests_passed`) and whether its own check of the change `passed`, `failed`, or was not run (`none`). It gets more fields when there is something to report:
 
 | Field | Meaning |
 |---|---|
+| `old_tests_passed` | How many existing tests passed with the change when LowForge ran them itself. Without this field they were not compared with your original project |
+| `old_tests_incomplete` | That run may not have reached all existing tests, usually because of its time limit |
 | `tests_skipped` | How many tests were skipped in the run that counted |
+| `test_files_not_finished` | Test files that a time limit kept from running to the end |
+| `tests_failing_before_change` | Tests that also fail on your original project |
 | `existing_tests_changed` | Tests you allowed the agent to edit, and that it did edit |
 | `tests_changed_by_request` | Existing tests that the agent changed because your task asks for it, each with the sentence of your task. If that sentence does not directly say to update tests (for example "make this test reliable"), the run is `unverified` |
 | `test_setup_changed` | Changed test settings, such as `conftest.py` or the pytest section of `pyproject.toml` |
 | `tests_may_be_hidden` | Those of them that add a way to skip or filter existing tests. The run is `unverified` |
 | `broken_tests` | Existing tests that pass on your original project and fail with the change (at most 20 names). The run is `unverified` |
 | `old_tests_not_compared` | LowForge could not compare the existing tests with your original project, for example because none of them ran in the sandbox. `verified` then rests only on the tests that the agent ran |
+| `smoke_imports_failed_before` | The changed files could not be imported in the sandbox, and that failed in the same way before the change. The run is `unverified` |
 | `own_check_missing` | LowForge asked the agent twice for a check of its own, and the agent finished without one that counts. The run is `unverified` |
+| `admitted_gap` | The sentence in which the agent itself said that the work is not complete. LowForge refuses such a finish once and asks for the missing part. If the agent says it again, or finishes without another change, the run is `unverified` |
 | `unresolved_tests` | Test files that failed on the final version and never passed, although other tests did. LowForge refuses to finish twice because of them, then accepts the change. The run is `unverified` |
-| `finish_refusal` | What LowForge still objected to when the model calls ran out. The run is `unverified` |
+| `reported_blocker` | What the agent said kept it from finishing. The run is `unverified` |
+| `second_pass_found` | What the second pass found wrong with the first result, when that one was delivered. The run is `unverified` |
+| `finish_refusal` | What LowForge still objected to when the model calls ran out or the agent got no further. The run is `unverified` |
 | `full_run_failed` | The whole test suite failed, although selected tests passed. `cause` is `environment` (looks like a sandbox limit), `unknown` (often an older failure), or `change` (a test file that could be imported before the change no longer can be; the run is `unverified`) |
 | `project_changed_during_run` | Other project files that changed while the agent worked (at most 20). They are left alone, but the checks did not see them. The run is `unverified` |
 

@@ -668,3 +668,16 @@ class BenchmarkTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+def test_the_bench_can_shorten_history_where_the_provider_template_does(tmp_path):
+    from unittest.mock import patch
+
+    from benchmarks import run_lowforge
+    with patch.object(run_lowforge, 'run', side_effect=ValueError('stop here')) as started:
+        run_lowforge.main(['task', str(tmp_path), '--base-url', 'http://127.0.0.1:1/v1', '--model', 'm',
+                           '--max-input-tokens', '256000', '--compact-at-tokens', '160000',
+                           '--output', str(tmp_path / 'o.json'), '--raw-log', str(tmp_path / 'o.log')])
+    options = started.call_args.kwargs['model_options']
+    profile = model_profile('m', 'http://127.0.0.1:1/v1', max_input_tokens=256000, model_options=options)
+    assert profile['compact_at_tokens'] == 160000

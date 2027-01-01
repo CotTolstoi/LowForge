@@ -10,7 +10,9 @@ import tokenize
 
 def is_environment(folder) -> bool:
     """True for a Python environment; a project may also have a package that is only named ``venv``."""
-    return any((Path(folder) / name).is_file() for name in ("pyvenv.cfg", "bin/activate", "Scripts/activate.bat"))
+    path = Path(folder)
+    return (any((path / name).is_file() for name in ("pyvenv.cfg", "bin/activate", "Scripts/activate.bat"))
+            or ((path / "conda-meta").is_dir() and any((path / name).is_dir() for name in ("lib", "Lib"))))
 
 
 def is_named_environment(folder) -> bool:

@@ -20,8 +20,8 @@ from . import second_pass
 from .guardrails import RunGuardrails, validate_guardrails
 from .providers import Cancelled, ProviderError, Router, short_output_limit
 from .store import ident
-from .workspace import Workspace, EditMatchError, file_paths, files, linked, safe
-from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, identifiers_from_goal, task_editable_tests, change_requests_for_tests, is_test_runner, changed_tests_evidence
+from .workspace import Workspace, EditMatchError, files, linked, safe
+from .verification import Verification, settings as verification_settings, preflight, criteria, stages, stages as verification_stages, fingerprint, task_editable_tests, change_requests_for_tests, is_test_runner, changed_tests_evidence, admitted_gap
 from .redaction import redact
 from .context import compact_json, initial_observations, step_context, compact_evidence, fit_context, fits_hard_context_budget, observation_excerpt, merge_observation_ranges
 
@@ -58,8 +58,6 @@ def note_project_drift(run, workspace, log):
 
 def publish_unverified_candidate(run, workspace, summary, log):
     """Match the legacy finish behavior while clearly marking missing proof."""
-    if run.get('project_config',{}).get('publish_approval'):
-        raise ValueError('Unverified publication requires the configured approval flow.')
     changed=workspace.publish()
     note_project_drift(run,workspace,log)
     run.update(published_unverified=True,verification_status='unverified',
@@ -157,15 +155,14 @@ Continue implementing and verifying until all requirements are complete.
 
 - lf.ast: outline(path), symbol(name, path=None), imports(path), callers(name, glob="**/*.py")
 - lf.blobs: list(), slice(id, start_line=1, end_line=100), grep(id, pattern, ctx=2, max_hits=30), json(id)
-- lf.test: run(targets=None, k=None, maxfail=5, timeout=45), start(targets=None, k=None). Poll background jobs via py_poll.
+- lf.test: run(targets=None, k=None, maxfail=50, timeout=45), start(targets=None, k=None). Poll background jobs via py_poll.
 
 ### Standard Loop
 
 1. Use the host repository AST outline in the initial context to choose relevant modules and signatures. Keep reasoning brief and concise during file search/read turns and test re-runs.
 2. Batch related source reads, directory listings, and code/test searches via read_files(paths=[...], grep_pattern=..., symbol_queries=...) (32,000-char budget per call). Reserve py_repl for reproducing bugs, targeted tests, and behavioral assertions — never scan whole repos or dump large files/outputs in py_repl.
 3. Batch independent edits across 3–4 files per submit_actions call (up to 12 actions); for multi-phase or >4-file tasks, keep reasoning concise and apply edits incrementally after reading instead of designing every file before your first edit. Fix Auto Fast Gate errors.
-4. If host Auto Fast Gate already passed all tests on the current revision and every requirement in the prompt is covered, finish directly without re-running lf.test.run().
-   Otherwise run print(lf.test.run()) after edits (on large or networkless repositories, run print(lf.test.run(targets=['path/to/relevant_test.py'], k='...')) instead of the full suite).
+4. Run print(lf.test.run()) after edits (on large or networkless repositories, run print(lf.test.run(targets=['path/to/relevant_test.py'], k='...')) instead of the full suite).
    If an existing test fails only due to a missing offline plugin/network or because it explicitly asserts the old buggy behavior the task requires changing, do NOT revert your correct production fix: run compatible tests via lf.test.run(targets=[...], k='not <conflicting_test>') and verify the new behavior with a concise py_repl assert (<= 40-50 lines; plain print does not qualify). Never use -k to hide real regressions in your change.
    py_repl keeps variables and imports only until the next edit or timeout (each edit starts a fresh interpreter). Between edits re-run only a failing assertion rather than re-emitting the whole script. If the phase collected zero tests, follow Fast Gate and smoke checks.
 '''
@@ -332,7 +329,9 @@ MODEL_BLOCKER_HOOK = ('[HARNESS HOOK] Do not abort with a blocker for unimplemen
                       'reading, editing, and verifying until all requirements in the user prompt are complete. '
                       '(Note: the workspace root is on sys.path and lf is pre-imported in py_repl.)')
 TESTS_BLOCKED_HOOK = ('[HARNESS HOOK] Your change is kept. If a failure comes from the change, fix it. If all that is missing are tests '
-                      'that cannot run in this sandbox, report the same blocker once more: the change is then delivered as unverified.')
+                      'or imports that cannot run in this sandbox, report the same blocker once more: the change is then delivered as unverified.')
+# The loop itself gave up; with a network or account problem the user can resume the run instead.
+GAVE_UP = ('loop_detected', 'no_progress', 'action_validation', 'circuit_breaker', 'step_budget', 'call_budget', 'cost_budget')
 SUPERVISOR_PROMPT = '''You are an independent debugging supervisor. Analyze the original goal, current plan,
 changed files, recent attempts and actual build/test evidence. Do not edit files or claim tests passed.
 Find the most likely root cause and give the executor one concrete, bounded next instruction. Prefer
@@ -499,10 +498,6 @@ def validate_project(data, data_folder):
         raise ValueError('resource_profile має бути low, balanced або deep')
     result['resource_profile']=resource_profile
     result.update(verification_settings(data))
-    identifiers=list(result.get('required_identifiers',[]))
-    for item in identifiers_from_goal(goal, file_paths(root)):
-        if item not in identifiers:identifiers.append(item)
-    result['required_identifiers']=identifiers
     sandbox = data.get('command_sandbox', 'none')
     image = str(data.get('sandbox_image', '')).strip()
     if sandbox not in ('none', 'docker'):
@@ -663,9 +658,18 @@ class Engine:
                 Path(project['root']).mkdir(parents=True, exist_ok=True)
             if previous:
                 run = previous
+                if run.get('termination_kind') in ('call_budget','step_budget'):  # going on means a new budget, or it would stop at once
+                    run['budget_from']={'calls':int(run.get('calls') or 0),'steps':int(run.get('step') or 0)}
                 for key in ('termination_kind','error_type','traceback','stagnant_steps'):
                     run.pop(key,None)  # they describe how the previous attempt ended
-                if run.get('project_config',{}).get('goal') != project['goal']:
+                old_config = run.get('project_config', {})
+                if any(old_config.get(key) != project.get(key) for key in (
+                        'goal', 'commands', 'fast_commands', 'integration_commands', 'e2e_commands',
+                        'acceptance_commands', 'criteria', 'required_files', 'review', 'protect_tests',
+                        'publish_approval', 'editable_test_files', 'authored_test_files', 'require_authored_tests',
+                        'required_identifiers')):
+                    run.pop('publication_pending', None)
+                if old_config.get('goal') != project['goal']:
                     run['plan']=[]
                     second_pass.forget(run)
                 run.update(project_config=project, status='queued', error='', updated=time.time(),
@@ -729,6 +733,8 @@ class Engine:
     def _execute(self, run, models, stop, resume=False):
         try:
             reopened = None
+            if resume and run.get('publication_pending') and self._offer_again(run, stop):
+                return
             if (run.get('second_pass') or {}).get('state') not in ('pending','running'):  # otherwise it was interrupted later
                 reopened = self._execute_pass(run, models, stop, resume)
                 if (run.get('second_pass') or {}).get('state')!='pending':
@@ -742,6 +748,34 @@ class Engine:
         finally:
             with self.lock:
                 self.active = None
+
+    def _offer_again(self, run, stop):
+        """Ask again about a finished change whose approval was cut off by a stop or a restart. This needs no model."""
+        log = lambda message: self.log(run['id'], message)
+        workspace = None
+        try:
+            folder = Path(run['staged_run_dir']) if run.get('staged_run_dir') else self.store.folder / 'runs' / run['id']
+            workspace = Workspace.resume(run['project_config']['root'], folder)
+            if (fingerprint(workspace.snapshot())!=run.get('publication_signature') or
+                    (run.get('second_pass') or {}).get('state') in ('pending','running')):
+                run.pop('publication_pending')
+                return False
+            run.pop('unpublished_changes',None)
+            if self._publication_allowed(run, workspace, stop, log):
+                run['status']='publishing'
+                self.store.put('run', run)
+                self._publish(run, workspace, run.get('summary',''), run.get('verification_status')=='verified', log)
+        except Cancelled:
+            run.update(status='stopped', error='Зупинено. Робочу копію збережено.')
+        except (OSError,ValueError) as error:
+            run.pop('publication_pending', None)
+            run.update(status='failed', error=redact(error)[:8000], error_type=type(error).__name__)
+            log(run['error'])
+        if run['status']!='done' and workspace is not None:
+            run['unpublished_changes']=workspace.changes()
+        run['updated']=time.time()
+        self.store.put('run', run)
+        return True
 
     def _end_second_pass(self, run, workspace, stop):
         """Deliver the first result when the second pass did not deliver a better one."""
@@ -763,7 +797,7 @@ class Engine:
                     run.pop(key,None)
                 for key in second_pass.OUTCOME + ('termination_kind','error_type','traceback','unpublished_changes'):
                     run.pop(key,None)
-                run.update(second_pass.first_outcome(record),error='',status='publishing')
+                run.update(second_pass.first_outcome(record),error='',status='publishing',summary=record.get('summary',''))
                 with self.lock:  # an answer about the result of the second pass is none about this one
                     self.publication_decision=threading.Event()
                     self.publication_approved=None
@@ -790,6 +824,7 @@ class Engine:
             return True
         signature=fingerprint(workspace.snapshot())
         run['publication_signature']=signature
+        run['publication_pending']=True
         run['status']='awaiting_approval'
         run['updated']=time.time()
         self.store.put('run', run)
@@ -798,6 +833,7 @@ class Engine:
         while not self.publication_decision.wait(.1):
             if stop.is_set():raise Cancelled()
         if stop.is_set():raise Cancelled()
+        run.pop('publication_pending', None)
         if not self.publication_approved:
             run.update(status='stopped',error='Користувач відхилив публікацію. Перевірену робочу копію збережено.',finished=time.time())
             log(run['error'])
@@ -805,6 +841,13 @@ class Engine:
         if fingerprint(workspace.snapshot())!=signature:
             raise ValueError('Робочу копію змінено після показу звіту. Публікацію заблоковано; повторіть перевірки.')
         return True
+
+    def _deliver_unverified(self, run, workspace, summary, stop, log):
+        """Deliver a change whose final checks failed; when the project asks for approval, the user decides."""
+        run.update(verification_status='unverified',completion_status='unverified',summary=summary,
+                   publication_warnings=workspace.publication_warnings()[:100])
+        if self._publication_allowed(run, workspace, stop, log):
+            publish_unverified_candidate(run,workspace,summary,log)
 
     def _publish(self, run, workspace, summary, has_test_evidence, log):
         run['changed'] = workspace.publish()
@@ -815,9 +858,9 @@ class Engine:
         run.update(status='done', summary=summary, finished=time.time(),
                    published_unverified=not has_test_evidence)
         if has_test_evidence:
-            log('Готово. Перевірені зміни перенесено в проєкт. Резервну копію збережено.')
+            log('Готово. Зміни перенесено в проєкт: перевірки LowForge пройшли, але це не доводить, що завдання виконано. Резервну копію збережено.')
         else:
-            log('Готово. Зміни опубліковано зі статусом unverified: немає успішної поведінкової перевірки. Резервну копію збережено.')
+            log('Готово. Зміни опубліковано зі статусом unverified: причини на вкладці «Перевірки». Резервну копію збережено.')
 
     def _execute_pass(self, run, models, stop, resume=False, reopened=None):
         task_started=time.monotonic()
@@ -834,6 +877,7 @@ class Engine:
         workspace = None
         verification = None
         repl_session = None
+        refused_finish = None  # the code whose finish was refused, and why
         model_wait_baseline=0.0
         retry_metrics=run.get('retry_metrics',{})
         if not isinstance(retry_metrics,dict):retry_metrics={}
@@ -858,6 +902,49 @@ class Engine:
                 from .repl.session import repl_revision
                 revision=repl_revision(workspace.work, workspace=workspace)
                 second['found']=repl_session.open_failures(revision, second.get('found') or {})
+
+        def can_deliver():
+            if verification is None or workspace is None:
+                return False
+            verification.guard_tests()
+            for name in workspace.changes():
+                path = safe(workspace.work, name)
+                if not path.is_file():
+                    continue
+                suffix = path.suffix.lower()
+                parse = (ast.parse if suffix in ('.py', '.pyw') else json.loads if suffix == '.json' else None)
+                if parse is None:
+                    continue
+                try:
+                    parse(workspace.text(name))
+                except (ValueError, SyntaxError) as broken:
+                    error = broken
+                else:
+                    continue
+                try:  # a template or a JSON file with comments could not be read before the change either
+                    parse((Path(workspace.root) / name).read_text(encoding='utf-8-sig'))
+                except (ValueError, SyntaxError):
+                    continue
+                except OSError:  # a new file
+                    pass
+                raise ValueError(f'{name}: {error}')
+            return True
+
+        def deliver_refused_finish(error):
+            """The model called exactly this code finished and the loop gave up later: deliver it as unverified."""
+            if (not refused_finish or second or self.final_verifier is not None or project.get('publish_approval')
+                    or run['termination_kind'] not in GAVE_UP or not workspace.changes()):
+                return False
+            from .repl.session import repl_revision
+            if repl_revision(workspace.work, workspace=workspace) != refused_finish['rev']:
+                return False
+            if not can_deliver():
+                return False
+            log('Цикл зупинено: '+redact(error)[:500])
+            run['verification_evidence']={**(run.get('verification_evidence') or {}),'finish_refusal':refused_finish['reason'][:500]}
+            publish_unverified_candidate(run,workspace,refused_finish['summary'],log)
+            repl_completion_event('finish_accepted_after_'+run.pop('termination_kind'), refused_finish['rev'])
+            return True
 
         def save():
             run.update(updated=time.time())
@@ -887,7 +974,10 @@ class Engine:
             router = self.router_factory(models, stop, log, keys=dict(self.keys))
             # The calls and steps before a second pass do not count in it, nor when the run goes on after it.
             passed = run.get('second_pass') or {}
-            router.limit = project['max_calls'] + int(passed.get('calls_before') or 0)
+            granted = run.get('budget_from') or {}
+            router.limit = project['max_calls'] + max(int(passed.get('calls_before') or 0), granted.get('calls', 0))
+            step_limit = (1 if project.get('fast_path') else
+                          project['max_steps'] + max(int(passed.get('steps_before') or 0), granted.get('steps', 0)))
             guardrails = RunGuardrails.from_dict(project.get('guardrails'))
             if hasattr(router,'configure_adaptive'):
                 complex_goal=(project.get('verification_profile')=='client' or project.get('review') or
@@ -1328,7 +1418,7 @@ class Engine:
             missing_range_recovery=set()
             stage_check_recovery=set()
             blocker_bounced = tests_bounced = False
-            refused_finish_rev = None  # the code whose finish was refused
+            unfinished = None  # (code, sentence): the finish of this code said that the work is not complete
             latest_read_batch=[]
             latest_read_ranges = {}
             delivered_lines = {}
@@ -1408,7 +1498,7 @@ class Engine:
                                'repository_index':repo_index,
                                'source_git_status':git_status,
                                'verification_commands': parse_commands(project['commands']), 'feedback': feedback,
-                               'step': run['step'], 'remaining_steps': project['max_steps'] - run['step'],
+                               'step': run['step'], 'remaining_steps': step_limit - run['step'],
                                'observations': {}, 'omitted_observations': [],
                                'verification':evidence,
                                'recent_steps':recent_context,'history_digest':older_context,
@@ -1655,7 +1745,6 @@ class Engine:
                 feedback = advance_checked_entries()
                 run['feedback'] = feedback
                 save()
-            step_limit=1 if project.get('fast_path') else project['max_steps'] + int(passed.get('steps_before') or 0)
             deferred_steps=0
             failure_kinds=[]  # of the failed replies since the last good one
             cut_notes=''  # reasoning of replies that ran out of output tokens
@@ -1737,6 +1826,11 @@ class Engine:
                 guardrails.check_step_tokens(step_tokens)
                 guardrails.check_step_timeout(time.monotonic() - step_started)
                 if repl_session:
+                    wait_started = time.monotonic()
+                    calls = answer.get('_repl_calls') or [{'tool': answer.get('_repl_tool')}]
+                    # The host reads files itself; everything else needs the sandbox or changes the files.
+                    repl_session.sandbox_ready(wait=any(call['tool'] != 'read_files' for call in calls))
+                    step_started += time.monotonic() - wait_started
                     repl_session.turn(answer,router.calls-calls_before)
                     note_reasoning = getattr(getattr(repl_session, 'progress', None), 'note_reasoning', None)
                     if note_reasoning is not None:
@@ -2040,15 +2134,16 @@ class Engine:
                     from .repl.session import repl_revision as _repl_rev
                     tests_state = repl_session.verification
                     # The finish of this very code was refused because of tests, and these tests still fail.
-                    tests_blocked = bool(refused_finish_rev is not None and self.final_verifier is None and workspace.changes()
-                                         and refused_finish_rev == _repl_rev(workspace.work, workspace=workspace)
-                                         and getattr(tests_state,'failed_selected_rev',None) == refused_finish_rev)
+                    tests_blocked = bool(refused_finish and self.final_verifier is None and workspace.changes()
+                                         and refused_finish['rev'] == _repl_rev(workspace.work, workspace=workspace)
+                                         and (tests_state.checks_failed(refused_finish['rev'])
+                                              or refused_finish['failed'] and not tests_state.passing_digest(refused_finish['rev'])))
                     if tests_bounced and tests_blocked:
                         # The model called this very code complete; only the tests here are in the way. Do not lose the change.
                         deliver_blocked = redact(blocked)[:500]
                         answer = {**answer, 'actions': [], 'finish': True, 'verify': True}
                         answer.pop('blocked', None)
-                        repl_completion_event('finish_accepted_blocked', refused_finish_rev, message=redact(blocked)[:200])
+                        repl_completion_event('finish_accepted_blocked', refused_finish['rev'], message=redact(blocked)[:200])
                     elif blocker_bounced and not tests_blocked:
                         run.update(status='failed', termination_kind='model_blocker', error_type='ModelBlocker',
                                    error='Model reported a blocker: ' + redact(blocked)[:3000], traceback=None)
@@ -2450,8 +2545,12 @@ class Engine:
                     if actions:
                         cycle_key=fingerprint({'source':before,'actions':actions})
                         stagnant_cycles[cycle_key]=stagnant_cycles.get(cycle_key,0)+1
-                        if stagnant_cycles[cycle_key]>=2 and not offered_read_recovery:
+                        # A repeated write that also finishes goes on to the checks, like any other finish.
+                        if stagnant_cycles[cycle_key]>=2 and not offered_read_recovery and not (repl_session and answer.get('finish')):
                             log('Повторено ту саму дію без зміни джерела або нових даних; зупиняю цикл.')
+                            if not workspace.changes():
+                                raise ProviderError('Repeated the same action with no change or new data; stopped the loop.', False, kind='loop_detected')
+                            run['termination_kind'] = 'no_progress'
                             raise ValueError('Виявлено повторний цикл без прогресу. Перевірте останній звіт і змініть наступну дію.')
                 recent_steps.append({'step':step,'summary':summary[:800],'actions':[(a['type'],a.get('path',a.get('query',''))) for a in actions],
                                      'source_changed':actual_change})
@@ -2532,6 +2631,19 @@ class Engine:
                     continue
                 progress_metrics.setdefault('first_check_call', router.calls)
                 out_of_calls=''
+                finished_code=fingerprint(workspace.snapshot())
+                gap=admitted_gap(summary) or (unfinished[1] if unfinished and unfinished[0]==finished_code else '')
+                gap_hook=''
+                if gap and unfinished is None:
+                    gap_hook=(f'Your summary says: "{gap}". The whole task is wanted, so implement the missing part now. If that is impossible, '
+                              'or the task does not ask for it, say why in `summary` (do not use `blocked`) and finish again; the change will then be reported as unverified.')
+                if gap:
+                    unfinished=(finished_code,gap)
+                if gap_hook and not repl_session and workspace.changes() and router.limit-router.calls>=2:
+                    feedback='Phase Done Guard: '+gap_hook
+                    run['feedback']=feedback
+                    save()
+                    continue
                 if repl_session:
                     from .repl.session import repl_revision as _repl_rev
                     cur_rev=_repl_rev(workspace.work, workspace=workspace)
@@ -2552,13 +2664,11 @@ class Engine:
                         second['reason']='nothing to repair'
                         return workspace
                     try:
-                        blocker=repl_guard(cur_rev,plain=answer.get('_repl_plain',False)) or regression_guard(cur_rev)
+                        blocker=gap_hook or repl_guard(cur_rev,plain=answer.get('_repl_plain',False)) or regression_guard(cur_rev)
                     except ProviderError as error:
-                        # The model keeps finishing although tests that it ran still fail, for example because they need
-                        # a network: more requests change nothing, so the change is delivered as unverified.
-                        if (error.kind!='loop_detected' or self.final_verifier is not None or not workspace.changes()
-                                or getattr(repl_session.verification,'failed_selected_rev',None)!=cur_rev
-                                and not repl_session.verification.passing_digest(cur_rev)):
+                        # The model keeps finishing, for example because the tests need a network or the project cannot
+                        # be imported here: more requests change nothing, so the change is delivered as unverified.
+                        if error.kind!='loop_detected' or self.final_verifier is not None or not workspace.changes():
                             raise
                         stuck,blocker=True,str(error)
                     if (blocker and self.final_verifier is None and workspace.changes()
@@ -2574,7 +2684,10 @@ class Engine:
                             run['execution_profile'] = {'mode': 'standard', 'reason': 'verification_guard_rejected',
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', cur_rev, reason='verification_guard_rejected')
-                        refused_finish_rev=cur_rev
+                        suite=repl_session.verification.digest
+                        refused_finish={'rev':cur_rev,'reason':blocker,'summary':summary,
+                                        'failed':blocker.startswith('Smoke imports failed') or bool(
+                                            suite and suite.workspace_rev==cur_rev and (suite.failed or suite.errors))}
                         feedback='Phase Done Guard: ' + blocker
                         run['feedback']=feedback
                         save()
@@ -2603,6 +2716,8 @@ class Engine:
                     unmet['finish_refusal'] = out_of_calls[:500]
                 if deliver_blocked:
                     unmet['reported_blocker'] = deliver_blocked
+                if gap:
+                    unmet['admitted_gap'] = gap
                 if unmet:
                     run['verification_evidence'] = dict(unmet)
                 run['verification']=verification.evidence()
@@ -2617,7 +2732,7 @@ class Engine:
                         run['fast_path_outcome']='first_patch_rejected_unverified'
                         if self.final_verifier is not None:
                             raise ValueError('Required host final verification failed; unverified publication is disabled.\n' + report[-5000:])
-                        publish_unverified_candidate(run,workspace,summary,log)
+                        self._deliver_unverified(run,workspace,summary,stop,log)
                         save()
                         return workspace
                     save()
@@ -2627,19 +2742,26 @@ class Engine:
                                    and host_check.get('signature') == fingerprint(workspace.snapshot()))
                     repair_counter = 'host_verification_repair_attempts' if host_failed else 'verification_repair_attempts'
                     if (not allow_final_verification_repair(run, counter=repair_counter)
-                            or out_of_calls or (self.final_verifier is None and router.calls>=router.limit)):
+                            or out_of_calls or deliver_blocked or (self.final_verifier is None and router.calls>=router.limit)):
                         if self.final_verifier is not None:
                             raise ValueError('Required host final verification failed; unverified publication is disabled.\n' + report[-5000:])
                         if second:
                             second['reason']='the second result failed the final checks'
                             return workspace
-                        publish_unverified_candidate(run,workspace,summary,log)
+                        try:
+                            can_deliver()
+                        except (OSError,ValueError,SyntaxError,UnicodeError) as check_error:
+                            raise ValueError('Refusing unverified publication: '+redact(check_error)[:500]) from check_error
+                        self._deliver_unverified(run,workspace,summary,stop,log)
                         save()
                         return workspace
                     if stagnant>=4:
                         run['termination_kind'] = 'no_progress'
                         raise ValueError('Повторні завершення без виправлення помилок.\n'+report[-5000:])
                     retry_metrics['verification']+=1
+                    if repl_session:
+                        refused_finish={'rev':final_rev,'reason':'Final checks failed: '+failure_feedback(report),
+                                        'summary':summary,'failed':True}
                     feedback = 'Verification FAILED. Fix the actual implementation and preserve existing tests:\n' + failure_feedback(report)
                     failures[model_id] = failures.get(model_id, 0) + 1
                     if failures[model_id] >= 2 and any(m['id'] != model_id and 'code' in m['roles'] for m in router.models):
@@ -2711,9 +2833,18 @@ class Engine:
                     evidence_notes['broken_tests'] = broken[:20]
                 elif broken is None and repl_session and final_rev in broken_by_revision:
                     evidence_notes['old_tests_not_compared'] = True
+                old_tests = getattr(repl_session,'old_tests',None)
+                if broken is not None and old_tests and old_tests[0]==final_rev:
+                    evidence_notes['old_tests_passed'] = old_tests[1]
+                    if not old_tests[2]:
+                        evidence_notes['old_tests_incomplete'] = True
                 if self.final_verifier is None and (broken or evidence_notes.get('tests_may_be_hidden')
                                                     or (full_run and full_run['cause']=='change')):
                     has_test_evidence=False  # Passing tests do not outweigh the ones this change broke or may have hidden.
+                if repl_session and getattr(repl_session,'smoke_failed_before_rev',None) == final_rev:
+                    evidence_notes['smoke_imports_failed_before'] = True
+                    if self.final_verifier is None:
+                        has_test_evidence=False  # Changed files could not be imported, even though they failed before too.
                 if repl_session and final_rev in getattr(getattr(repl_session,'low_coverage',None),'released_revisions',()):
                     evidence_notes['own_check_missing'] = True
                     if self.final_verifier is None:
@@ -2802,7 +2933,7 @@ class Engine:
                         return workspace
                     run['second_pass']={'state':'skipped','reason':refusal}
                     log('Другий прохід пропущено: '+refusal)
-                run['status'] = 'publishing'
+                run.update(status='publishing', summary=summary)
                 warnings=workspace.publication_warnings()
                 run['publication_warnings']=warnings[:100]
                 if not self._publication_allowed(run, workspace, stop, log):
@@ -2827,6 +2958,11 @@ class Engine:
                 run.update(status='stopped', error='Зупинено. Робочу копію збережено.')
                 log(run['error']);return workspace
             run['termination_kind'] = (error.kind if isinstance(error, ProviderError) else None) or run.get('termination_kind') or 'internal_error'
+            try:
+                if deliver_refused_finish(error):
+                    return workspace
+            except (OSError,ValueError,SyntaxError,UnicodeError) as publish_error:
+                log('The finished change could not be delivered: ' + redact(publish_error)[:500])
             frames = extract_tb(error.__traceback__, limit=-8)
             # Omit source lines and locals, which can contain credentials.
             trace = '\n'.join(f'{Path(frame.filename).name}:{frame.lineno} in {frame.name}' for frame in frames)

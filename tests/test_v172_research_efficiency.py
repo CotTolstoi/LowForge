@@ -390,3 +390,10 @@ def test_p5_p6_guidance_truncation_hint_telemetry_and_invariants(tmp_path: Path,
     assert tool_surface_digest() == "3f12979f8b021699b695662076283d2a5087690dcaeea188a28edf4111fe0bb9"
     assert VERSION == "1.7.16"
     assert PROFILES["fast_low_reasoning"].t_high == 95_000
+
+
+def test_symbol_queries_without_a_definition_are_named(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("class Base:\n    def run(self):\n        pass\n\nclass Child(Base):\n    pass\n", encoding="utf-8")
+    text = read_files(tmp_path, symbol_queries=["Base.run", "Child.run"])
+    assert "| Base.run |" in text and "outside test directories: Child.run;" in text
+    assert "outside test directories" not in read_files(tmp_path, symbol_queries=["Base.run"])

@@ -275,6 +275,11 @@ def upstream_error(error):
     return True,OVERLOAD_COOLDOWN_SECONDS if limited else 0
 
 
+def malformed_tool_call(error):
+    """True when the server refuses a tool call that its own model wrote (Groq, HTTP 400): another try can succeed."""
+    return isinstance(error,dict) and error.get('code')=='tool_use_failed'
+
+
 # The DeepSeek API allows 64K by default when the model reasons. Replies of 20K tokens are normal there; cutting one off wastes all of it.
 DEEPSEEK_API_MAX_OUTPUT = 32768
 
@@ -289,6 +294,13 @@ def _is_deepseek(model):
     base = str(model.get('base') or '').lower()
     name = str(model.get('model') or '').lower()
     return 'deepseek.com' in base or name.startswith('deepseek')
+
+
+def output_limit_field(model):
+    """OpenAI's own reasoning models refuse max_tokens; most other servers know only that name."""
+    host = (urllib.parse.urlsplit(str(model.get('base') or '')).hostname or '').rstrip('.')
+    openai_host = host in ('openai.com', 'openai.azure.com') or host.endswith(('.openai.com', '.openai.azure.com'))
+    return 'max_completion_tokens' if openai_host else 'max_tokens'
 
 
 def normalize_base(value, allow_insecure_http=False):
@@ -450,6 +462,7 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
         decoder=ChatStream(measured,started,cap,on_event,stop)
         measured.update(idle_timeout_seconds=idle_timeout,local_output_byte_limit=cap*4)
     headers = {'Content-Type': 'application/json', 'User-Agent': 'LowForge/' + VERSION}
+    key = key.strip()  # e.g. "\r" from an env file with Windows line ends, which http.client refuses
     if key:
         headers['Authorization'] = 'Bearer ' + key
     req = urllib.request.Request(normalize_base(base,allow_insecure_http) + route, headers=headers,
@@ -581,6 +594,7 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
         retryable=(not (invalid_prompt or image_error or output_limit or oversized) and (error.code in (408,429) or error.code>=500)
                    and (quota_error or delay<=300))
         if quota_error:kind='rate_limit'
+        elif malformed_tool_call(provider_error):kind,retryable='json_format',True
         raise ProviderError(f'API HTTP {error.code}: {detail}',retryable,delay,kind,
                             status_code=error.code,error_type='http_status',
                             elapsed_seconds=time.monotonic()-started) from None
@@ -985,7 +999,7 @@ class Router:
             key = self.keys.get(model['id']) or os.environ.get(model['key_env'], '')
             output_cap=min(model['max_output'],MAX_CODING_OUTPUT_TOKENS) if role=='code' else model['max_output']
             responses=model.get('api_protocol')=='responses'
-            body = {'model': model['model'], 'messages': messages, 'max_tokens': output_cap, 'stream': model['stream']}
+            body = {'model': model['model'], 'messages': messages, output_limit_field(model): output_cap, 'stream': model['stream']}
             if model['stream'] and not responses and model.get('supports_stream_options', True):
                 body['stream_options']={'include_usage':True}
             effort = model['reasoning_effort']
@@ -1085,7 +1099,7 @@ class Router:
                     'context_seconds':round(context_seconds,4),'context_chars':len(request_text),
                     'context_sha256':hashlib.sha256(user.encode('utf-8')).hexdigest(),
                     'estimated_input_tokens':estimated_tokens,'max_output':model['max_output'],
-                    'max_tokens':body.get('max_tokens'),'reasoning_effort':body.get('reasoning_effort'),
+                    'max_tokens':output_cap,'reasoning_effort':body.get('reasoning_effort'),
                     'parallel_tool_calls':body.get('parallel_tool_calls'), 'stream':body.get('stream',False),
                     'time_to_first_token_seconds':None,
                     'structured_output':model['structured_output'],'status':'pending',
@@ -1114,9 +1128,9 @@ class Router:
                     protocol_fallback='structured-to-local-json')
                 self._record_metric(role,model['id'],time.monotonic()-started,False)
                 retry_body=dict(body);retry_body.pop('response_format',None)
-                retry_body['max_tokens']=min(MAX_CODING_OUTPUT_TOKENS,model['max_output'],max(output_cap*2,4096))
+                retry_cap=retry_body[output_limit_field(model)]=min(MAX_CODING_OUTPUT_TOKENS,model['max_output'],max(output_cap*2,4096))
                 retry_metric=dict(metric);retry_metric.update(call=self.calls+1,protocol_fallback='structured-to-local-json',
-                    fallback_reason=getattr(reason,'kind',type(reason).__name__),max_tokens=retry_body['max_tokens'],status='pending')
+                    fallback_reason=getattr(reason,'kind',type(reason).__name__),max_tokens=retry_cap,status='pending')
                 retry_metric.pop('sse_content_ends', None)
                 retry_metric.pop('sse_content_chars', None)
                 retry_metric.update(request_fields(retry_body));self.metrics['requests']=(self.metrics['requests']+[retry_metric])[-100:]
@@ -1185,6 +1199,30 @@ class Router:
                             protocol_fallback_done = False
                         else:
                             raise
+                    elif (tool_history is not None and not tool_history.merge_user_messages and self.calls < self.limit
+                            and re.search(r"roles must alternate|role 'user' after role 'tool'", str(transport_error), re.I)):
+                        # Chat templates of Mistral models such as Devstral, and Mistral's own API.
+                        plain_messages = tool_history.request(prompt, user)
+                        tool_history.merge_user_messages = True
+                        merged_messages = tool_history.request(prompt, user)
+                        if merged_messages == plain_messages:
+                            tool_history.merge_user_messages = False
+                            raise
+                        messages = merged_messages
+                        metric.update(status='error', error_kind=transport_error.kind, http_status=transport_error.status_code)
+                        self._record_metric(role, model['id'], time.monotonic() - started, False)
+                        retry_body = {**body, 'messages': messages}
+                        retry_metric = dict(metric)
+                        retry_metric.update(call=self.calls + 1, status='pending', fallback_reason='alternating_roles')
+                        for stale in ('http_status', 'error_kind', 'sse_content_ends', 'sse_content_chars'):
+                            retry_metric.pop(stale, None)
+                        retry_metric['time_to_first_token_seconds'] = None
+                        retry_metric.update(request_fields(retry_body))
+                        self.metrics['requests'] = (self.metrics['requests'] + [retry_metric])[-100:]
+                        metric = retry_metric
+                        self.calls += 1
+                        response = self._dispatch(dispatch_model, key, retry_body, metric, role)
+                        protocol_fallback_done = False
                     else:
                         is_structured_failure=(transport_error.kind=='structured_output_limit' or
                             'structured_output_failed' in str(transport_error).lower())

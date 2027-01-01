@@ -154,6 +154,9 @@ def read_files(
                         f"{item['path']}:{item['start_line']}-{item['end_line']} | "
                         f"{item['qualname']} | {item['signature']} | callers: [{callers}]\n"
                     )
+                if matches.unmatched:
+                    sym_lines.append(f"(no top-level or class-level definition outside test directories: {', '.join(matches.unmatched)}; "
+                                     "a base class may define it, or try grep_pattern)\n")
             sym_lines.append(_omitted_note(matches, "query", "Use Class.method or fewer queries."))
             sym_sec = "".join(sym_lines)
             available = READ_BUDGET - sum(map(len, sections)) - reserve
@@ -188,6 +191,11 @@ def read_files(
                 else:
                     for hit in hits:
                         grep_lines.append(f"{hit['path']}:{hit['line']}|{hit['text']}\n")
+            absent = [name for name, path, is_arc in resolved if not is_arc and not path.exists()]
+            if absent:
+                grep_lines.append(f"(not searched, no such file or directory: {', '.join(absent)})\n")
+            if getattr(hits, "literal_fallback", False):
+                grep_lines.append("(invalid regex; searched as literal text)\n")
             if start_line or end_line:
                 grep_lines.append("(start_line/end_line are ignored together with grep_pattern)\n")
             grep_lines.append(_omitted_note(hits, "file", "Narrow grep_pattern or paths to see them."))

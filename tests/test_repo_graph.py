@@ -107,3 +107,20 @@ def test_read_files_symbol_queries_and_grep_pattern_preserve_4_tool_surface(tmp_
     surface = repl_tool_surface()
     assert [t["function"]["name"] for t in surface] == ["read_files", "submit_actions", "py_repl", "py_poll"]
     assert len(tool_surface_digest()) == 64
+
+
+def test_documentation_inside_a_signature_does_not_crowd_out_the_other_answers(tmp_path: Path) -> None:
+    doc = "A long explanation of this parameter. " * 300
+    (tmp_path / "app.py").write_text(
+        "class App:\n"
+        f"    def __init__(self, path, /, title: Annotated[str, Doc({doc!r})] = 'x', *args, debug: Annotated[bool, Doc({doc!r})],"
+        f" tags: Annotated[list, Doc({doc!r})] = None, **extra) -> None:\n        pass\n\n"
+        "    def add_route(self, path: str) -> None:\n        pass\n\n"
+        "def run(app: App) -> int:\n    return 0\n", encoding="utf-8")
+
+    out = read_files(tmp_path, [], symbol_queries=["App.__init__", "App.add_route", "run"])
+
+    assert "def __init__(self, path, /, title=..., *args, debug, tags=..., **extra) |" in out
+    assert "def add_route(self, path: str) -> None" in out and "def run(app: App) -> int" in out
+    assert len(out) < 1000
+    assert "def __init__(self, path, /, title=..., *args" in RepoGraph(tmp_path).render_outline()

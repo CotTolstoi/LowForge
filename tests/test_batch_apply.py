@@ -55,6 +55,41 @@ def test_two_edits_same_file_second_fails_file_unchanged(tmp_path: Path) -> None
     assert (ws.work / "mod.py").read_text(encoding="utf-8") == "a = 1\nb = 2\n"
 
 
+def test_an_edit_that_changes_nothing_says_so(tmp_path: Path) -> None:
+    ws = _make_workspace(tmp_path, {"a.py": "a = 1\n", "b.py": "b = 1\nc = 1\n", "c.py": "c = 1\n"})
+    res = apply_batch(ws, [
+        {"type": "edit", "path": "a.py", "old": "a = 1", "new": "a = 1"},
+        {"type": "edit", "path": "b.py", "old": "b = 1", "new": "b = 2"},
+        {"type": "edit", "path": "b.py", "old": "c = 1", "new": "c = 1"},
+        {"type": "edit", "path": "c.py", "old": "c = 1", "new": "c = 2"},
+        {"type": "write", "path": "new.py", "content": ""},
+    ])
+    notes = {item["path"]: item.get("note", "") for item in json.loads(render_envelope(res))["files"]}
+    assert res.committed == ["b.py", "c.py", "new.py"]  # a.py is refused: none of its edits changes anything
+    assert notes["b.py"].startswith("Change 2 of 2 to this file did nothing")
+    assert not notes["c.py"] and not notes["new.py"]
+
+
+def test_reindented_and_edit_lines_noops_and_unicode_normalization(tmp_path: Path) -> None:
+    ws = _make_workspace(tmp_path, {
+        "trim.py": "def f():\n    return 1\n    return 2\n",
+        "lines.py": "a = 1\nb = 2\n",
+        "uni.py": "msg = “hi”\nother = 1\n",
+    })
+    res = apply_batch(ws, [
+        {"type": "edit", "path": "trim.py", "old": "return 1", "new": "return 1"},
+        {"type": "edit", "path": "trim.py", "old": "return 2", "new": "return 3"},
+        {"type": "edit_lines", "path": "lines.py", "edits": [{"start_line": 1, "end_line": 1, "new_lines": "a = 1"}]},
+        {"type": "edit_lines", "path": "lines.py", "edits": [{"start_line": 2, "end_line": 2, "new_lines": "b = 3"}]},
+        {"type": "edit", "path": "uni.py", "old": 'msg = "hi"', "new": 'msg = "hi"'},
+        {"type": "edit", "path": "uni.py", "old": "other = 1", "new": "other = 2"},
+    ])
+    notes = {item["path"]: item.get("note", "") for item in json.loads(render_envelope(res))["files"]}
+    assert notes["trim.py"].startswith("Change 1 of 2 to this file did nothing")
+    assert not notes["lines.py"]  # applied together as one edit, which did change the file
+    assert not notes["uni.py"]
+
+
 def test_placeholder_ellipsis_write_rejected(tmp_path: Path) -> None:
     ws = _make_workspace(tmp_path, {"mod.py": "def f():\n    return 42\n"})
     res = apply_batch(

@@ -135,6 +135,16 @@ def test_partly_failed_batch_is_reported_even_when_intermediate_checks_pass(driv
     assert result.app == "def value():\n    return 2\n"
 
 
+def test_a_file_that_the_task_names_may_be_deleted(drive, monkeypatch) -> None:
+    real = HeadlessRunConfig
+    monkeypatch.setitem(globals(), "HeadlessRunConfig", lambda **options: real(
+        **{**options, "goal": "value() must return 2. Delete `old.py`, nothing uses it any more."}))
+    change = submit(edit("return 1", "return 2"), {"type": "delete", "path": "old.py"})
+    result = drive([change, SUITE, GOOD, FINISH], {"old.py": "def legacy():\n    return 0\n"})
+    assert "old.py: required file is missing" not in "".join(result.requests)
+    assert result.run["verification_status"] == "verified" and not (result.root / "old.py").exists()
+
+
 def test_finish_is_not_accepted_together_with_a_failed_edit(drive) -> None:
     result = drive([PATCH, SUITE, submit(BAD, finish=True, verify=True), FINISH])
     assert result.run["status"] == "done" and result.left == []

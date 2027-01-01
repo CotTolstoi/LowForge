@@ -11,7 +11,7 @@ from unittest import mock
 
 from router.checks import sandbox_command
 from router.engine import allow_final_verification_repair, mark_unverified_completion
-from router.verification import Verification, identifiers_from_goal, settings
+from router.verification import Verification, settings
 from router.workspace import Workspace, atomic
 
 
@@ -105,30 +105,6 @@ class AtomicPermissionTests(unittest.TestCase):
 
 
 class ExplicitIdentifierTests(unittest.TestCase):
-    def test_data_fields_are_not_python_symbols_and_existing_tests_are_resolved(self):
-        goal = ('Each revision has `id`, `title`, and `created_at`. '
-                'The frozen acceptance tests, including `test_history.py`, must pass.')
-        self.assertEqual(identifiers_from_goal(goal, ['tests/test_history.py']), [
-            {'kind': 'file', 'path': 'tests/test_history.py'},
-        ])
-        self.assertEqual(identifiers_from_goal(goal, ['a/test_history.py', 'b/test_history.py']), [])
-
-    def test_shortened_paths_and_files_written_at_run_time_are_not_required_in_the_project_root(self):
-        files = ['pkg/db/models.py', 'a/utils.py', 'b/utils.py', 'pkg/settings.json']
-        goal = ('Fix `models.py` and `db/models.py`, move code to `utils.py`, keep `settings.json`. Add `pkg/new.py` and `tool.py`. '
-                'The cache is stored in `cache.json` and `out/report.yaml`.')
-        self.assertEqual([item['path'] for item in identifiers_from_goal(goal, files)],
-                         ['pkg/db/models.py', 'pkg/settings.json', 'pkg/new.py', 'tool.py'])
-
-    def test_only_inline_marked_tokens_are_required(self):
-        goal = ('Rename def incidental() and class ContextOnly. '
-                'Keep `public_api` and `src/module.py`.\n'
-                '```python\n def example_only(): pass\n```')
-        self.assertEqual(identifiers_from_goal(goal), [
-            {'kind': 'identifier', 'name': 'public_api'},
-            {'kind': 'file', 'path': 'src/module.py'},
-        ])
-
     def test_ast_blocks_only_three_times_then_advises(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / 'project'

@@ -14,7 +14,10 @@ Before you tag a release:
 1. Update the version in `router/__init__.py`, `pyproject.toml`,
    `REPL_SETUP.md`, and the tests that check it.
 2. Add a section for the version to `CHANGELOG.md`.
-3. Run the full offline test suite. It must pass without failures or warnings.
+3. Run the full offline test suite in one process, `python -m pytest`. It must
+   pass without failures or warnings. While you work,
+   `python tools/dev/run_tests.py -j 4` is quicker: it runs every test file in a
+   process of its own, four at a time.
 
 ## Windows source package
 

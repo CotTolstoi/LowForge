@@ -133,21 +133,11 @@ class VerificationTests(Base):
         ok,report=v.static(final=True)
         self.assertFalse(ok);self.assertIn("required function identifier 'serve'",report)
 
-    def test_identifiers_and_filenames_explicitly_named_in_goal_are_locally_enforced(self):
-        self.write('names.py','class NameTools:\n    def join_names(self, names, *, separator=", "):\n        return separator.join(names)\n')
+    def test_names_in_the_goal_are_not_requirements(self):
+        self.write('old.py','def legacy():\n    return 0\n')
         project=validate_project(dict(name='Names',root=str(self.root),
-            goal='Implement function `join_names` with parameter `separator` in class `NameTools` in `names.py`.',commands=''),self.base/'data')
-        self.assertIn({'kind':'function','name':'join_names'},project['required_identifiers'])
-        self.assertIn({'kind':'parameter','name':'separator'},project['required_identifiers'])
-        self.assertIn({'kind':'class','name':'NameTools'},project['required_identifiers'])
-        self.assertIn({'kind':'file','path':'names.py'},project['required_identifiers'])
-        v=Verification(Workspace(self.root,self.base/'auto-id-run'),project,threading.Event(),lambda _:None,
-            checker=lambda *a:(True,'passed'))
-        self.assertTrue(v.static(final=True)[0])
-        self.write('names.py','def join_names(values):\n    return values\n')
-        v=Verification(Workspace(self.root,self.base/'auto-id-run2'),project,threading.Event(),lambda _:None,
-            checker=lambda *a:(True,'passed'))
-        self.assertFalse(v.static(final=True)[0])
+            goal='Delete `old.py` and the function `legacy`. Input: `test.py`. The method `to_arrow` of pandas fails.',commands=''),self.base/'data')
+        self.assertEqual(project['required_identifiers'],[])
 
     def test_authored_tests_gate_requires_changed_test_file_and_current_test_runner(self):
         (self.root/'tests').mkdir()
@@ -352,14 +342,14 @@ class LoopVerificationTests(Base):
             return completion({'actions':[{'type':'read','path':'app.py'}]})
         run=self.execute(transport)
         # Prefetched content is already known: neither repeated read adds new information.
-        self.assertEqual(run['status'],'failed');self.assertEqual(run['calls'],2)
-        self.assertIn('цикл без прогресу',run['error'])
+        self.assertEqual(run['status'],'loop_detected');self.assertEqual(run['calls'],2)
+        self.assertIn('stopped the loop',run['error'])
 
     def test_nonprefetched_source_allows_one_fresh_read_before_loop_guard(self):
         for i in range(13):self.write(f'data{i}.txt','fixture')
         run=self.execute(lambda *a:completion({'actions':[{'type':'read','path':'app.py'}]}))
-        self.assertEqual(run['status'],'failed');self.assertEqual(run['calls'],3)
-        self.assertIn('цикл без прогресу',run['error'])
+        self.assertEqual(run['status'],'loop_detected');self.assertEqual(run['calls'],3)
+        self.assertIn('stopped the loop',run['error'])
 
     def test_review_sees_unchanged_source_and_requires_criterion_evidence(self):
         seen=[]

@@ -69,6 +69,38 @@ def test_failures_before_the_time_limit_are_kept(tools) -> None:
     assert digest.targets == ALL[:2]
 
 
+def test_a_background_run_gets_as_much_time_as_one_that_is_waited_for(tools, monkeypatch) -> None:
+    limits = []
+    monkeypatch.setattr(tools, "_run", lambda targets, k, maxfail, timeout, *rest, **more: limits.append(timeout))
+    tools.poll(tools.start(ALL[:1]), wait=20)
+    tools.run(ALL[:1], timeout=120)
+    assert limits[0] == limits[1]
+@pytest.mark.parametrize("end, cause", [("os.kill(os.getpid(), 9)", "killed by signal 9"), ("os._exit(0)", "exit code 0"),
+                                         ("os._exit(1)", "exit code 1")])
+def test_a_crash_of_pytest_names_the_test_and_the_cause(tools, end, cause) -> None:
+    tools.write(test_a=f"import os\ndef test_one(): pass\ndef test_two(): {end}\ndef test_three(): pass\n")
+    digest = tools.run(ALL[:1])
+    assert (digest.passed, digest.failed, digest.errors) == (1, 0, 1)
+    assert cause in digest.filtered_log and digest.failure_groups[0].sample_nodeid == "tests/test_a.py::test_two"
+
+
+def test_a_process_that_does_not_end_is_not_blamed_on_the_last_test(tools) -> None:
+    tools.write(test_a="import threading, time\ndef test_one(): threading.Thread(target=time.sleep, args=(99,)).start()\n")
+    digest = tools.run(ALL[:1], timeout=30)
+    assert (digest.passed, digest.errors) == (1, 1)
+    assert "the pytest process did not end" in digest.filtered_log and "may hang" not in digest.filtered_log
+
+
+def test_a_stopped_run_names_the_tests_it_did_not_finish_and_the_reasons_of_failures(tools) -> None:
+    tools.write(test_a="import time, pytest\ndef test_bad():\n    total = 3\n    assert total == 4\nclass TestB:\n    def test_ok(self): pass\n"
+                       "@pytest.mark.parametrize('n', range(999))\ndef test_slow(n): time.sleep(.3)\ndef test_last(): pass\n",
+                test_b="def test_b(): pass\n")
+    digest = tools.run(ALL[:2], timeout=15)
+    assert "Not finished in that file: test_slow, test_last. Not run: tests/test_b.py" in digest.filtered_log
+    assert "assert 3 == 4" in digest.failure_groups[0].traceback
+    assert "FAILED tests/test_a.py::test_bad" in digest.filtered_log.splitlines()
+
+
 def test_a_missing_package_in_one_file_does_not_stop_the_other_files(tools) -> None:
     tools.write(test_a="import package_that_is_missing\n", test_b="def test_b(): pass\n")
     digest = tools.run(ALL[:2])
@@ -161,3 +193,72 @@ def test_old_bytecode_of_the_project_is_never_loaded(tools) -> None:
     py_compile.compile(str(helper), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
     helper.write_text("VALUE = 2\n", encoding="utf-8")
     assert tools.run(ALL[:1]).passed == 1
+
+
+def test_printing_progress_marker_does_not_crash_a_passing_run(tools) -> None:
+    tools.write(test_a="def test_one():\n    print('lf-progress: hello')\n")
+    digest = tools.run(ALL[:1])
+    assert (digest.passed, digest.failed, digest.errors) == (1, 0, 0)
+
+
+def test_ended_timeout_keeps_counts_when_junit_is_empty() -> None:
+    digest = TestDigest("r1", "selected", 0, 0, 1, 0, 30.0)
+    note = _use_progress(digest, {"passed": 2, "failed": 1, "skipped": 0, "current": "tests/test_a.py::test_one",
+                                  "ended": True, "silent": 30, "unfinished": []})
+    assert (digest.passed, digest.failed, digest.skipped) == (2, 1, 0)
+    assert "did not end" in note
+
+
+def test_passing_run_does_not_parse_the_full_progress_log(tools, monkeypatch) -> None:
+    import router.repl.test_tools as mod
+
+    monkeypatch.setattr(mod, "_progress", lambda *_: (_ for _ in ()).throw(AssertionError("should not parse")))
+    tools.write(test_a="def test_one(): pass\n")
+    digest = tools.run(ALL[:1])
+    assert (digest.passed, digest.errors) == (1, 0)
+
+
+def test_interleaved_files_keep_their_own_unfinished_tests(tmp_path) -> None:
+    from router.repl.test_tools import _progress
+
+    now, log = time.time(), tmp_path / "interleaved.jsonl"
+    rows = [
+        [now - 5, "files", ["tests/test_a.py", "tests/test_b.py"]],
+        [now - 5, "files", []],  # e.g. empty controller collection under xdist
+        [now - 5, "tests", "tests/test_a.py", ["test_1", "test_2"]],
+        [now - 5, "start", "tests/test_a.py::test_1"],
+        [now - 4, "tests", "tests/test_b.py", ["test_3"]],
+        [now - 4, "start", "tests/test_b.py::test_3"],
+        [now - 3, "start", "tests/test_a.py::test_2"],
+    ]
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    reached = _progress(log)
+    assert reached["left"] == ["test_2"]
+    assert reached["unfinished"] == ["tests/test_a.py", "tests/test_b.py"]
+
+
+def test_only_the_first_five_failed_tests_send_tracebacks(tools) -> None:
+    import os
+    from types import SimpleNamespace
+    from router.repl.test_tools import PROGRESS_PLUGIN
+
+    out = tools.run_dir / "progress_cap.jsonl"
+    ns = {}
+    old = os.environ.get("LF_PROGRESS")
+    os.environ["LF_PROGRESS"] = str(out)
+    try:
+        exec(PROGRESS_PLUGIN, ns)
+        for i in range(7):
+            rep = SimpleNamespace(failed=True, skipped=False, when="call", outcome="failed",
+                                  nodeid=f"tests/test_a.py::test_{i}", longreprtext=f"tb-{i}")
+            ns["pytest_runtest_logreport"](rep)
+            ns["pytest_runtest_logreport"](SimpleNamespace(**{**rep.__dict__, "when": "teardown"}))
+        ns["_out"].close()
+    finally:
+        if old is None:
+            os.environ.pop("LF_PROGRESS", None)
+        else:
+            os.environ["LF_PROGRESS"] = old
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    with_tb = [row for row in rows if len(row) > 3]
+    assert len(with_tb) == 5

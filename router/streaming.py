@@ -64,7 +64,8 @@ class ChatStream:
             if isinstance(error,dict) and error.get('type')=='unexpected_image':
                 self.metric.update(response_image_generation_detected=True,response_image_content_detected=True)
                 self.fail('Unexpected image-generation tool or image content in coding response','unexpected_image')
-            from .providers import upstream_error
+            from .providers import malformed_tool_call, upstream_error
+            if malformed_tool_call(error):self.fail('Upstream SSE error: '+str(error)[:300],'json_format',True)
             kind = 'invalid_prompt' if isinstance(error, dict) and error.get('code') == 'invalid_prompt' else 'stream_error'
             self.fail('Upstream SSE error: '+str(error)[:300],kind,*upstream_error(error))
         markers=image_markers(event)

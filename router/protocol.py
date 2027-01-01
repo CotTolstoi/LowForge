@@ -31,8 +31,11 @@ def normalize_code(value):
     result=[]
     for index,action in enumerate(value['actions']):
         if not isinstance(action,dict):raise ValueError(f'actions[{index}] must be an object')
-        action=aliases(action,{'op':'type','action':'type','tool':'type','file':'path','file_path':'path',
-                              'old_text':'old','oldText':'old','new_text':'new','newText':'new'},f'actions[{index}]')
+        names={'op':'type','action':'type','tool':'type','file':'path','file_path':'path',
+               'old_text':'old','oldText':'old','new_text':'new','newText':'new'}
+        if 'mcp' in (action.get('type'),action.get('op'),action.get('action')):
+            del names['tool']  # here it is the name of the server's tool
+        action=aliases(action,names,f'actions[{index}]')
         kind=action.get('type')
         if kind is None and 'path' in action and set(action)-{'type'} in ({'path','old','new'},{'path','content'}):
             kind='edit' if 'old' in action else 'write'  # Only one action has exactly these fields.

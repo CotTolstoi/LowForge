@@ -76,6 +76,18 @@ def test_an_indirect_request_is_delivered_as_unverified(drive, goal):
     assert result.run["verification_evidence"]["tests_changed_by_request"]
 
 
+@pytest.mark.parametrize("task, quote", [
+    ("Change value() so that it returns 2. All existing tests must pass.", "All existing tests must pass."),
+    ("Change value() so that all existing tests pass.", "Change value() so that all existing tests pass."),
+])
+def test_a_task_that_wants_the_tests_to_pass_does_not_unlock_them(drive, goal, task, quote):
+    goal(task)
+    files = {"tests/test_a.py": "from app import value\ndef test_a():\n    assert value() > 0\n"}
+    result = drive([PATCH, ask(quote, edit("> 0", "> 1", "tests/test_a.py")), SUITE, GOOD, FINISH], files)
+    assert "E_PROTECTED" in result.requests[2] and "> 0" in (result.root / "tests/test_a.py").read_text(encoding="utf-8")
+    assert result.run["verification_status"] == "verified"
+
+
 def test_a_quote_never_deletes_a_test(drive, goal):
     goal("Update the tests that check the old value.")
     delete = {"type": "delete", "path": "tests/test_a.py"}

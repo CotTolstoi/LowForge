@@ -188,6 +188,14 @@ def test_a_log_with_results_is_not_repeated() -> None:
     assert "line 0\n" in long and "line 99" in long and "line 50" not in long
 
 
+def test_older_failures_with_spaces_in_their_parameters_are_recognised() -> None:
+    names = ["test_a.py::test_x[m-m2-meter ** 3]", "test_a.py::test_x[a [b] c]", "test_a.py::T::test_y[1]", "test_a.py::test_z"]
+    log = (f"FAILED {names[0]}\nFAILED {names[1]} - assert [1] == [2]\nERROR {names[2]} - KeyError: 'a - b'\nFAILED {names[3]} - assert [1]\n")
+    known = {"test_a.py": regression.Results(failed=dict.fromkeys(names, "test_a.py"))}
+    workspace = SimpleNamespace(changes=lambda: ["app.py"], before={"test_a.py": ""})
+    assert regression.failed_before(SimpleNamespace(), workspace, "r", log, known) == (names, True)
+
+
 def test_the_original_project_is_asked_three_times_at_most(monkeypatch) -> None:
     asked, known = [], {}
     monkeypatch.setattr(regression, "_run_before", lambda session, workspace, revision, files, limit, results: asked.append(files))

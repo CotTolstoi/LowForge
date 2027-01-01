@@ -78,7 +78,7 @@ def serve_main(argv=None):
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] in ('run', 'init', 'doctor', 'serve'):
+    if args and args[0] in ('run', 'init', 'doctor', 'serve', 'guard'):
         from router.cli import main as cli_main
 
         return cli_main(args)

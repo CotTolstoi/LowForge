@@ -17,6 +17,7 @@ from .source_text import is_named_environment, read_source, split_lines
 MAX_FILE = 1024 * 1024
 MAX_REPO_INDEX_CHARS = 4000
 MAX_INDEXED_PY_FILES = 2500
+MAX_SIGNATURE_CHARS = 600
 LAZY_PY_FILE_THRESHOLD = 300
 _EXCLUDED_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache",
                  ".ruff_cache", "test", "tests", "testing", "__tests__"}
@@ -206,6 +207,19 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     result = f"{prefix} {node.name}({ast.unparse(node.args)})"
     if node.returns is not None:
         result += " -> " + ast.unparse(node.returns)
+    if len(result) > MAX_SIGNATURE_CHARS:
+        # Annotated[..., Doc("...")] can make one signature as long as a whole answer: keep the names only.
+        args = node.args
+        bare = ast.arguments(
+            posonlyargs=[ast.arg(a.arg) for a in args.posonlyargs],
+            args=[ast.arg(a.arg) for a in args.args],
+            vararg=args.vararg and ast.arg(args.vararg.arg),
+            kwonlyargs=[ast.arg(a.arg) for a in args.kwonlyargs],
+            kw_defaults=[d and ast.Constant(...) for d in args.kw_defaults],
+            kwarg=args.kwarg and ast.arg(args.kwarg.arg),
+            defaults=[ast.Constant(...) for _ in args.defaults],
+        )
+        result = f"{prefix} {node.name}({ast.unparse(bare)})"
     return result
 
 
@@ -483,6 +497,8 @@ class Matches(list):
     def __init__(self, items: Any = ()) -> None:
         super().__init__(items)
         self.omitted: dict[str, int] = {}
+        self.unmatched: list[str] = []
+        self.literal_fallback: bool = False
 
 
 class RepoGraph:
@@ -928,6 +944,7 @@ class RepoGraph:
             hidden = sum((s.path, s.qualname, s.start_line) not in seen for s in [*exact, *partial])
             if hidden:
                 results.omitted[query] = hidden
+        results.unmatched = [query for query, exact, partial in wanted if not exact and not partial]
         return results
 
     def _index_candidates(self, tail: str) -> None:
@@ -1099,19 +1116,24 @@ class RepoGraph:
         """Search cached production file lines (or specified paths/directories and tests) for pattern."""
         if not pattern:
             return []
+        literal = False
         try:
             rx = re.compile(pattern)
         except re.error:
             rx = re.compile(re.escape(pattern))
+            literal = True
 
         if paths:
             targets = self._expand_grep_paths(paths)
-            return self._scan_grep_targets(rx, targets, max_hits)
+            hits = self._scan_grep_targets(rx, targets, max_hits)
+            hits.literal_fallback = literal
+            return hits
 
         prod_targets = self.ranked_files()
         effective_prod_limit = min(max_hits, prod_limit) if include_tests else max_hits
         prod_hits = self._scan_grep_targets(rx, prod_targets, effective_prod_limit, is_test=False)
         if not include_tests or test_limit <= 0 or len(prod_hits) >= max_hits:
+            prod_hits.literal_fallback = literal
             return prod_hits
 
         prod_set = set(prod_targets)
@@ -1124,6 +1146,7 @@ class RepoGraph:
         test_hits = self._scan_grep_targets(rx, test_targets, rem, is_test=True)
         hits = Matches([*prod_hits, *test_hits])
         hits.omitted = {**prod_hits.omitted, **test_hits.omitted}
+        hits.literal_fallback = literal
         return hits
 
 

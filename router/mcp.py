@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 
-from .checks import kill
+from .checks import kill, uses_cwd_on_sys_path
 
 MAX_MESSAGE=2*1024*1024
 MODERN_VERSION='2026-07-28'
@@ -24,6 +24,7 @@ class Client:
         for key in ('PATH','SYSTEMROOT','WINDIR','TEMP','TMP','USERPROFILE','APPDATA','LOCALAPPDATA'):
             if key in os.environ:env[key]=os.environ[key]
         env['PYTHONUTF8']='1';env['CI']='1'
+        if uses_cwd_on_sys_path(self.config['args']):env['PYTHONSAFEPATH']='1'  # avoid importing project files outside the sandbox
         flags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
         try:
             self.process=subprocess.Popen([self.config['command'],*self.config['args']],cwd=self.root,
@@ -191,8 +192,9 @@ def validate_arguments(schema,value,depth=0):
            'string':lambda v:isinstance(v,str),'integer':lambda v:type(v) is int,
            'number':lambda v:type(v) in (int,float),'boolean':lambda v:type(v) is bool,
            'null':lambda v:v is None}
-    if expected in valid and not valid[expected](value):
-        raise ValueError(f'MCP arguments очікують тип {expected}')
+    expected=expected if isinstance(expected,list) else [expected]  # ["string","null"]
+    if all(isinstance(kind,str) and kind in valid and not valid[kind](value) for kind in expected):
+        raise ValueError('MCP arguments очікують тип '+', '.join(expected))
     if 'enum' in schema and value not in schema['enum']:raise ValueError('MCP arguments не відповідають enum')
     if isinstance(value,dict):
         required=schema.get('required',[])

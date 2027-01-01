@@ -6,12 +6,35 @@ All notable changes to LowForge are documented in this file.
 
 ### Added
 - `lowforge run` prints the agent's closing message as `summary`, and says on stderr which existing tests the change broke or changed.
+- **`lowforge guard` (new, try it on a small change first):** runs any coding agent on a private copy of your project and checks its change before delivery: your old tests in their original version, edited or deleted tests, test settings, links, secrets, CI and git files. `lowforge guard --diff` checks a change that exists already. We have tested it with scripted agents only.
+- `lowforge run` ends with a few plain sentences about what was checked and what was not, also in the JSON as `verification_notes`. `verified` and `unverified` keep their meaning for scripts.
+- `old_tests_passed` in `verification_evidence`: how many existing tests passed when LowForge ran them itself, and `old_tests_incomplete` when it may not have reached all of them.
+- `tools/dev/run_tests.py` runs LowForge's own tests in several processes.
+
+### Changed
+- **Names in the task are no longer requirements:** LowForge used to demand that every file or function name from the task text still exists at the end, so a task such as "delete `old.py`" could not be finished.
+- **More finished changes are delivered as `unverified` instead of being lost:** when the model finishes, LowForge still objects, and the model then gives up, repeats itself or runs out of calls. Changes that the model never called finished are still not delivered, except after the same edit was repeated and your check commands pass.
+- A model that repeats the same action without changing anything now ends the run with the status `loop_detected` instead of `failed`.
+- A test run stops after 50 failures instead of 5, and sends the details of the first five.
+- The sandbox starts while the model works on its first answer, which saves a few seconds per run.
 
 ### Fixed
+- **Unfinished work was reported as `verified`:** the agent could finish with "the request remains incomplete", and the run was `verified` because the existing tests passed. LowForge now refuses such a finish once and asks for the missing part. If the agent says it again, the change is `unverified`, with the sentence in `admitted_gap`. On our recorded runs this catches 11 of 147 wrong `verified` results and 1 of 226 right ones. It knows English sentences only.
+- **Comparison with your original project:** tests named like the changed files run first; many older failures, leftovers of the model's own checks, scripts that lost their executable bit and failed subtests no longer hide a broken test or blame the change for one; and a comparison that was cut short says so.
+- **Projects that could not be imported before the change either** (for example because of a missing package) can be finished now. The result is `unverified`.
+- **Approval before delivery:** a change whose checks failed was never shown for approval; a change that waited for approval is offered again after a restart, unless the settings of the checks were changed since.
+- **Delivery:** a folder can replace a file of the same name and the other way round, a new letter case of a file name is delivered on Windows, and a file that you save while the project is being copied no longer stops the run. Files that cannot be read are skipped and named. Virtual and conda environments are left out, whatever their folder is called.
+- **Test runs that were stopped or crashed** now name the tests that failed, the test they were in, and the files they did not reach. Tests that passed in a writable copy before the time limit count.
+- **Edits:** line numbers in a batch mean the file as the model read it; an edit that changes nothing says so and no longer voids tests that passed on the same code.
+- **JSON files with comments**, such as `tsconfig.json`, can be changed. Scripts that could not be parsed before the run no longer fail the checks.
+- **Reading:** a search in a missing file, an invalid search pattern and a name without a definition are reported instead of giving an empty answer.
+- **Models and servers:** OpenAI's reasoning models get `max_completion_tokens`; Mistral-style servers that demand alternating roles work; a broken tool call that the server refuses is sent back to the model; a key from a file with Windows line ends works.
+- **MCP and LSP servers** started with `python -m` no longer import files of the project, and MCP arguments that may be `null` are accepted.
+- **Warnings:** `lowforge run` and `lowforge doctor` say when there is no sandbox, and when `max_cost_usd` cannot work because the model has no prices.
+- **Web interface:** it names the reason for `unverified`, "continue" after a used-up budget gives a new one, and a cloud model no longer starts with the limits of a small local one.
 - **Tasks that ask to change existing tests:** LowForge protects existing tests and recognised only a few wordings of such a request, so "update the tests that check the old texts" or "make this test reliable" was refused, and a run could end without any change. Now the agent may change them when it quotes the sentence of your task that asks for it, and LowForge finds that sentence in the task. Quoted text, code blocks and templates in the task do not count. The changed tests are listed in `tests_changed_by_request`.
 - **Projects with their own `router` package did not work:** LowForge's sandbox loaded the project's package instead of its own, so every call restarted the sandbox and no test could run. Both are now kept apart, and the project no longer sees LowForge's package either.
 - **Other processes in a container could be ended:** when LowForge itself ran inside a Docker container, for example when its own tests ran there, the clean-up of leftover test processes ended every process it could, not only its own. It now does this only in the container that was started for the sandbox.
-
 - **A finish was refused when importing a changed file writes into the project:** for example a test file that creates its own folder there. The sandbox keeps the project read-only, so the import check failed again and again, and the agent gave up. The check is now repeated in a temporary writable copy, as test runs already are.
 - **A broken existing test could go unnoticed when the model excluded it by a part of its name**, for example with `-k "not fresh_conversation"`. Such a test is now compared with the original project on its own, as one excluded by its full name already is.
 - **A finish was refused because of tests that only the read-only project had stopped:** when no time was left to repeat them in a writable copy, they counted as failed, and a long test file could not clear this record in several shorter runs. The model still sees such a run, but it no longer counts for or against the change.

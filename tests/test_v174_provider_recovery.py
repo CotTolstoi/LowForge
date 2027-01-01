@@ -5,12 +5,13 @@ import contextlib
 import json
 import socket
 import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
 from router.config import load_config
 from router.engine import retry_delay
-from router.providers import ProviderError, Router, validate_model
+from router.providers import ProviderError, Router, request, validate_model
 from router.redaction import redact
 from router.repl.tool_registry import ToolHistory
 
@@ -167,3 +168,23 @@ def test_config_saved_with_a_byte_order_mark_loads(tmp_path) -> None:
     path.write_text('schema_version = 1\n[providers.p]\nbase_url = "http://127.0.0.1:1/v1"\nmodel = "m"\n'
                     'allow_insecure_http = true\n', encoding="utf-8-sig")
     assert load_config(path)["providers"]["p"]["max_input_tokens"] == 128_000
+
+
+def test_a_key_from_a_file_with_windows_line_ends_works() -> None:
+    seen = []
+
+    class Server(BaseHTTPRequestHandler):
+        def log_message(self, *_args) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            seen.append(self.headers["Authorization"])
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data": []}')
+
+    server = HTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    assert request(f"http://127.0.0.1:{server.server_port}/v1", "/models", key="invented-key\r") == {"data": []}
+    server.server_close()
+    assert seen == ["Bearer invented-key"]

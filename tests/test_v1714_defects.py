@@ -195,8 +195,8 @@ def test_a_class_that_can_no_longer_be_set_up_is_reported(tmp_path, monkeypatch,
         results.add(regression._unittest_results(log, tmp_path))
         return 1
 
-    def before(session, workspace, revision, files, limit, results):
-        results.add(regression._unittest_results(BEFORE, tmp_path))
+    def before(session, workspace, revision, files, limit, results, original=True):
+        results.add(regression._unittest_results(BEFORE if original else log, tmp_path))
         return True
 
     monkeypatch.setattr(regression, "_run", run)

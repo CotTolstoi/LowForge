@@ -230,7 +230,7 @@ def filter_pytest_log(
             continue
 
         if in_short_summary:
-            if line.startswith(("FAILED ", "ERROR ")):
+            if line.startswith(("FAILED ", "ERROR ", "SUBFAILED")):
                 kept.append(line)
             continue
 

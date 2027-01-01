@@ -229,6 +229,7 @@ class ToolHistory:
         self.parallel_tool_calls: bool | None = None
         self.capability_profile: str | None = None
         self.config_update_disabled: bool = False
+        self.merge_user_messages: bool = False  # the server refuses a user message after a tool result
         self.reasoning_escalated: bool = False
         self.compact_epoch: int = 0
         self.last_compaction_turn: int = 0
@@ -260,6 +261,14 @@ class ToolHistory:
                     [{"role": "system", "content": system}, {"role": "user", "content": user}])
         if self._retry:
             messages.append({"role":"user", "content":self._retry})
+        if self.merge_user_messages:
+            merged: list[dict[str, Any]] = []
+            for message in messages:
+                if message["role"] == "user" and merged and merged[-1]["role"] in ("tool", "user"):
+                    merged[-1]["content"] += "\n\n" + message["content"]
+                else:
+                    merged.append(message)
+            messages = merged
         return messages
 
     def retry(self, guidance: str) -> None:
@@ -306,10 +315,9 @@ class ToolHistory:
             ])
             self._format = (native, responses)
         elif self._retry:
-            self._messages[:] = deepcopy(messages)
+            self._messages.append({"role":"user", "content":self._retry})
             while len(self._meta) < len(self._messages):
                 self._meta.append({"turn": self._turn_counter, "tool_name": None, "protected": True, "masked": False})
-            del self._meta[len(self._messages):]
         self._retry = None
         self._turn_counter += 1
         effective_turn = self._turn_counter if turn is None else int(turn)

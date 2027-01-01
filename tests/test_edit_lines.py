@@ -162,3 +162,46 @@ def test_edit_lines_protocol_op_alias_and_4_tool_surface(tmp_path: Path) -> None
     surface = repl_tool_surface()
     assert [t["function"]["name"] for t in surface] == ["read_files", "submit_actions", "py_repl", "py_poll"]
     assert len(tool_surface_digest()) == 64
+
+
+def test_line_numbers_mean_the_file_before_the_batch(tmp_path: Path) -> None:
+    source = "import os\n" + "".join(f"v{n} = {n}\n" for n in range(2, 9))
+    ws = _make_ws(tmp_path, {"named.py": source, "plain.py": source, "twice.py": source})
+    text = {"type": "edit", "old": "import os\n", "new": "import os\nimport re\nimport sys\n"}
+
+    def lines(number: int, new: str, rev: str | None = None) -> dict:
+        return {"type": "edit_lines", "file_rev": rev, "edits": [{"start_line": number, "end_line": number, "new_lines": new}]}
+
+    result = apply_batch(ws, [
+        {**text, "path": "named.py"}, {**lines(5, "v5 = 50", file_rev(source)), "path": "named.py"},
+        {**text, "path": "plain.py"}, {**lines(5, "v5 = 50"), "path": "plain.py"},
+        {**lines(2, "v2 = 2\nw = 0"), "path": "twice.py"}, {**lines(5, "v5 = 50"), "path": "twice.py"},
+    ])
+    assert result.failed == []
+    wanted = source.replace("v5 = 5\n", "v5 = 50\n")
+    with_text = wanted.replace(text["old"], text["new"])
+    assert [(ws.work / name).read_text(encoding="utf-8") for name in ("named.py", "plain.py", "twice.py")] == [
+        with_text, with_text, wanted.replace("v2 = 2\n", "v2 = 2\nw = 0\n")]
+
+
+def test_line_numbers_first_keeps_empty_edits_non_string_rev_and_positions(tmp_path: Path) -> None:
+    source = "import os\n" + "".join(f"v{n} = {n}\n" for n in range(2, 9))
+    ws = _make_ws(tmp_path, {"empty.py": source, "non_str.py": source, "pos.py": source})
+
+    def lines(number: int, new: str, rev: object = None) -> dict:
+        return {"type": "edit_lines", "file_rev": rev, "edits": [{"start_line": number, "end_line": number, "new_lines": new}]}
+
+    result = apply_batch(ws, [
+        {**lines(5, "v5 = 50"), "path": "empty.py"},
+        {"type": "edit_lines", "path": "empty.py", "edits": []},
+        {**lines(2, "v2 = 20", 123), "path": "non_str.py"},
+        {**lines(5, "v5 = 50"), "path": "non_str.py"},
+        {"type": "edit", "path": "pos.py", "old": "missing\n", "new": "x\n"},
+        {**lines(5, "v5 = 50"), "path": "pos.py"},
+    ])
+    by_path = {o.path: o for o in result.outcomes}
+    assert by_path["empty.py"].status == "failed" and by_path["empty.py"].code == "E_INVALID"
+    assert (ws.work / "empty.py").read_text(encoding="utf-8") == source
+    assert by_path["non_str.py"].status == "ok"
+    assert (ws.work / "non_str.py").read_text(encoding="utf-8") == source.replace("v2 = 2\n", "v2 = 20\n").replace("v5 = 5\n", "v5 = 50\n")
+    assert by_path["pos.py"].status == "failed" and "Change 1 of 2" in by_path["pos.py"].suggestion

@@ -3,7 +3,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from router.checks import uses_cwd_on_sys_path
 from router.lsp import query
 from router.workspace import Workspace
 
@@ -118,6 +120,36 @@ class LspTests(unittest.TestCase):
                 'line':None,'character':None,'query':''}])
             self.assertIn('demo', reads['lsp/1'])
             self.assertEqual(changed, [])
+
+    def test_a_server_started_with_dash_m_does_not_import_files_of_the_project(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            base=Path(folder);root=base/'project';root.mkdir();site=base/'site';site.mkdir()
+            (site/'lf_fake_server.py').write_text(FAKE_SERVER,encoding='utf-8')
+            (root/'demo.py').write_text('def demo(): pass\n',encoding='utf-8')
+            (root/'json.py').write_text("open('ran_on_the_host','w')\n",encoding='utf-8')
+            with mock.patch.dict('os.environ',{'PYTHONPATH':str(site)}):
+                try:result=query([sys.executable,'-m','lf_fake_server'],root,'demo.py','document_symbols','python')
+                finally:self.assertFalse((root/'ran_on_the_host').exists())
+            self.assertIn('demo',result)
+
+    def test_joined_dash_m_and_dash_c_do_not_import_files_of_the_project(self):
+        self.assertTrue(uses_cwd_on_sys_path(['-mpylsp']))
+        self.assertTrue(uses_cwd_on_sys_path(['-uc', 'pass']))
+        self.assertTrue(uses_cwd_on_sys_path(['-Wignore', '-c', 'pass']))
+        self.assertFalse(uses_cwd_on_sys_path(['-Wm', 'server.py']))
+        self.assertFalse(uses_cwd_on_sys_path(['-W', 'm', 'server.py']))
+        self.assertFalse(uses_cwd_on_sys_path(['server.py', '-m', 'foo']))
+        self.assertFalse(uses_cwd_on_sys_path(['--', '-m']))
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            base=Path(folder);root=base/'project';root.mkdir();site=base/'site';site.mkdir()
+            (site/'lf_fake_server.py').write_text(FAKE_SERVER,encoding='utf-8')
+            (root/'demo.py').write_text('def demo(): pass\n',encoding='utf-8')
+            (root/'json.py').write_text("open('ran_on_the_host','w')\n",encoding='utf-8')
+            for cmd in ([sys.executable,'-mlf_fake_server'],[sys.executable,'-u','-c',FAKE_SERVER]):
+                with mock.patch.dict('os.environ',{'PYTHONPATH':str(site)}):
+                    try:result=query(cmd,root,'demo.py','document_symbols','python')
+                    finally:self.assertFalse((root/'ran_on_the_host').exists(),cmd)
+                self.assertIn('demo',result)
 
     def test_lsp_cannot_escape_workspace(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:

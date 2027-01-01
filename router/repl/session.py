@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 import difflib
 import hashlib
@@ -467,6 +468,10 @@ def _is_env_suite_failure(digest: TestDigest, collected: int | None = None) -> b
 
 
 class Session:
+    _starter: ThreadPoolExecutor | None = None
+    _starting: Future[tuple[int, str] | None] | None = None  # until sandbox_ready() has taken its result
+    _closing = False
+
     def __init__(self, workspace: Path, run_dir: Path, image: str, skills: Path | None,
                  mcp_servers: list[dict[str, Any]], lsp_servers: dict[str, Any],
                  max_turns: int, exploration_limit: int = 5,
@@ -537,6 +542,7 @@ class Session:
         self.verification = VerificationState()
         self.low_coverage = LowCoverageGuard()
         self.behavioral_smoke_revision: str | None = None
+        self.smoke_failed_before_rev: str | None = None
         self.failed_check: tuple[str, str] | None = None  # (revision, message) of the latest failed own check
         self._failed_check_reminders: set[str] = set()
         self.workspace_seq: int = 0
@@ -560,11 +566,38 @@ class Session:
         self._last_changed_files: list[str] = []
 
     def start(self) -> None:
+        """Start the sandbox beside the first requests to the model; sandbox_ready() waits for it."""
         if self.profile.mode == "lite":
             return
-        self._start_runtime()
+        client = self.container.client
+        stopped = client.check_stop
+
+        def check_stop() -> None:
+            if self._closing:
+                raise RuntimeError("The run ended before its sandbox was ready")
+            if stopped is not None:
+                stopped()
+
+        client.check_stop = check_stop
+        self._starter = ThreadPoolExecutor(1, thread_name_prefix="lf-sandbox-start")
+        self._starting = self._starter.submit(self._start_runtime)
+
+    def sandbox_ready(self, wait: bool = True) -> None:
+        """Take over what start() began, and raise here what it raised.
+
+        To be called before the sandbox is used and before the first edit, because the tests are still being counted.
+        """
+        starting = self._starting
+        if starting is None or not (wait or starting.done()):
+            return
+        self._starting = None
+        found = starting.result()
+        if found is not None:
+            self._note_tests(*found)
 
     def _start_runtime(self) -> None:
+        if self._closing:
+            raise RuntimeError("The run ended before its sandbox was ready")
         if not self._rpc_started:
             self.rpc.start()
             if os.getuid() == 0:
@@ -577,6 +610,9 @@ class Session:
             self.container.start()
 
     def close(self) -> None:
+        self._closing = True
+        if self._starter is not None:
+            self._starter.shutdown(cancel_futures=True)  # a container that is still being created would outlive the run
         try:
             self.container.close()
         finally:
@@ -653,11 +689,31 @@ class Session:
             return int(count), note.strip()
         return 0, f"collection degraded ({response.get('error') or response.get('status')})"
 
+    def _note_tests(self, count: int, note: str) -> None:
+        """Record how many tests the phase starts with, and tell the model."""
+        phase = (self.phase or 0) + 1
+        uncounted = "(exit 124," in note  # too slow to list, which does not mean that there are none
+        self.verification.collected = count
+        self.verification.allow_scoped = self.verification.allow_scoped or uncounted or count >= 100
+        if uncounted:
+            self.collection_notice = (
+                f"Phase {phase}: listing all tests took too long, so their number is unknown; "
+                "run targeted tests via print(lf.test.run(targets=['path/to/test_file.py'])) after editing."
+            )
+        elif note:
+            self.collection_notice = (
+                f"Phase {phase}: pytest collected {count} tests ({note}; "
+                "use lf.test.run(targets=[...]) for targeted verification)."
+            )
+        else:
+            self.collection_notice = f"Phase {phase}: pytest collected {count} tests."
+
     def enter_phase(self, phase: int, revision: str, remaining_calls: int | None = None) -> None:
         if phase == self.phase:
             return
+        count: int | None = None
         degraded_note = ""
-        deferred = uncounted = False
+        deferred = False
         detected_runner = "pytest"
         is_django = (self.workspace / "tests" / "runtests.py").is_file()
         is_large_py = bool(getattr(getattr(self, "repo_graph", None), "lazy", False))
@@ -674,9 +730,11 @@ class Session:
             degraded_note = tools.last_collection_warning
             deferred = tools.last_collection_deferred
             detected_runner = tools.detected_runner
+        elif self._starter is not None and self._starting is not None:
+            started = self._starting
+            self._starting = self._starter.submit(lambda: started.result() or self._collect_tests(revision))
         else:
             count, degraded_note = self._collect_tests(revision)
-            uncounted = "(exit 124," in degraded_note  # too slow to list, which does not mean that there are none
         if self.phase is None and getattr(self, "_phase_start_python_fresh", False):
             self._phase_start_python_fresh = False
         else:
@@ -696,7 +754,7 @@ class Session:
             patch_gate_reasoning=flag_tokens("LOWFORGE_PATCH_GATE_REASONING"),
             reviewing=getattr(self, "reviewing", False),
         )
-        allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred or uncounted or count >= 100)
+        allow_scoped = bool(getattr(self, "allow_scoped_verification", False) or deferred)
         self.verification = VerificationState(
             collected=count,
             allow_scoped=allow_scoped,
@@ -710,23 +768,13 @@ class Session:
                 "collection. After editing, run targeted tests via "
                 "print(lf.test.run(targets=['tests/.../test_file.py'])) to record verification."
             )
-        elif uncounted:
-            self.collection_notice = (
-                f"Phase {phase + 1}: listing all tests took too long, so their number is unknown; "
-                "run targeted tests via print(lf.test.run(targets=['path/to/test_file.py'])) after editing."
-            )
         elif deferred:
             self.collection_notice = (
                 f"Phase {phase + 1}: deferred full pytest collection on large repository; "
                 "run targeted tests via print(lf.test.run(targets=['path/to/test_file.py'])) after editing."
             )
-        elif degraded_note:
-            self.collection_notice = (
-                f"Phase {phase + 1}: pytest collected {count} tests ({degraded_note}; "
-                "use lf.test.run(targets=[...]) for targeted verification)."
-            )
-        else:
-            self.collection_notice = f"Phase {phase + 1}: pytest collected {count} tests."
+        elif count is not None:
+            self._note_tests(count, degraded_note)
 
     def turn(self, answer: dict[str, Any], used: int) -> None:
         self.pending = answer.pop("_tool_exchange")
@@ -1239,6 +1287,20 @@ class Session:
         res = validate_spec_smoke_file(smoke_path, self.workspace, matrix.requirements)
         return len(matrix.requirements), bool(res["ok"])
 
+    def _imports_failed_before(self, paths: list[str], revision: str) -> bool:
+        """The sandbox may lack something that the project needs, and no change can make up for that."""
+        from ..providers import Cancelled
+        from . import regression
+
+        if getattr(self, "project_changes", None) is None or self.profile.mode == "lite" or not regression.enabled():
+            return False
+        try:
+            return regression.imports_failed_before(self, self.project_changes, revision, paths)
+        except Cancelled:
+            raise
+        except Exception:  # an extra check must never cost a run
+            return False
+
     def finish_blocker(self, revision: str, smoke_paths: list[str]) -> str | None:
         if (self.verification.collected == 0
                 and not self.verification.has_passing_digest(revision)
@@ -1252,7 +1314,11 @@ class Session:
                 response = self.container.request("exec", code=code, workspace_rev=revision)
                 if response.get("status") == "ok":
                     self.verification.smoke_revision = revision
+                elif self._imports_failed_before(paths, revision):
+                    self.verification.smoke_revision = revision
+                    self.smoke_failed_before_rev = revision
                 else:
+                    self.verification.smoke_failed_rev = revision
                     return "Smoke imports failed: " + render_result(response)
         return self.verification.finish_blocker(
             revision,

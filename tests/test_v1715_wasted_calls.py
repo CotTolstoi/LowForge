@@ -80,13 +80,15 @@ def test_all_older_failures_are_recognised_in_a_shortened_log(drive):  # noqa: F
     assert "All of these failures are older than your change" in shown, shown[-1500:]
 
 
-def test_no_call_for_a_patch_after_the_tests_have_passed():
+def test_no_call_for_a_patch_or_a_blocker_while_a_patch_is_being_tested():
     progress = Progress(max_turns=100)
-    progress.patches_applied = 1
     progress.repl_turns_since_patch = progress.exploration_limit
     assert "exploration turns without a patch" in str(progress.notices())
-    progress.passing_test_since_patch = True
-    assert "exploration turns without a patch" not in str(progress.notices())
+    progress.patches_applied = 1
+    progress.post_patch_repl_turns = progress.exploration_limit
+    notices = str(progress.notices())
+    assert "exploration turns without a patch" not in notices and "blocker" not in notices
+    assert "post-edit py_repl turns without a passing test run" in notices
 
 
 def digest(scope, passed, *failed):

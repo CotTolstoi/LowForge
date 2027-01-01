@@ -3,7 +3,7 @@ import tempfile
 
 import pytest
 
-from router import doctor
+from router import cli, doctor
 from router.repl.session import _behavioral_contract_check
 
 CALL = "import app\ntry:\n    app.validate(2)\n"
@@ -36,3 +36,21 @@ def test_doctor_lists_kept_working_copies(tmp_path, monkeypatch):
     checks = {item["name"]: item for item in doctor.run_doctor(cwd=tmp_path, home=tmp_path)["checks"]}
     assert checks["unpublished_runs"]["detail"] == {
         "count": 2, "folders": sorted([str(temp / "lfb-abc-unpublished"), str(cache / "run1-unpublished")])}
+
+
+def test_doctor_and_run_say_that_there_is_no_sandbox(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LOWFORGE_REPL_IMAGE", raising=False)
+    monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/bin/echo")  # a working docker
+    checks = {item["name"]: item for item in doctor.run_doctor(cwd=tmp_path, home=tmp_path)["checks"]}
+    assert checks["docker"]["status"] == "warn" and "no sandbox" in checks["docker"]["detail"]["message"]
+
+    def stop(*_args, **_kwargs):
+        raise ValueError("stop")
+
+    monkeypatch.setattr("router.cli.run_headless", stop)
+    config = tmp_path / "c.toml"
+    config.write_text('[providers.p]\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\n')
+    command = ["run", str(tmp_path), "--goal", "t", "--config", str(config)]
+    assert cli.main(command) == 2 and "no sandbox" in capsys.readouterr().err
+    monkeypatch.setenv("LOWFORGE_REPL_IMAGE", "image")
+    assert cli.main(command) == 2 and "no sandbox" not in capsys.readouterr().err

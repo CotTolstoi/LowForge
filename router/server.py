@@ -16,7 +16,7 @@ import urllib.parse
 from . import VERSION, second_pass
 from .checks import detect
 from .engine import RESUMABLE_STATUSES, validate_project
-from .providers import normalize_base, request, profile_request, validate_model, ProviderError
+from .providers import normalize_base, output_limit_field, request, profile_request, validate_model, ProviderError
 from .store import ident
 from .workspace import private, safe, linked, Workspace
 
@@ -285,6 +285,7 @@ class Handler(BaseHTTPRequestHandler):
                 checkpoints=workspace.folder/'checkpoints'
                 message=(f'Крок {step} та наступні контрольні точки відкотили.' if requested is not None else f'Крок {step} відкотили.')
                 second_pass.forget(run)
+                run.pop('publication_pending', None)
                 run.update(status='failed',error=message+' Можна продовжити роботу з копії.',
                            step=max(0,step-1),next_step=step,changed=workspace.changes(),
                            unpublished_changes=workspace.changes(),
@@ -332,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
             started=time.monotonic()
             result=profile_request(profile,key,{
                 'model':profile['model'],'messages':[{'role':'user','content':'Reply with the single word READY.'}],
-                'max_tokens':64,'stream':False},timeout=min(profile['timeout'],90),
+                output_limit_field(profile):64,'stream':False},timeout=min(profile['timeout'],90),
                 )
             try:
                 choice=result['choices'][0]

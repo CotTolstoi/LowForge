@@ -410,6 +410,7 @@ class VerificationState:
     detected_runner: str = "pytest"
     fast_revision: str | None = None
     smoke_revision: str | None = None
+    smoke_failed_rev: str | None = None
     matrix: RequirementsMatrix | None = None
     failed_selected_rev: str | None = None
     failed_selected_targets: set[str] = field(default_factory=set)
@@ -439,6 +440,12 @@ class VerificationState:
         self._unrelated_selected_rejected_rev = None
         self.passed_after_failure = False
         self.failure_refusals = 0
+
+    def checks_failed(self, workspace_rev: str) -> bool:
+        """Whether chosen tests, a full run or the import check failed on exactly this code."""
+        full = self.digest
+        return (workspace_rev in (self.failed_selected_rev, self.smoke_failed_rev)
+                or full is not None and full.workspace_rev == workspace_rev and bool(full.failed or full.errors))
 
     def unresolved_failures(self, workspace_rev: str) -> list[str] | None:
         """The failed targets, once they no longer hold back the finish: it was refused twice, although later tests passed.

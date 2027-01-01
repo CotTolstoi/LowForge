@@ -1,6 +1,8 @@
 """Regressions that an independent review found in the first version of the 1.7.4 fixes."""
 from __future__ import annotations
 
+import io
+import json
 import os
 import signal
 import subprocess
@@ -353,3 +355,12 @@ def test_the_cost_estimate_expects_the_repeated_prompt_to_be_cached():
     assert router.unreported_cost_usd == pytest.approx(0.1)
     router._finalize_usage_and_cost(model, {}, {"estimated_input_tokens": 110_000})
     assert router.unreported_cost_usd == pytest.approx(0.1 + 0.01 + 0.01)
+
+
+def test_json_output_survives_a_code_page_without_the_character(monkeypatch):
+    raw = io.BytesIO()
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding="cp1251"))  # piped output on Windows
+    monkeypatch.setattr(cli, "run_doctor", lambda **_: {"status": "ok", "detail": "a → b"})
+    assert cli.main(["doctor", "--json"]) == 0
+    sys.stdout.flush()
+    assert json.loads(raw.getvalue())["detail"] == "a → b"

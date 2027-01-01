@@ -48,17 +48,38 @@ def _not_copied(folder, names):
 PROGRESS_LINE = "lf-progress: "
 HANGING = 20  # seconds without a result after which a stopped test is reported as failed and not only as slow
 # Results of a run that is stopped by its time limit would be lost with pytest's own report.
-PROGRESS_PLUGIN = """import json, os, time
+PROGRESS_PLUGIN = """import json, os, pytest, time
 _out = open(os.environ["LF_PROGRESS"], "a", encoding="utf-8", buffering=1)
-def _write(*row):
-    _out.write(json.dumps([time.time(), *row]) + "\\n")
+def _write(kind, *row):
+    if kind == "files":
+        if row[0]:
+            _out.write(json.dumps([time.time(), kind, *row]) + "\\n")
+    elif "PYTEST_XDIST_WORKER" not in os.environ:  # otherwise the main process of pytest-xdist reports the same
+        _out.write(json.dumps([time.time(), kind, *row]) + "\\n")
+_tests = {}
+_failed = set()
 def pytest_collection_finish(session):
-    _write("files", list(dict.fromkeys(item.nodeid.partition("::")[0] for item in session.items)))
+    for item in session.items:
+        name, _, test = item.nodeid.partition("::")
+        _tests.setdefault(name, {})[test.partition("[")[0]] = None
+    _write("files", list(_tests))
 def pytest_runtest_logstart(nodeid, location):
+    name = nodeid.partition("::")[0]
+    if tests := _tests.pop(name, None):
+        _write("tests", name, list(tests))
     _write("start", nodeid)
 def pytest_runtest_logreport(report):
     if report.failed or report.skipped or report.when == "call":
-        _write(report.outcome, report.nodeid)
+        reason = []
+        if report.failed:
+            if report.nodeid not in _failed and len(_failed) < 5:
+                reason = [report.longreprtext[-4000:]]
+            _failed.add(report.nodeid)
+        _write(report.outcome, report.nodeid, *reason)
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish():
+    if "PYTEST_XDIST_WORKER" not in os.environ:  # a worker ends before the run does
+        _write("end", "")
 """
 # Imports every module. A package that the project itself declares but that is not installed here is not the change's fault.
 SMOKE_DRIVER = """import importlib, pathlib, re, sys, traceback
@@ -84,10 +105,17 @@ ESCAPES = re.compile(r"\x1b\[[0-9;]*m")  # colours
 READ_ONLY = re.compile(r"Read-only file system|\[Errno 30\]")
 NO_TIME_FOR_COPY = ("\n[Some of these tests write into the project folder, which is read-only. The time was too short to repeat them in "
                     "a writable copy. Run them again: the next run starts in one.]\n")
+PASSED = re.compile(r'"passed": (\d+)|(\d+) passed\b')
 PYTEST_SUMMARY = re.compile(r"\d (?:passed|failed|skipped|deselected|errors?)\b.* in \d|no tests ran")
 MAX_COPY_FILES = 20_000
 MAX_COPY_BYTES = 200 * 1024 * 1024
 MAX_RUN_SECONDS = 105
+
+
+def _passed(output: str) -> int:
+    """Number of passed tests in pytest's log, or in the record of a run that its time limit stopped."""
+    counts = PASSED.findall(output.rpartition("\n" + PROGRESS_LINE)[2])
+    return int("".join(counts[-1])) if counts else 0
 
 
 def _pytest_installed() -> bool:
@@ -490,27 +518,52 @@ def _resolve_unittest_k(
     return [], hint
 
 
+def _ended(path: Path) -> bool:
+    """Check only the tail of the progress file for pytest_sessionfinish."""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 256))
+            last = handle.read().splitlines()
+        return bool(last) and json.loads(last[-1])[1] == "end"
+    except (OSError, ValueError, IndexError, TypeError):
+        return False
+
+
 def _progress(path: Path) -> dict[str, Any]:
-    """What a stopped pytest run had done: counts, failed tests, the test it was in, and the files it did not finish."""
+    """What a stopped pytest run had done: counts, failed tests, the test it was in, and the files and tests it did not finish."""
     counts = {"passed": 0, "failed": 0, "skipped": 0}
-    files, failed, current, since, entered = [], [], "", 0.0, 0.0
+    files, failed, current, since, entered, left, ended = [], {}, "", 0.0, 0.0, {}, False
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
-            when, kind, value = json.loads(line)
+            when, kind, value, *reason = json.loads(line)
         except ValueError:  # the last line may be cut
             continue
         if kind == "files":
-            files = value
+            if value:
+                files = value
+        elif kind == "tests":
+            if reason and isinstance(value, str):
+                left[value] = dict.fromkeys(reason[0])
+            else:
+                left[""] = dict.fromkeys(value)
         elif kind == "start":
-            if value.partition("::")[0] != current.partition("::")[0]:
+            prev_file, _, prev_test = current.partition("::")
+            cur_file, _, cur_test = value.partition("::")
+            if cur_file != prev_file:
                 entered = when
+            before = prev_test.partition("[")[0]
+            if prev_file and (cur_file != prev_file or before != cur_test.partition("[")[0]):
+                left.get(prev_file, {}).pop(before, None)
             current, since = value, when
+        elif kind == "end":
+            ended = True
         else:
             counts[kind] += 1
-            if kind == "failed" and value not in failed:
-                failed.append(value)
+            if kind == "failed":
+                failed.setdefault(value, "".join(reason))
     name, now = current.partition("::")[0], time.time()
-    return {**counts, "failed_tests": failed[:20], "current": current, "silent": round(now - since) if current else 0,
+    return {**counts, "failed_tests": list(failed.items())[:20], "left": list(left.get(name, ())), "current": current, "ended": ended, "silent": round(now - since) if current else 0,
             "file_seconds": round(now - entered) if current else 0, "unfinished": files[files.index(name):] if name in files else files}
 
 
@@ -520,20 +573,39 @@ def _use_progress(digest: TestDigest, reached: dict[str, Any]) -> str:
     current, silent = reached["current"], reached["silent"]
     if not current:
         return "\n[It was still loading the test files. Choose fewer of them.]" if not digest.unfinished else ""
+    if reached["ended"]:
+        if not (digest.passed or digest.failed or digest.skipped):
+            digest.passed, digest.failed, digest.skipped = reached["passed"], reached["failed"], reached["skipped"]
+        return ("\n[All tests had finished, but the pytest process did not end. "
+                "A thread or a child process that is still running keeps it alive.]")
     digest.passed, digest.failed, digest.skipped = reached["passed"], reached["failed"], reached["skipped"]
     hanging = silent >= HANGING
     # Slow tests say nothing against the change. A run of the whole suite stays unusable, because its first files may have nothing to do with it.
     digest.errors = int(hanging or not (digest.passed or digest.failed) or digest.scope == "all")
-    digest.failure_groups = [FailureGroup("StoppedRun", test.partition("::")[0], "failed before the time limit; run it alone for its traceback", test)
-                             for test in reached["failed_tests"]]
+    digest.failure_groups = [FailureGroup("StoppedRun", test.partition("::")[0],
+                                          "\n".join(reason.splitlines()[-9:])[-1300:] if index < 5 and reason else
+                                          "failed before the time limit; run it alone for its traceback", test)
+                             for index, (test, reason) in enumerate(reached["failed_tests"])]
     if hanging:
         digest.failure_groups.append(FailureGroup("NoResult", current.partition("::")[0], f"no result after {silent}s", current))
-    rest = digest.unfinished[1:]
+    rest, left = digest.unfinished[1:], reached["left"]
     return (f"\n[Until then {digest.passed} passed and {digest.failed} failed. "
             + (f"{current} gave no result for {silent}s, so it may hang. " if hanging else
                f"It was in {current.partition('::')[0]}, which had taken {reached['file_seconds']}s. ")
+            + (f"Not finished in that file: {', '.join(left[:20])}{f' (+{len(left) - 20} more)' if len(left) > 20 else ''}. " if left else "")
             + (f"Not run: {', '.join(rest[:12])}{f' (+{len(rest) - 12} more)' if len(rest) > 12 else ''}. " if rest else "")
             + "The same call would stop again: run what is missing separately, and only the part of the slow file that matters.]")
+
+
+def _use_crash(digest: TestDigest, reached: dict[str, Any], status: int) -> str:
+    """Put what is known into the digest of a run whose process was gone before pytest could report anything."""
+    digest.passed, digest.failed, digest.skipped, digest.errors = reached["passed"], reached["failed"], reached["skipped"], 1
+    cause = (f"was killed by signal {-status}" + (", usually because of the 1 GB memory limit" if status == -9 else "")
+             if status < 0 else f"ended with exit code {status}")
+    current = reached["current"]
+    digest.failure_groups = [FailureGroup("CrashedRun", current.partition("::")[0], f"the pytest process {cause} in this test", current)]
+    return (f"[INCOMPLETE: the pytest process {cause} in {current}, so the later tests did not run. Until then {digest.passed} passed and "
+            f"{digest.failed} failed{': ' + ', '.join(test for test, _ in reached['failed_tests']) if digest.failed else ''}.]\n")
 
 
 class TestTools:
@@ -589,7 +661,7 @@ class TestTools:
                 seconds += time.monotonic() - began
                 if suite:
                     known.touch()
-                if again == 124 and output:
+                if again == 124 and output and _passed(text) <= _passed(output):  # otherwise the copy got further
                     output += NO_TIME_FOR_COPY
                 else:
                     note = "[These tests write into the project folder, so they ran in a temporary copy of it.]\n"
@@ -678,12 +750,14 @@ class TestTools:
             status = 130 if isinstance(error, InterruptedError) else 124
             output += b"\npytest cancelled\n" if status == 130 else b"\npytest timed out\n"
         try:
-            if status == 124 and progress.is_file():
-                output += b"\n" + PROGRESS_LINE.encode() + json.dumps(_progress(progress)).encode() + b"\n"
+            if status != 130 and progress.is_file() and (status == 124 or not _ended(progress)):
+                reached = _progress(progress)
+                if status == 124 or reached["current"] and not reached["ended"]:
+                    output += b"\n" + PROGRESS_LINE.encode() + json.dumps(reached).encode() + b"\n"
         except (OSError, ValueError):
             pass
         progress.unlink(missing_ok=True)
-        return status, ESCAPES.sub("", output.decode("utf-8", errors="replace")), time.monotonic() - started
+        return status, ESCAPES.sub("", output.decode("utf-8", errors="replace")).replace("\r\n", "\n"), time.monotonic() - started
 
     def smoke_imports(self, paths: list[str]) -> list[str]:
         modules = []
@@ -992,7 +1066,19 @@ class TestTools:
                 cancelled=cancelled,
             )
             elapsed += retry_elapsed
-        log, _, reached = log.partition("\n" + PROGRESS_LINE)
+        before, sep, after = log.rpartition("\n" + PROGRESS_LINE)
+        reached_data = None
+        if sep:
+            raw, _, more = after.partition("\n")
+            try:
+                candidate = json.loads(raw)
+            except ValueError:
+                candidate = None
+            if isinstance(candidate, dict) and {"current", "passed", "failed", "skipped", "ended"} <= candidate.keys():
+                reached_data = candidate
+                log = before + more
+                if candidate["failed_tests"]:  # so that they are compared with the original project
+                    log += "\n=== short test summary info ===\n" + "".join(f"FAILED {test}\n" for test, _ in candidate["failed_tests"])
         blob = self.blobs.put(log, kind="pytest", turn_id=turn, meta={"exit_code": status})
         try:
             digest = parse_junit(xml, revision, effective_scope, elapsed, blob, self.workspace)
@@ -1011,12 +1097,14 @@ class TestTools:
             digest.filtered_log = ("[These tests need a fixture that does not exist here, usually from a pytest plugin that is not "
                                    "installed. They say nothing about your change: run other tests.]\n" + digest.filtered_log)
         if status == 124:
-            note = _use_progress(digest, json.loads(reached)) if reached.strip() else ""
+            note = _use_progress(digest, reached_data) if reached_data else ""
             digest.filtered_log = f"[test run stopped after its {timeout}s time limit]{note}\n{digest.filtered_log}"
+        elif reached_data:
+            digest.filtered_log = _use_crash(digest, reached_data, status) + digest.filtered_log
         elif stopped := re.search(r"^!+ stopping after (\d+) failures !+$", log, re.M):
             digest.filtered_log = (
                 f"[INCOMPLETE: pytest stopped after {stopped[1]} failures; the remaining tests did NOT run and may fail too. "
-                f"If these failures are unrelated to your change, exclude them with k='not ...' or pass maxfail=50.]\n"
+                f"If these failures are unrelated to your change, exclude them with k='not ...'{'' if int(stopped[1]) >= 50 else ' or pass maxfail=50'}.]\n"
                 f"{digest.filtered_log}"
             )
         if NO_TIME_FOR_COPY.strip() in log:
@@ -1025,7 +1113,7 @@ class TestTools:
         return digest
 
     def run(self, targets: list[str] | None = None, k: str | None = None,
-            maxfail: int = 5, timeout: int = 45,
+            maxfail: int = 50, timeout: int = 45,
             *, scope: str = "all", modified: list[str] | None = None) -> TestDigest:
         # A py_repl call ends after 120 s at the latest; a test run that reaches that point loses its log.
         result = self._run(targets, k, maxfail, min(timeout, MAX_RUN_SECONDS), self.revision, self.turn_id,
@@ -1039,9 +1127,13 @@ class TestTools:
         with self._lock:
             if len(self._jobs) >= 16:
                 raise ValueError("Too many uncollected pytest jobs")
-            future = self._executor.submit(self._run, targets, k, 5, 45, self.revision, self.turn_id, cancelled)
+            future = self._executor.submit(self._run, targets, k, 50, MAX_RUN_SECONDS, self.revision, self.turn_id, cancelled)
             self._jobs[job] = (future, cancelled)
         return job
+
+    def jobs(self) -> list[str]:
+        with self._lock:
+            return list(self._jobs)
 
     def has_job(self, job_id: str) -> bool:
         with self._lock:
