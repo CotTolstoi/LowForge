@@ -15,6 +15,13 @@ def is_environment(folder) -> bool:
             or ((path / "conda-meta").is_dir() and any((path / name).is_dir() for name in ("lib", "Lib"))))
 
 
+def has_python(folder) -> bool:
+    """True when this environment can run or holds packages; a test fixture often has no more than a ``pyvenv.cfg``."""
+    path = Path(folder)
+    return (any(os.path.lexists(path / name) for name in ("bin/python", "bin/python3", "Scripts/python.exe", "conda-meta"))
+            or (path / "Lib/site-packages").is_dir() or any(path.glob("lib/python*/site-packages")))
+
+
 def is_named_environment(folder) -> bool:
     return os.path.basename(folder).lower() == "venv" and is_environment(folder)
 

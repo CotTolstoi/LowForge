@@ -15,7 +15,7 @@ import subprocess
 import time
 
 from .protocol import MAX_ACTIONS
-from .repl.source_text import declared_encoding, decode_source, is_environment, read_source
+from .repl.source_text import declared_encoding, decode_source, has_python, is_environment, read_source
 
 class EditMatchError(ValueError):
     """An exact edit has zero or multiple matches; the batch is unchanged."""
@@ -101,6 +101,20 @@ _COMPILED_SUFFIXES = ('.o', '.obj', '.a', '.lib', '.so', '.dll', '.dylib', '.pyd
 
 def _is_code_file(name) -> bool:
     return name.lower().endswith(_CODE_SUFFIXES) and not name.lower().endswith('.d.ts')
+
+
+def _is_installed_environment(folder, by_edits=False) -> bool:
+    """A Python environment that a tool made. `by_edits`: the agent may have written a fixture that only looks like one."""
+    if not is_environment(folder) or not has_python(folder):
+        return False
+    if not by_edits:
+        return True
+    for name in ('bin/python', 'bin/python3', 'Scripts/python.exe'):  # a link or a program, not a few lines of text
+        path = Path(folder) / name
+        with contextlib.suppress(OSError):
+            if linked(path) or path.stat().st_size > 16384:
+                return True
+    return False
 
 
 def _holds_code(folder) -> bool:
@@ -384,8 +398,10 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=
             with os.scandir(abs_dir) as it:
                 raw = list(it)
         except OSError:
+            if rel_prefix and unreadable is not None:
+                unreadable.append(rel_prefix + '/')
             return
-        if rel_prefix and code.skip_envs:
+        if rel_prefix:
             names = {entry.name.lower() for entry in raw}
             if names & {'pyvenv.cfg', 'bin', 'scripts', 'conda-meta'}:
                 has_lib = False
@@ -397,7 +413,7 @@ def _scan_entries(root, *, skipped=None, strict_limits=False, closed=None, code=
                                 break
                         except OSError:
                             pass
-                if has_lib and is_environment(abs_dir):
+                if has_lib and _is_installed_environment(abs_dir, by_edits=not code.skip_envs):
                     return  # a Python environment, whatever its name: its packages are not files of the project
         dirs = []
         file_items = []
@@ -789,6 +805,10 @@ class Workspace:
 
     def accept(self, name):
         """An edit writes or deletes this file."""
+        for folder in PurePosixPath(name).parents:
+            path = self.root / folder
+            if folder.name and path.is_dir() and any((path / lib).is_dir() for lib in ('lib', 'Lib')) and _is_installed_environment(path):
+                raise ValueError(f'{name} is inside the Python environment {folder}/, which does not belong to the project files')
         project, edited = self._output_files
         if not _output_parents(name) or name in edited:
             return
@@ -1698,9 +1718,10 @@ class Workspace:
         journal['state'] = 'committed'
         atomic(self.folder / 'publication.json', json.dumps(journal).encode())
         for name in changed:  # the diff and the commit of the user compare the project with the working copy
-            source, target = self.delivered(name), safe(self.work, name)
-            if source != target and source.is_file():
-                atomic(target, source.read_bytes())
-            elif source != target:
-                target.unlink(missing_ok=True)
+            with contextlib.suppress(OSError, ValueError):  # the change is delivered already; a check may have put a folder there
+                source, target = self.delivered(name), safe(self.work, name)
+                if source != target and source.is_file():
+                    atomic(target, source.read_bytes())
+                elif source != target:
+                    target.unlink(missing_ok=True)
         return changed

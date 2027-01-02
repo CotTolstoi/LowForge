@@ -16,7 +16,7 @@ MAX_DIFF_CHARS = 60_000
 MIN_SECONDS = 90  # a shorter rest of the run is not enough to check anything
 OUTCOME = ('verification_status', 'completion_status', 'completion_basis', 'verification_evidence')
 # What the first conversation concluded. The second one judges the change by the task alone.
-CONVERSATION = ('recent_steps', 'stagnant_steps', 'history_digest', 'feedback', 'verification_repair_attempts',
+CONVERSATION = ('unfinished_work', 'recent_steps', 'stagnant_steps', 'history_digest', 'feedback', 'verification_repair_attempts',
                 'host_verification_repair_attempts', 'last_failed_executor', 'last_failed_attempts')
 
 INSTRUCTIONS = """
@@ -142,7 +142,7 @@ def forget(run: dict) -> None:
 def first_outcome(record: dict) -> dict:
     """What is known about the first result, together with what the second pass found out about the same code."""
     first, found = dict(record['first']), record.get('found') or {}
-    full, doubt = found.get('full_run'), '; '.join(found[key] for key in ('own_check', 'tests') if key in found)
+    full, doubt = found.get('full_run'), '; '.join(found[key] for key in ('unfinished', 'own_check', 'tests') if key in found)
     evidence = dict(first.get('verification_evidence') or {})
     if full:
         evidence['full_run_failed'] = full

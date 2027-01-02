@@ -129,14 +129,14 @@ def result_notes(run: dict[str, Any]) -> list[str]:
              ". The agent's reason, if it gave one, is in `summary`."),
             ("unresolved_tests", "These test files failed on the final code and never passed: ", "."),
             ("tests_may_be_hidden", "These changed test settings can skip or hide existing tests: ", "."),
-            ("tests_changed_by_request",
-             "Existing tests were changed because the task asks for it: " if verified else
-             "Existing tests were changed (the task did not directly ask for it): ", "."),
+            ("tests_changed_without_direct_request", "Existing tests were changed (the task did not directly ask for it): ", "."),
+            ("tests_changed_by_request", "Existing tests were changed because the task asks for it: ", "."),
             ("existing_tests_changed", "Existing tests were changed: ", "."),
             ("test_files_not_finished", "These test files did not run to the end: ", "."),
             ("project_changed_during_run", "Other project files changed during the run, and the checks did not see that: ", ".")):
         names = [name for name in evidence.get(key) or ()
-                 if key != "existing_tests_changed" or name not in (evidence.get("tests_changed_by_request") or ())]
+                 if (key != "existing_tests_changed" or name not in (evidence.get("tests_changed_by_request") or ()))
+                 and (key != "tests_changed_by_request" or name not in (evidence.get("tests_changed_without_direct_request") or ()))]
         if names:
             notes.append(text + ", ".join(names) + end)
     if full := evidence.get("full_run_failed"):

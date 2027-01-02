@@ -29,6 +29,15 @@ def test_polling_a_stopped_job_says_that_the_job_is_over(tmp_path) -> None:
     assert "Execution exceeded 60.0s timeout" in text and "is over" not in text
 
 
+def test_only_a_running_job_shows_an_id_to_poll(tmp_path) -> None:
+    # Two recorded runs polled the ID of the finished call that had printed the ID of lf.test.start().
+    printed = {"stdout": "b" * 32, "stderr": "", "blobs_created": [], "error": None, "req_id": "c" * 32, "job_id": JOB}
+    for status in ("ok", "running"):
+        sess = _session(tmp_path, lambda code: {**printed, "status": status})
+        text = sess.action({"_repl_tool": "py_repl", "_repl_args": {"code": "print(lf.test.start())"}}, "r")
+        assert "b" * 32 in text and "c" * 32 not in text and (JOB in text) == (status == "running")
+
+
 @pytest.mark.parametrize("code, seconds", [
     ("print(lf.test.run())", 60),
     ("print(lf.test.run(targets=['t'], timeout=20))", 60),

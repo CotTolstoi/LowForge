@@ -58,6 +58,11 @@ sys.dont_write_bytecode = True
 
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 _PR_SET_CHILD_SUBREAPER = 36
+STOP_GRACE = 1.5  # seconds for code at its time limit to hand over its output; the daemon waits 3 s longer than the limit
+
+
+class ExecutionTimeout(BaseException):
+    """The active REPL job exceeded its execution deadline."""
 
 
 def _enable_child_subreaper(enabled: bool = True) -> None:
@@ -274,6 +279,12 @@ def _run_repl_child(
 
     stdout, stderr = _Capture(1, "<stdout>"), _Capture(2, "<stderr>")
     own_pid = os.getpid()
+    executing = False
+
+    def time_is_up(_number: int, _frame: Any) -> None:
+        if executing and os.getpid() == own_pid:
+            raise ExecutionTimeout(f"Execution exceeded {req.get('timeout_sec', 30)}s timeout")
+
     while True:
         req = recv_frame(sock)
         if req is None or req.get("op") == "shutdown":
@@ -322,7 +333,9 @@ def _run_repl_child(
             "duration_ms": 0,
             "repl_restarted": False,
         }
+        signal.signal(signal.SIGUSR2, time_is_up)  # again for every call: the code may have replaced it
         try:
+            executing = True
             sys.modules["lf"] = sdk
             namespace["lf"] = sdk
             with contextlib.redirect_stdout(shown[0]), contextlib.redirect_stderr(shown[1]):
@@ -337,12 +350,14 @@ def _run_repl_child(
                         print(repr(value))
                 else:
                     exec(compile(tree, "<py_repl>", "exec", dont_inherit=True), namespace)
+            executing = False
         except BaseException as error:
+            executing = False
             if os.getpid() != own_pid:  # the code called os.fork, and this is the new process
                 if not isinstance(error, SystemExit):
                     traceback.print_exc()
                 os._exit(error.code or 0 if isinstance(error, SystemExit) and isinstance(error.code, int | None) else 1)
-            resp["status"] = "error"
+            resp["status"] = "timeout" if isinstance(error, ExecutionTimeout) else "error"
             trace = admit(traceback.format_exc(), blobs, kind="traceback", turn_id=turn)
             resp["error"] = {"type": type(error).__name__, "message": str(error)[:400], "tb": trace.text}
             if trace.blob_id:
@@ -642,9 +657,16 @@ class ForkServer:
         slot.busy = True
         self.selector.register(slot.sock, selectors.EVENT_READ, data="slot")
         deadline = time.monotonic() + max(0.2, float(timeout_sec))
+        asked = False
         try:
             while True:
                 remaining = deadline - time.monotonic()
+                if remaining <= 0 and slot_attr == "repl_slot" and not asked:
+                    asked = True  # its output and finished test runs are worth a moment
+                    deadline += STOP_GRACE
+                    with contextlib.suppress(OSError):
+                        os.kill(slot.pid, signal.SIGUSR2)
+                    continue
                 if remaining <= 0:
                     self._reap_slot(slot_attr)
                     return {
@@ -666,6 +688,9 @@ class ForkServer:
                     if key.data == "sigchld":
                         reaped = self._drain_sigchld()
                         if slot.pid in reaped:
+                            if asked:
+                                deadline = 0.0
+                                break
                             return {
                                 "status": "error",
                                 "job_id": job_id,
@@ -695,6 +720,9 @@ class ForkServer:
                             resp = recv_frame(slot.sock)
                         except (OSError, EOFError, ValueError):
                             resp = None
+                        if resp is None and asked:
+                            deadline = 0.0
+                            break
                         if resp is None:
                             self._reap_slot(slot_attr)
                             return {

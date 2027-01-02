@@ -34,7 +34,7 @@ def addopts_without_missing_plugins(output: str, args: list[str], root: Path | N
         options = [str(item) for item in value] if isinstance(value, list) else shlex.split(str(value), comments=True)
     except (ImportError, OSError, ValueError, AttributeError, configparser.Error):
         return None
-    unknown -= {"--no-cov"}
+    unknown -= {"--no-cov", "--"}  # "--" is listed when no target follows it
     if not unknown & set(options) or unknown & set(args):
         return None
     kept: list[str] = []

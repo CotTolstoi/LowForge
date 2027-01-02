@@ -118,6 +118,8 @@ def test_model_is_told_when_its_interpreter_was_reset(tmp_path):
     assert "fresh py_repl interpreter" in act(tmp_path, name_error, "q", ("r1", "r2"))[1]
     timeout = {"status": "timeout", "error": {"type": "ExecutionTimeout", "message": "late", "tb": ""}}
     assert "interpreter was reset" in act(tmp_path, timeout, "q")[1]
+    busy = {"status": "timeout", "error": {"type": "ReplBusy", "message": "another job is still running", "tb": ""}}
+    assert "HARNESS HOOK" not in act(tmp_path, busy, "q")[1]
 
 
 def test_a_timed_out_test_run_says_so(tmp_path):

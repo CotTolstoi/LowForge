@@ -219,7 +219,7 @@ def test_compact_tier1_skips_short_and_unchanged_stubs(
     session.current_epoch = 0
     session.progress = SimpleNamespace(turns_used=20)
 
-    report = session.maybe_compact(100_000, t_high=95_000, k=15, keep_recent=6, min_chars=DEFAULT_MIN_ARCHIVE_CHARS)
+    report = session.maybe_compact(100_000, t_high=95_000, k=3, keep_recent=0, min_chars=DEFAULT_MIN_ARCHIVE_CHARS)
     assert report is not None
     assert report["masked_count"] == 1
     assert report["archived_paths"] == [".lowforge/obs_archive/turn_3.log"]

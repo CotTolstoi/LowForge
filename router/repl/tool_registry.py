@@ -237,6 +237,10 @@ class ToolHistory:
         self._turn_counter: int = 0
 
     @property
+    def last_turn(self) -> int:
+        return max((meta['turn'] for meta in self._meta), default=0)
+
+    @property
     def has_entries(self) -> bool:
         return bool(self._messages)
 

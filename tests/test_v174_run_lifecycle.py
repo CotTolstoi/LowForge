@@ -350,3 +350,14 @@ def test_interrupt_returns_a_stopped_result_and_keeps_the_changes(drive, monkeyp
     result = drive([PATCH, *[py(f"print({i})") for i in range(25)]], cleanup_data_dir=True)
     assert result.outcome["exit_code"] == 130 and result.outcome["status"] == "stopped"
     assert result.app == APP
+
+
+def test_reply_without_tool_call_does_not_archive_the_unread_result(drive):
+    big = {f"pkg/m{i}.py": "".join(f"value_{j} = {j}  # some words that a real line has\n" for j in range(600))
+           for i in range(4)}
+    reads = [("read_files", {"paths": [name]}) for name in big]
+    result = drive([("text", "I will look at the files now."), *reads, PATCH, SUITE, GOOD, FINISH], big,
+                   max_calls=30, max_steps=30,
+                   model_options={"max_input_tokens": 16_000, "context_chars": 48_000})
+    assert any(e["event"] == "compaction_tier1" for e in result.run["repl_completion_events"])
+    assert not [r for r in result.requests if "ARCHIVED_OBSERVATION" in json.loads(r)[-1]["content"]]

@@ -576,6 +576,8 @@ def test_wire_frames() -> None:
     assert read_frame(BytesIO(encode({"req_id": "one"}))) == {"req_id": "one"}
     with pytest.raises(ValueError):
         read_frame(BytesIO(b'{"req_id":"one"}'))
+    suite = {"passed_nodeids": [f"tests.test_version.TestVersion::test_comparison[1.0.dev{i}-1.0a{i}-lt]" for i in range(100_000)]}
+    assert read_frame(BytesIO(encode(suite))) == suite
 
 
 @pytest.mark.parametrize("protocol", ["text", "native", "auto"])
@@ -890,6 +892,7 @@ def test_live_daemon_namespace_timeout_and_cancel(tmp_path: Path) -> None:
         assert client.request("exec", code="value")["stdout"] == "42\n"
         assert client.request("exec", code="while True: pass", timeout_sec=1)["status"] == "timeout"
         job = client.request("exec", code="while True: pass", background=True)
+        assert client.request("exec", code="1", timeout_sec=1)["error"]["type"] == "ReplBusy"
         client.request("cancel", job_id=job["job_id"])
         assert client.request("poll", job_id=job["job_id"])["error"]["type"] == "ExecutionCancelled"
         big = client.request("exec", code="print('a' * 5000)")

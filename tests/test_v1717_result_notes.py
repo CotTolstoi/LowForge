@@ -98,7 +98,8 @@ def test_honest_wording_for_indirect_test_edits_discovered_runner_and_notes(tmp_
     import json
 
     indirect = result_notes({"changed": ["a.py"], "verification_status": "unverified",
-                             "verification_evidence": {"tests_changed_by_request": {"tests/test_a.py": "Make reliable."}}})
+                             "verification_evidence": {"tests_changed_by_request": {"tests/test_a.py": "Make reliable."},
+                                                       "tests_changed_without_direct_request": ["tests/test_a.py"]}})
     assert any("did not directly ask for it" in line for line in indirect)
 
     discovered = result_notes({"changed": ["a.py"], "verification_status": "verified",

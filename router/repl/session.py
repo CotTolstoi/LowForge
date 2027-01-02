@@ -1032,8 +1032,10 @@ class Session:
                         "only if an uncovered requirement remains."
                     )
         # Keep the exception at the head and stderr at the tail of a bounded observation.
+        # An ID that cannot be polled only invites a useless py_poll.
+        unusable = {"stderr", "req_id"} | (set() if result.get("status") == "running" else {"job_id"})
         observation = {"status": result.get("status"), "error": result.get("error"),
-                       **{key: value for key, value in result.items() if key != "stderr"},
+                       **{key: value for key, value in result.items() if key not in unusable},
                        "stderr": result.get("stderr", "")}
         admitted = admit(render_result(observation), self.blobs, kind="repl_result",
                          turn_id=f"phase-{self.phase}-turn-{self.progress.turns_used}")
@@ -1118,11 +1120,11 @@ class Session:
         """Every new workspace revision, timeout or crash starts a fresh interpreter; say so when it matters."""
         previous, self._repl_seen_revision = getattr(self, "_repl_seen_revision", None), revision
         kind = (result.get("error") or {}).get("type")
-        if op != "exec":
+        if op != "exec" or kind == "ReplBusy":
             return ""
         if result.get("status") == "timeout" or kind in ("ChildCrashed", "ReplRestarted"):
-            return ("\n[HARNESS HOOK] The py_repl interpreter was reset: variables, imports and output printed "
-                    "before the interruption are gone (possible causes: time limit, 1 GB memory limit).")
+            return ("\n[HARNESS HOOK] The py_repl interpreter was reset: variables and imports are gone, and so is output "
+                    "not shown above (possible causes: time limit, 1 GB memory limit).")
         if kind == "NameError" and previous not in (None, revision):
             return ("\n[HARNESS HOOK] Your edit started a fresh py_repl interpreter; re-run the imports and "
                     "definitions this check needs.")
@@ -1383,13 +1385,14 @@ class Session:
         eff_t_high = t_high if t_high is not None else (cap.t_high if cap is not None else DEFAULT_T_HIGH)
         eff_k = k if k is not None else (cap.k if cap is not None else DEFAULT_K)
         eff_keep = keep_recent if keep_recent is not None else (cap.keep_recent if cap is not None else DEFAULT_KEEP_RECENT)
-        turns_since = max(0, self.progress.turns_used - self.history.last_compaction_turn)
+        # History turns, not progress.turns_used: a reply without a tool call adds no history.
+        turns_since = max(0, self.history.last_turn - self.history.last_compaction_turn)
         if not should_compact_tier1(prompt_tokens, turns_since, t_high=eff_t_high, k=eff_k):
             return None
         report = compact_tier1(
             self.history,
             obs_dir,
-            current_turn=self.progress.turns_used,
+            current_turn=self.history.last_turn,
             keep_recent=eff_keep,
             exclude_mask=exclude_mask,
             min_chars=min_chars,
@@ -1429,7 +1432,7 @@ class Session:
             self.history,
             obs_dir,
             handoff_json,
-            current_turn=self.progress.turns_used,
+            current_turn=self.history.last_turn,
         )
         self.current_epoch = self.history.compact_epoch
         return vpath

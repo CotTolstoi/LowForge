@@ -375,6 +375,7 @@ def main(args: Any, command: list[str]) -> int:
             extra_p += [("symlink", "Symbolic links are refused:", sorted(new_links - old_links)),
                         ("undone", "Agent discarded your uncommitted changes:", _undone(work, original, head, unsaved, full.changes())),
                         ("project_changed", "Files in the project changed during the run:", sorted(full._source_drift()) + git_drift)]
+            extra_p.append(("hard_link", "Hard links to other files are refused:", [n for n in full.changes() if (work / n).is_file() and (work / n).stat().st_nlink > 1]))
             extra_n.append(("not_delivered", "Private files not delivered:", sorted(new_priv - old_priv)))
         report = check(project, original, full, folder, image=image, seconds=float(args.test_time), allowed=args.allow, editable=args.tests_may_change, ignored=ignored)
         for place, items in ((report["problems"], extra_p), (report["notes"], extra_n)): place += [{"kind": k, "text": t, "items": ns} for k, t, ns in items if ns]

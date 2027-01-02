@@ -531,6 +531,7 @@ def apply_batch(
                 continue
 
         indexed = list(enumerate(file_actions, 1))
+        merged: list[int] = []
         by_line = [item for item in indexed if item[1].get("type") == "edit_lines"]
         named = {
             act["file_rev"].strip()
@@ -546,6 +547,7 @@ def apply_batch(
             # Line numbers mean the file that the model read: use them together, before edits that move lines.
             hunks = [hunk for _, act in by_line for hunk in act["edits"]]
             first_pos, first_act = by_line[0]
+            merged = [pos for pos, _ in by_line]
             indexed = [
                 (first_pos, {**first_act, "file_rev": next(iter(named), None), "edits": hunks}),
                 *((pos, act) for pos, act in indexed if act.get("type") != "edit_lines"),
@@ -871,7 +873,7 @@ def apply_batch(
                 )
                 break
             if before_action is not None and working == before_action:
-                empty_edits.append(str(position))
+                empty_edits.extend(str(pos) for pos in (merged if position in merged else [position]))
 
         if file_failed is None and existed and working is not None and working == old_text:
             # Reported as applied, it would look like a finished change and void the tests that ran on this same code.

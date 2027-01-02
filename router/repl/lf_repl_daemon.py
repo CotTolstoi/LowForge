@@ -23,7 +23,7 @@ from uuid import uuid4
 from ..schemas import flag_enabled
 from .ast_tools import AstTools
 from .blob_store import BlobStore
-from .fork_server import ForkServerClient
+from .fork_server import ExecutionTimeout, ForkServerClient
 from .ingress import admit
 from .lsp_tools import LspTools, Rpc
 from .mcp_tools import McpTools
@@ -49,10 +49,6 @@ def watch_host(host_socket: Path, *, interval: float = 20, strikes: int = 3) -> 
         except (OSError, ValueError):
             missing = 0
         time.sleep(interval)
-
-
-class ExecutionTimeout(BaseException):
-    """The active REPL job exceeded its execution deadline."""
 
 
 class ExecutionCancelled(BaseException):
@@ -203,9 +199,10 @@ class Daemon:
             return self.response("running", job_id=job.id)
         if not job.done.wait(timeout + 3):
             with self.lock:
-                job.cancelled = True
-            return self.response("timeout", job_id=job.id,
-                                 error={"type": "ExecutionTimeout", "message": "REPL queue deadline exceeded", "tb": ""})
+                job.cancelled, waiting = True, self.active is not job
+            return self.response("timeout", job_id=job.id, error={
+                "type": "ReplBusy", "message": "This code did not run: another job is still running. Poll or cancel that job, then retry.",
+                "tb": ""} if waiting else {"type": "ExecutionTimeout", "message": "REPL queue deadline exceeded", "tb": ""})
         return job.result
 
     def run_job(self, job: Job) -> dict[str, Any]:

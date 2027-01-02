@@ -671,6 +671,7 @@ class Engine:
                     run.pop('publication_pending', None)
                 if old_config.get('goal') != project['goal']:
                     run['plan']=[]
+                    run.pop('unfinished_work',None)
                     second_pass.forget(run)
                 run.update(project_config=project, status='queued', error='', updated=time.time(),
                            queued_at=time.time(),next_step=max(1, int(run.get('next_step', run.get('step', 0) or 1))))
@@ -1418,7 +1419,7 @@ class Engine:
             missing_range_recovery=set()
             stage_check_recovery=set()
             blocker_bounced = tests_bounced = False
-            unfinished = None  # (code, sentence): the finish of this code said that the work is not complete
+            unfinished = run.get('unfinished_work')  # [code, sentence]: the finish of this code said that the work is not complete
             latest_read_batch=[]
             latest_read_ranges = {}
             delivered_lines = {}
@@ -2638,7 +2639,9 @@ class Engine:
                     gap_hook=(f'Your summary says: "{gap}". The whole task is wanted, so implement the missing part now. If that is impossible, '
                               'or the task does not ask for it, say why in `summary` (do not use `blocked`) and finish again; the change will then be reported as unverified.')
                 if gap:
-                    unfinished=(finished_code,gap)
+                    unfinished=run['unfinished_work']=[finished_code,gap]  # kept for a run that is interrupted and resumed
+                    if second and finished_code==second['signature']:
+                        second['found']={**(second.get('found') or {}),'unfinished':f'the agent says: "{gap}"'}
                 if gap_hook and not repl_session and workspace.changes() and router.limit-router.calls>=2:
                     feedback='Phase Done Guard: '+gap_hook
                     run['feedback']=feedback
@@ -2659,7 +2662,7 @@ class Engine:
                                                         'escalated_turn': repl_session.profile.escalated_turn}
                             repl_completion_event('profile_escalated', cur_rev, reason='host_pytest_failed')
                     stuck=False
-                    if (second and getattr(repl_session.verification,'failed_selected_rev',None)!=cur_rev
+                    if (second and not gap_hook and getattr(repl_session.verification,'failed_selected_rev',None)!=cur_rev
                             and fingerprint(workspace.snapshot())==second['signature']):
                         second['reason']='nothing to repair'
                         return workspace
@@ -2822,7 +2825,10 @@ class Engine:
                 by_request = {name: sentence for name, sentence in verification.unlocked.items() if name in final_changes}
                 if by_request:
                     evidence_notes['tests_changed_by_request'] = by_request
-                    if self.final_verifier is None and not all(verification.test_requests.get(s) for s in by_request.values()):
+                    indirect = [name for name, sentence in by_request.items() if not verification.test_requests.get(sentence)]
+                    if indirect:
+                        evidence_notes['tests_changed_without_direct_request'] = indirect
+                    if self.final_verifier is None and indirect:
                         has_test_evidence=False  # The task did not say directly that tests change; the user should look at them.
                 if unmet:
                     evidence_notes.update(unmet)

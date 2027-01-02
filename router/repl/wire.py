@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-MAX_FRAME = 4 * 1024 * 1024
+MAX_FRAME = 16 * 1024 * 1024  # a test run names every test that passed
 
 
 class FrameReader(Protocol):
