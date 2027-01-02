@@ -110,6 +110,7 @@ class Results:
     def add(self, lines: str) -> None:
         attempt_failed: set[str] = set()
         attempt_passed: set[str] = set()
+        earlier = set(self.failed)  # A pass in another run, after other tests, does not undo these; a repeat of the test decides.
         for line in lines.splitlines():
             try:
                 kind, name, test = json.loads(line)
@@ -120,7 +121,7 @@ class Results:
                 if kind == "passed":  # a running test may still have failed, in another of its subtests
                     self.passed.add(key)
                     attempt_passed.add(key)
-                    if key not in self.running:
+                    if key not in self.running and key not in earlier:
                         self.failed.pop(key, None)  # Unittest log or older record without started/finished.
                 elif kind == "failed":
                     self.failed[key] = name
@@ -131,7 +132,7 @@ class Results:
                     attempt_passed.discard(key)
                 elif kind == "finished":
                     self.running.pop(key, None)
-                    if key in attempt_passed and key not in attempt_failed:
+                    if key in attempt_passed and key not in attempt_failed and key not in earlier:
                         self.failed.pop(key, None)  # Repeated in a writable copy and passed without subtest failures.
 
 
@@ -200,8 +201,9 @@ def _run(container: Any, revision: str, files: list[str] | None, limit: int, res
         results.running.clear()
         results.ended = record.with_name(record.name + ".ended").is_file()
         results.add(_read(record))
-        # The run was stopped inside a test. It hangs if it had enough time; the original project decides whether it always did.
-        if results.running and time.time() - record.lstat().st_mtime >= HANGING:
+        # The run ended inside a test. It hangs if it had enough time, and it stopped Python itself if the time was not over.
+        # The original project decides whether it always did.
+        if results.running and (time.time() - record.lstat().st_mtime >= HANGING or time.monotonic() - began < limit):
             results.failed.update(results.running)
         if log := _read(container.artifacts / name / "unittest.log"):
             results.add(_unittest_results(log, Path(container.workspace)))
@@ -466,18 +468,33 @@ def broken_tests(session: Any, workspace: Any, revision: str) -> list[str] | Non
     return sorted({*(broken or ()), *more}) if more else broken
 
 
+def _loads_a_folder(name: str) -> bool:
+    """A conftest.py, or the folder itself: newer versions of pytest name only that when they cannot load the conftest.py."""
+    return name.rpartition("/")[2] == "conftest.py" or not name.endswith(".py")
+
+
 def _compare(session: Any, workspace: Any, revision: str, limit: int, now: Results) -> list[str] | None:
     """Those failures of `now` that repeat and that the original project does not have."""
-    files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before))[:MAX_FILES]
+    files = list(dict.fromkeys(name for name in now.failed.values() if name in workspace.before or (
+        name == "." or name.rstrip("/") + "/conftest.py" in workspace.before) and name in now.failed))[:MAX_FILES]
     if not files:
         return [] if now.passed else None
     before = Results(options=now.options, only=now.only)
-    _run_before(session, workspace, revision, files, limit + REPEAT_EXTRA, before)
+
+    def folder(name: str) -> str:
+        return (name.rpartition("/")[0] if name.endswith(".py") else name) or "."
+
+    def to_run(names: Any) -> list[str]:  # A conftest.py has no tests of its own: it is the tests of its folder that need it.
+        return list(dict.fromkeys(folder(name) if _loads_a_folder(name) else name for name in names))
+
+    _run_before(session, workspace, revision, to_run(files), limit + REPEAT_EXTRA, before)
 
     def used_to_pass(test: str) -> bool:
         # A test file that can no longer be imported, or a class that cannot be set up, is reported by its name alone.
         return test not in before.failed and (
-            test in before.passed or any(item.startswith(test + "::") for item in before.passed))
+            test in before.passed or any(item.startswith(test + "::") for item in before.passed)
+            or "::" not in test and _loads_a_folder(test) and any(folder(test) == "." or item.startswith(folder(test) + "/")
+                                                                  for item in before.passed))
 
     suspects = {test: name for test, name in now.failed.items() if name in files and used_to_pass(test)}
     if not suspects:
@@ -485,7 +502,8 @@ def _compare(session: Any, workspace: Any, revision: str, limit: int, now: Resul
     # Run them once more in the same way as on the original project: a flaky or order-dependent test proves nothing,
     # and the model's own checks may have left variables, files or a server behind in its sandbox.
     again = Results(options=now.options, only=now.only)
-    _run_before(session, workspace, revision, list(dict.fromkeys(suspects.values())), limit + REPEAT_EXTRA, again, original=False)
+    _run_before(session, workspace, revision, to_run(suspects.values()), limit + REPEAT_EXTRA, again, original=False)
     if not (again.passed or again.failed):
-        return None
+        # Pytest gives up before the first test when it cannot load the conftest.py of the folder it was started for.
+        return None if again.running else sorted(test for test in suspects if "::" not in test and _loads_a_folder(test)) or None
     return sorted(suspects.keys() & again.failed.keys())

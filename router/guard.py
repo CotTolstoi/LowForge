@@ -83,11 +83,20 @@ def _transfer(names: Any, source: Path, target: Path) -> None:
 
 def _git_meta(project: Path) -> dict[str, bytes]:
     git_dir = project / ".git"
+    if git_dir.is_file() and not linked(git_dir):  # a linked worktree: the file names its folder
+        found = re.match(r"gitdir:\s*(.+)", git_dir.read_text(encoding="utf-8", errors="replace"))
+        git_dir = (project / found[1].strip()) if found else git_dir
     if not git_dir.is_dir() or linked(git_dir):
         return {}
-    hooks = git_dir / "hooks"
-    paths = [git_dir / "config", git_dir / "HEAD", *(sorted(hooks.iterdir()) if hooks.is_dir() and not linked(hooks) else ())]
-    return {p.relative_to(git_dir).as_posix(): p.read_bytes() for p in paths if p.is_file() and not linked(p)}
+    shared = git_dir  # hooks and settings of a worktree are in the folder of the main repository
+    if (common := git_dir / "commondir").is_file():
+        shared = git_dir / common.read_text(encoding="utf-8", errors="replace").strip()
+    paths = {"HEAD": git_dir / "HEAD", "config.worktree": git_dir / "config.worktree", "config": shared / "config",
+             "info/attributes": shared / "info" / "attributes", "hooks": shared / "hooks"}
+    if paths["hooks"].is_dir() and not linked(paths["hooks"]):
+        paths |= {"hooks/" + p.name: p for p in paths["hooks"].iterdir()}
+    return {name: b"link to " + os.fsencode(os.readlink(p)) if p.is_symlink() else p.read_bytes() if p.is_file() else b"a folder"
+            for name, p in paths.items() if os.path.lexists(p) and (name != "hooks" or linked(p))}
 
 
 def _private_git(project: Path, work: Path) -> set[str]:
@@ -185,6 +194,13 @@ def _write_patch(original: Path, full: Workspace, names: list[str], folder: Path
     return done.stdout.decode("utf-8", "replace")
 
 
+def _only_read_by_people(original: Path, name: str, tests: Any) -> bool:
+    """A text that no old test mentions, so there is no need to run the tests for it."""
+    path = PurePosixPath(name)
+    return path.suffix.lower() in (".md", ".rst") and not any(
+        path.name.encode() in (original / test).read_bytes() for test in tests if (original / test).is_file())
+
+
 def _secrets(patch: str) -> list[str]:
     found, name, line = [], "", 0
     for text in patch.split("\n"):
@@ -192,8 +208,9 @@ def _secrets(patch: str) -> list[str]:
         elif m := re.match(r"@@ -\S+ \+(\d+)", text): line = int(m[1]) - 1
         elif text.startswith(("+", " ")):
             line += 1
-            if text.startswith("+") and not any(w in text.casefold() for w in PLACEHOLDERS):
-                if labels := [lbl for lbl, pat in (*SECRET_PATTERNS, ("API key", _API_KEY)) if pat.search(text)]:
+            if text.startswith("+"):  # a placeholder counts only inside the value: a comment next to a real key does not hide it
+                if labels := [lbl for lbl, pat in (*SECRET_PATTERNS, ("API key", _API_KEY))
+                              if any(not any(w in m[0].casefold() for w in PLACEHOLDERS) for m in pat.finditer(text))]:
                     found.append(f"{name}:{line} ({', '.join(labels)})")
     return found
 
@@ -272,12 +289,15 @@ def check(project: Path, original: Path, full: Workspace, folder: Path, *, image
         add(problems, kind, text, [i for i in items if not matches(i, editable)])
         add(notes, kind, text[:-1] + " (--tests-may-change):", [i for i in items if matches(i, editable)])
     added = [n for n in names if n not in full.before]
-    large = [n for n in added if (full.work / n).stat().st_size > LARGE or b"\0" in (full.work / n).read_bytes()[:8192]]
-    add(problems, "large_file", "Binary or large files added:", large)
+    # The patch shows nothing readable of a binary file, so a changed one has to be looked at as well.
+    large = [n for n in names if (full.work / n).is_file() and (
+        b"\0" in (full.work / n).read_bytes()[:8192]
+        or (full.work / n).stat().st_size > LARGE and (n in added or (original / n).stat().st_size <= LARGE))]
+    add(problems, "large_file", "Binary or large files added or changed:", large)
     add(notes, "top_level", "New files in project root:", [n for n in added if "/" not in n and n not in large])
     add(notes, "ignored", "Files ignored by git (kept, not delivered):", sorted(skip))
     compared = None
-    if any(n not in tests and not n.lower().endswith((".md", ".rst", ".txt")) for n in names) or any(n.endswith(".py") for n in tests):
+    if any(n not in tests and not _only_read_by_people(original, n, filter(is_test, full.before)) for n in names) or any(n.endswith(".py") for n in tests):
         old = Workspace(original, folder / "old")
         _transfer([n for n in names if n not in tests], full.work, old.work)
         compared = _compare_tests(project, old, tests, image, seconds, folder)

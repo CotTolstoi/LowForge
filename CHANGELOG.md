@@ -19,6 +19,11 @@ All notable changes to LowForge are documented in this file.
 - The sandbox starts while the model works on its first answer, which saves a few seconds per run.
 
 ### Fixed
+- A change that breaks the loading of a `conftest.py`, or makes an old test end Python itself, is no longer `verified`; a failure of an old test is no longer forgotten when the test passes in a later run.
+- Test settings such as `python_functions`, `-o python_files=...` and `config.option.keyword` count as a possible way to hide tests. A sentence like "update app.py to match tests/test_b.py" no longer counts as a request to change tests.
+- A file of yours that the change turns into a folder is restored when the delivery fails halfway. Steps that swap a file and a folder can be undone, and a batch of edits that cannot be finished changes nothing.
+- `lowforge guard` notices a key next to a word like "example", a changed binary file, links and filters in `.git` and hooks behind a worktree, and runs the old tests for changed `.txt` files and for documents that a test mentions.
+- A broken tool call reported by the model service inside HTTP 200, or with a long error text, is tried again instead of ending the run.
 - **Unfinished work was reported as `verified`:** the agent could finish with "the request remains incomplete", and the run was `verified` because the existing tests passed. LowForge now refuses such a finish once and asks for the missing part. If the agent says it again, the change is `unverified`, with the sentence in `admitted_gap`. On our recorded runs this catches 11 of 147 wrong `verified` results and 1 of 226 right ones. It knows English sentences only.
 - **Comparison with your original project:** tests named like the changed files run first; many older failures, leftovers of the model's own checks, scripts that lost their executable bit and failed subtests no longer hide a broken test or blame the change for one; and a comparison that was cut short says so.
 - **Projects that could not be imported before the change either** (for example because of a missing package) can be finished now. The result is `unverified`.

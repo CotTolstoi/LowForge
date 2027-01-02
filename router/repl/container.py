@@ -141,6 +141,7 @@ class ReplContainer:
         deadline = time.monotonic() + 10
         failure: Exception | None = None
         while time.monotonic() < deadline:
+            self._check_stop()
             try:
                 if self.client.request("ping").get("status") == "ok":
                     return

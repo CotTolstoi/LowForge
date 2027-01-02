@@ -200,7 +200,7 @@ class _PersistentHTTPPool:
             keep = False
             try:
                 if not (200 <= response.status < 300):
-                    raw_err = response.read(8192)
+                    raw_err = response.read(1 << 20)
                     raise urllib.error.HTTPError(
                         req.full_url, response.status, response.reason, response.headers, io.BytesIO(raw_err),
                     )
@@ -530,7 +530,9 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
                 raise ProviderError('API returned a JSON value that is not an object: '+str(value)[:300],True,kind='invalid_json')
             failure=value.get('error')
             if failure and route=='/chat/completions' and not value.get('choices'):
-                raise ProviderError('API returned an error with HTTP 200: '+str(failure)[:500],*upstream_error(failure),kind='http')
+                raise ProviderError('API returned an error with HTTP 200: '+str(failure)[:500],
+                    *((True,0) if malformed_tool_call(failure) else upstream_error(failure)),
+                    kind='json_format' if malformed_tool_call(failure) else 'http')
             measured['decoded_response_bytes']=len(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode())
             if not streaming:
                 choice=(value.get('choices') or [{}])[0]
@@ -549,7 +551,7 @@ def request(base, route, key='', body=None, timeout=10, allow_insecure_http=Fals
             return value
     except urllib.error.HTTPError as error:
         try:
-            full = error.read(65536).decode('utf-8', errors='replace')
+            full = error.read(1<<20).decode('utf-8', errors='replace')
             detail = full[:2000]
             delay = _retry_after_seconds(error.headers.get('Retry-After'))
         finally:

@@ -205,7 +205,8 @@ _PYTEST_SECTION_RE=re.compile(r'\[(?:tool[.:])?pytest\b')
 _HIDES_TESTS_RE={
     '.py':re.compile(r'\bpytest_(?:collection_modifyitems|ignore_collect|collect_file|deselected|pyfunc_call|sessionfinish|'
                      r'report_teststatus|runtest_(?:protocol|call|makereport))\b|\bcollect_ignore(?:_glob)?\b|'
-                     r'\bpytest\.(?:skip|xfail|exit)\b|\bmark\.(?:skip|skipif|xfail)\b'),
+                     r'\bpytest\.(?:skip|xfail|exit)\b|\bfrom\s+pytest\s+import\b.*\b(?:skip|xfail|exit)\b|'
+                     r'\bconfig\.option\.(?:keyword|markexpr|deselect|ignore|ignore_glob|collectonly)\b|\bmark\.(?:skip|skipif|xfail)\b'),
     'js':re.compile(r'\b(?:testPathIgnorePatterns|testNamePattern|passWithNoTests|exclude|grep)\b'),
     # Only what was appended to an existing test command: a filter, or something that ignores its result.
     'script':re.compile(r'(?<![\w-])(?:-[tgkm]\b|--(?:testPathIgnorePatterns|testNamePattern|passWithNoTests|exclude|'
@@ -214,23 +215,31 @@ _HIDES_TESTS_RE={
 
 
 def _pytest_filters(name, text):
-    """Options in the pytest `addopts` setting that leave tests out."""
+    """Pytest settings that leave tests out: options in `addopts`, and names that fit fewer tests than the usual ones."""
     try:
         if name.endswith('.toml'):
             data=tomllib.loads(text)
             section=(data.get('tool') or {}).get('pytest') or data.get('pytest') or {}
-            options=(section.get('ini_options') or section).get('addopts') or ''
+            section=section.get('ini_options') or section
         else:
             parser=configparser.ConfigParser(interpolation=None,strict=False)
             parser.read_string(text)
-            options=next((parser.get(key,'addopts',fallback='') for key in ('pytest','tool:pytest') if key in parser),'')
+            section=next((dict(parser[key]) for key in ('pytest','tool:pytest') if key in parser),{})
+        options=section.get('addopts') or ''
         options=shlex.split(options) if isinstance(options,str) else [str(item) for item in options]
     except (ValueError,TypeError,AttributeError,configparser.Error):
         return set()
     found=set()
+    usual={'python_functions':{'test','test*','test_','test_*'},'python_classes':{'Test','Test*'},'python_files':{'test_*.py','test*.py','*.py'}}
+    for key,names in usual.items():
+        value=section.get(key) or ''
+        words=value.split() if isinstance(value,str) else [str(item) for item in value]
+        if words and not names.intersection(words):found.add((key,' '.join(words)))
     for option,value in zip(options,options[1:]+['']):
-        match=re.match(r'(-[km]|--(?:ignore(?:-glob)?|deselect|collect-only|co)(?![\w-]))=?(.*)',option,re.S)
-        if match:found.add((match[1],match[2] or (value if match[1] not in ('--collect-only','--co') else '')))
+        match=re.match(r'(-[kmo]|--(?:override-ini|ignore(?:-glob)?|deselect|collect-only|co)(?![\w-]))=?(.*)',option,re.S)
+        if match:
+            value=match[2] or (value if match[1] not in ('--collect-only','--co') else '')
+            if match[1] not in ('-o','--override-ini') or re.match('python_|norecursedirs|addopts',value):found.add((match[1],value))
     return found
 
 
@@ -490,6 +499,10 @@ _CHANGE_WORD_RE = re.compile(
 _ANY_TEST_RE = re.compile(r'\btests?\b|\btest_\w+|\w+_test\b|\bтест\w*', re.I)
 _DIRECT_CHANGE_TEST_RE = re.compile(
     _CHANGE_TESTS + r'(?:(?:existing|project|current|old)\s+)?(?:tests?\b|тест\w*)', re.I)
+# "Тести, які перевіряють старе значення, онови": the verb comes last.
+_TESTS_THEN_CHANGE_RE = re.compile(
+    r'^\W*(?:(?:the|all|any|our|these|existing|усі|всі|ці|наявні|старі)\s+){0,3}(?:tests?\b|тест\w*).*'
+    r'(?:[,–—-]\s*|\b(?:треба|потрібно|слід)\s+)(?:update|modify|adjust|change|edit|(?:онов|змін|редаг)\w*)\W*$', re.I)
 _KEEP_TESTS_PASSING_RE = re.compile(
     r'(?:\b(?:so(?:\s+that)?|to|make\s+sure|ensur(?:e|ing)|must|should|without)\b|щоб|аби)[^;\n]*'
     r'(?:\b(?:pass(?:es|ing)?|green|keep\s+(?:passing|working)|still\s+(?:pass|work)|break(?:s|ing)?)\b|про(?:ход|йд)\w*|лама\w*)'
@@ -524,7 +537,8 @@ def change_requests_for_tests(goal):
                 return {}
             pass_only = here and bool(_KEEP_TESTS_PASSING_RE.search(sentence)) and not _DIRECT_CHANGE_TEST_RE.search(sentence)
             if _CHANGE_WORD_RE.search(sentence) and (here or _ANY_TEST_RE.search(previous)) and not pass_only:
-                found[sentence] = here and bool(_EDITABLE_VERB_RE.search(sentence))
+                # The verb has to govern the tests: "update app.py to match tests/test_b.py" does not ask for another test.
+                found[sentence] = here and bool(_DIRECT_CHANGE_TEST_RE.search(sentence) or _TESTS_THEN_CHANGE_RE.search(sentence))
             previous = sentence
     return found
 

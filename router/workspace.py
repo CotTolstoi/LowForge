@@ -1276,6 +1276,11 @@ class Workspace:
             action_metrics[action_index]['result_chars']=len(reads[f'mcp/{index}'])
         # Encode everything first: a character that a file cannot store must not leave half of the batch applied.
         encoded={name: encode_like(safe(self.work, name), content) for name, content in pending.items() if content is not None}
+        for name, content in pending.items():
+            path = safe(self.work, name)
+            if content is not None and path.is_dir() and any(pending.get(item.relative_to(self.work).as_posix(), '') is not None
+                                                             for item in path.rglob('*') if not item.is_dir()):
+                raise ValueError('На місці файла є непорожня папка, нічого не змінено: ' + name)
         for name in pending:
             self.accept(name)
         needed_work_cf = {name.casefold() for name, content in pending.items() if content is not None}
@@ -1445,15 +1450,20 @@ class Workspace:
         previous={}
         for name in restore:
             path=safe(self.work,name)
-            if path.exists() and not path.is_file():
+            if path.is_dir() and any(restore.get(item.relative_to(self.work).as_posix(),b'') is not None
+                                     for item in path.rglob('*') if not item.is_dir()):
                 raise ValueError('Не можна відновити файл поверх каталогу: '+name)
             previous[name]=path.read_bytes() if path.is_file() else None
         applied=[]
         try:
-            for name,data in restore.items():
+            needed={name.casefold() for name,data in restore.items() if data is not None}
+            # As in publish(): files that go make room for a file or a folder of the same name.
+            for name,data in sorted(restore.items(),key=lambda item:item[1] is not None):
                 path=safe(self.work,name)
                 if data is None:
-                    if path.exists():path.unlink()
+                    if path.is_file():
+                        path.unlink()
+                        _prune_empty_parents(path,self.work,needed)
                 else:
                     path.parent.mkdir(parents=True,exist_ok=True)
                     atomic(path,data)
@@ -1462,8 +1472,11 @@ class Workspace:
             for name in reversed(applied):
                 path=safe(self.work,name);data=previous[name]
                 if data is None:
-                    if path.exists():path.unlink()
+                    if path.is_file():
+                        path.unlink()
+                        _prune_empty_parents(path,self.work,{old.casefold() for old,was in previous.items() if was is not None})
                 else:
+                    path.parent.mkdir(parents=True,exist_ok=True)
                     atomic(path,data)
             raise
         for folder in selected:shutil.rmtree(folder)
@@ -1669,9 +1682,10 @@ class Workspace:
                 dest = safe(self.root, name)
                 if name in journal['existed']:
                     atomic(dest, safe(self.backup, name, copy=True).read_bytes())
-                elif dest.is_file():
-                    dest.unlink()
-                    parent = dest.parent
+                else:
+                    if dest.is_file():
+                        dest.unlink()
+                    parent = dest.parent  # also when the file was never written: an old file may need the place of its folder
                     while parent in created_dirs and parent.is_dir() and not linked(parent):
                         try:
                             parent.rmdir()

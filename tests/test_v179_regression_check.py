@@ -119,9 +119,11 @@ def test_a_passed_subtest_does_not_hide_a_failed_one() -> None:
     def lines(*kinds: str) -> str:
         return "".join(f'["{kind}", "a.py", "::T::test_x"]\n' for kind in kinds)
     results = regression.Results()
-    results.add(lines("started", "passed", "failed", "passed", "finished"))
+    failed = lines("started", "passed", "failed", "passed", "finished")
+    results.add(failed)
     assert results.failed == {"a.py::T::test_x": "a.py"}
-    results.add(lines("started", "passed", "passed", "finished"))  # repeated in a writable copy
+    results = regression.Results()
+    results.add(failed + lines("started", "passed", "passed", "finished"))  # repeated in a writable copy, in the same run
     assert not results.failed and results.passed == {"a.py::T::test_x"}
 
 
