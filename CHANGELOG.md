@@ -2,7 +2,9 @@
 
 All notable changes to LowForge are documented in this file.
 
-## [Unreleased]
+## [1.7.17] - 2027-01-02
+
+Release `v1.7.17` adds `lowforge guard` and closes many ways to lose a change, leak a key, or call a broken change `verified`. We have not shown that it solves more tasks: on ten tasks in LowForge's own code, each run twice with each of three models, builds shortly before this release solved as many as a build made soon after `v1.7.16`, within one task of 20. `verified` can still be wrong: with Claude Haiku 5.5, 6 of 15 `verified` changes failed tests that the agent had not seen. The sandbox changed and needs a new image: run the `docker build` command from the README again.
 
 ### Added
 - `lowforge run` prints the agent's closing message as `summary`, and says on stderr which existing tests the change broke or changed.
